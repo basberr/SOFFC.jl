@@ -1,0 +1,171 @@
+#---------------------------------------#
+#---------- Modelling backends ---------#
+#---------------------------------------#
+
+# A backend says HOW the NLP is modelled and solved: modeller, NLP solver,
+# linear solver, formulation. WHAT is solved lives in `build_sooc`/`build_soffc`,
+# and the solver-agnostic options (tol, max_iter, …) are `solve!` keywords.
+
+"""
+    AbstractBackend
+
+Supertype of the modelling/solving backends, [`JuMPBackend`](@ref) and
+[`ExaBackend`](@ref), given to `build_*(ocp, fun, backend)` or `solve!(x, backend)`.
+"""
+abstract type AbstractBackend end
+
+"""
+    JuMPBackend(; optim=:ipopt, linear_solver=:mumps, helper_path=:tracing,
+                  discretization=:euler_implicit, chance_bounds=false, kwargs=(;))
+
+Model the NLP with JuMP (the default backend). Given to `build_det`/`build_sooc`/`build_soffc`,
+which store it in `x.backend`; `solve!(x, backend)` replaces it.
+
+| Field | Values | Description |
+|-------|--------|-------------|
+| `optim` | `:ipopt`, `:madnlp`, `:uno` | NLP solver |
+| `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
+| `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-node helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
+| `discretization` | `:euler_implicit`, `:euler`, `:trapz`, `:gausslegendre`, `:gaussradau` (L-stable forward), `:gaussradau_backward` (L-stable backward, for a stiff terminal S) | Time discretization of the NLP. A problem is built on the grid of its backend; `solve!` with a backend of another discretization re-grids it (the current guess or solution is interpolated). |
+| `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`ocp.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
+| `kwargs` | `NamedTuple` | Solver-native options, passed verbatim to the solver with `JuMP.set_attribute` (names are those of `optim`), for anything the generic `solve!` options do not cover, e.g. `(; bound_relax_factor=1e-10, max_cpu_time=600.0)` for Ipopt or `(; kkt_system=MadNLP.SparseCondensedKKTSystem)` for MadNLP. Unlike the `solve!` options (`tol`, `mu_adaptive`, …, translated for each solver), they are not translated; they are applied last, so they override a `solve!` option with the same effect (e.g. `max_iter`). |
+
+`JuMPBackend(b; kw...)` copies `b` with some fields changed, e.g.
+`solve!(soffc, JuMPBackend(soffc.backend; optim=:madnlp))`, or for one call with
+extra attributes `solve!(soffc, JuMPBackend(soffc.backend; kwargs=(; max_cpu_time=60.0)))`.
+"""
+Base.@kwdef struct JuMPBackend <: AbstractBackend
+    optim::Symbol = :ipopt
+    linear_solver::Symbol = :mumps
+    helper_path::Symbol = :tracing
+    discretization::Symbol = :euler_implicit
+    chance_bounds::Union{Bool,Symbol} = false
+    kwargs::NamedTuple = (;)
+    function JuMPBackend(optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)
+        discretization in (:euler, :trapz, :euler_implicit, :gausslegendre, :gaussradau, :gaussradau_backward) ||
+            error("Unknown discretization :$discretization (expected :euler, :trapz, :euler_implicit, " *
+                  ":gausslegendre, :gaussradau or :gaussradau_backward).")
+        _check_chance_bounds(chance_bounds)
+        new(optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)
+    end
+end
+JuMPBackend(b::JuMPBackend; kw...) =
+    JuMPBackend(; optim=b.optim, linear_solver=b.linear_solver, helper_path=b.helper_path,
+        discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
+
+"""
+    ExaBackend(; linear_solver=:mumps, device=nothing, eval_on=:auto,
+               formulation=:cost_to_go, noise_order=0, kwargs=(;))
+
+Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
+loaded as an extension: `using ContinuousTimeSOFFCExa` must precede `solve!`). Given to
+`build_*(ocp, fun, ExaBackend())` or `solve!(x, ExaBackend())`; the same `fun` serves both
+backends, as the ExaModels path traces the user functions itself.
+
+| Field | Description |
+|-------|-------------|
+| `linear_solver` | MadNLP linear solver symbol: `:mumps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (GPU, `using CUDA, MadNLPGPU` loaded first) |
+| `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
+| `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
+| `formulation` | SOFFC only. `:cost_to_go` (default): the gain is the Riccati gain `L = R⁻¹B'S`. `:covariance`: `L` is a free NLP variable and the cost reads the covariance of the estimate, `Σ`; the same optimum under `noise_order = 0`, and the solution then carries no `S` (`soffc.sol.s` and `soffc.lqg.S` are zero) |
+| `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
+| `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
+
+Scope: Exa's scheme is `:euler_implicit` (a problem built on another grid is
+re-gridded by `solve!`); no `chol`/`chance_bounds`. The initial state is fixed: free (`NaN`)
+components of `s0` are pinned to the guess, a box is refused. The covariance bounds
+`cmin`/`cmax` and `hessian_approx` are ignored with a warning. A free horizon is
+supported: the reference is traced as `ref(t, tf)` on the horizon variable (`tf`
+is then a reserved parameter name).
+Its backward Riccati for `S` evaluates the flow one node later than the JuMP
+scheme, so SOFFC results agree with JuMP to O(dt); SOOC results agree to solver
+tolerance.
+
+`ExaBackend(b; kw...)` copies `b` with some fields changed.
+"""
+Base.@kwdef struct ExaBackend <: AbstractBackend
+    linear_solver::Symbol = :mumps
+    device::Any = nothing
+    eval_on::Symbol = :auto
+    formulation::Symbol = :cost_to_go
+    noise_order::Int = 0
+    kwargs::NamedTuple = (;)
+end
+ExaBackend(b::ExaBackend; kw...) =
+    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on,
+        formulation=b.formulation, noise_order=b.noise_order, kwargs=b.kwargs, kw...)
+
+# Error of a solve with a backend whose package extension is not loaded (the
+# `_solve_*!` fallbacks, solvers.jl)
+_backend_not_loaded(backend) =
+    error("$(nameof(typeof(backend))) is not available: load its package first " *
+          "(for ExaBackend: `using ContinuousTimeSOFFCExa`).")
+
+#---------------------------------------#
+#-------- Linear-solver hooks ----------#
+#---------------------------------------#
+
+const HSL_SOLVERS = (:ma27, :ma57, :ma77, :ma86, :ma97)
+
+# Implemented by ext/HSL_jllExt.jl as `_ipopt_hsllib(::Nothing)` (called with `nothing`)
+_ipopt_hsllib(::Any) = error("linear_solver = :maXX with Ipopt needs HSL: `import HSL_jll` first.")
+
+# Implemented by ext/MadNLPHSLExt.jl
+_madnlp_hsl_solver(::Val{S}) where {S} =
+    error("linear_solver = :$S with MadNLP needs HSL: `import MadNLPHSL` first.")
+
+"""
+    _madnlp_linear_solver(s::Symbol) -> MadNLP linear-solver type
+"""
+function _madnlp_linear_solver(s::Symbol)
+    s === :mumps && return MadNLP.MumpsSolver
+    s === :umfpack && return MadNLP.UmfpackSolver
+    s in HSL_SOLVERS && return _madnlp_hsl_solver(Val(s))
+    error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, or one of $(HSL_SOLVERS)).")
+end
+
+# Solver-specific MadNLP options; the :ma97 method lives in ext/MadNLPHSLExt.jl.
+_madnlp_ls_options!(::Val, model) = nothing
+function _madnlp_ls_options!(::Val{:mumps}, model)
+    JuMP.set_attribute(model, "mumps_mem_percent", 2000)
+    JuMP.set_attribute(model, "mumps_permuting_scaling", 7)
+    JuMP.set_attribute(model, "mumps_pivot_order", 7) # 7=auto
+    JuMP.set_attribute(model, "mumps_pivtol", 1e-2)
+    JuMP.set_attribute(model, "mumps_pivtolmax", 1e-1)
+    JuMP.set_attribute(model, "mumps_scaling", 77) # 77=auto
+end
+
+"""
+    _ipopt_linear_solver!(model, s::Symbol)
+
+Select Ipopt's linear solver: MUMPS (built in) or an HSL solver from `HSL_jll`.
+"""
+function _ipopt_linear_solver!(model, s::Symbol)
+    s === :mumps && return nothing
+    s in HSL_SOLVERS ||
+        error("Unknown Ipopt linear_solver :$s (expected :mumps or one of $(HSL_SOLVERS)).")
+    JuMP.set_attribute(model, "hsllib", _ipopt_hsllib(nothing))
+    JuMP.set_attribute(model, "linear_solver", String(s))
+    return nothing
+end
+
+"""
+    _discretization(backend) -> Symbol
+
+Time discretization a backend solves on: `b.discretization` for `JuMPBackend`,
+Exa's implicit Euler scheme for `ExaBackend`.
+"""
+_discretization(b::JuMPBackend) = b.discretization
+_discretization(::ExaBackend) = :euler_implicit
+_discretization(::AbstractBackend) = :euler_implicit
+
+"""
+    _chance_bounds(backend) -> Union{Bool,Symbol}
+
+Chance constraints of the SOFFC model: `b.chance_bounds` for `JuMPBackend`,
+none for other backends.
+"""
+_chance_bounds(b::JuMPBackend) = b.chance_bounds
+_chance_bounds(::AbstractBackend) = false
+_check_chance_bounds(cb) = cb in (false, true, :state, :control) ||
+                           error("chance_bounds: expected false, true, :state or :control, got $(repr(cb)).")

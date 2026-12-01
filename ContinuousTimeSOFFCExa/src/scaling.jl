@@ -1,0 +1,137 @@
+# =============================================================================
+# scaling.jl --- optional O(1) normalisation of the covariance and cost-to-go
+# =============================================================================
+#
+# The NLP carries P~ = P ./ sP and S~ = S ./ sS on vech, with sP = vech(d d') and
+# sS = vech(e e'), d_i and e_i the square roots of the diagonals of P0 and Qf
+# (widened by a guess trajectory when given), rounded to powers of two.  A
+# symmetric congruence, and the flow rows are divided by the same scale, so the
+# change of variables is exact; with scale 1 it is the identity bit for bit.
+# The scales live in the kernel parameter vector, so `set_scales!` re-traces
+# nothing.  Off by default: it is a robustness lever, not a speed one.
+
+"""
+    _scale_from_diag(d, nx; rtol=1e-6) -> Vector{Float64}
+
+Per-component scale from a diagonal: `sqrt`, rounded to a power of two. A component
+that is zero, non-finite or negligible -- at most `rtol` times the largest finite
+diagonal value, e.g. the numerically vanishing S diagonal of a state that does not
+affect the cost -- takes 1: it is left unscaled rather than normalised to noise (a
+factor that tiny would blow up any later guess in which the component matters). An
+all-zero diagonal gives all ones.
+"""
+function _scale_from_diag(d::Vector{Float64}, nx::Int; rtol::Real=1e-6)
+    dmax = maximum(x -> isfinite(x) ? x : 0.0, d; init=0.0)
+    dmax > 0 || return ones(nx)
+    [isfinite(x) && x > rtol * dmax ? 2.0^round(log2(sqrt(x))) : 1.0 for x in d]
+end
+
+"""
+    _envelope_diag(boundary, traj_vech, di) -> Vector{Float64}
+
+Componentwise max of the boundary diagonal and the largest value each diagonal
+entry reaches along a trajectory (`np x N`).  Only ever enlarges the scale.
+"""
+function _envelope_diag(boundary::Vector{Float64}, traj_vech::AbstractMatrix, di::Vector{Int})
+    [max(boundary[i], maximum(@view traj_vech[di[i], :])) for i in eachindex(di)]
+end
+
+"""
+    scales_P(engine) -> Vector{Float64}
+
+The `sP` vector currently in force, in `vech` order; `Float64[]` if no covariance.
+"""
+function scales_P(e::Engine)
+    e.hasP || return Float64[]
+    o = 2 + _npar(e.prob.data)
+    [e.par[][o+k] for k in 1:e.npx]
+end
+
+"""
+    scales_S(engine) -> Vector{Float64}
+
+The second matrix scale in `vech` order, for `S` or `Σ` according to the formulation.
+"""
+function scales_S(e::Engine)
+    e.hasW || return Float64[]
+    o = 2 + _npar(e.prob.data) + (e.hasP ? e.npx : 0)
+    [e.par[][o+k] for k in 1:e.npx]
+end
+
+"""
+    set_scales!(engine; sP=nothing, sS=nothing) -> engine
+
+Overwrite the scaling factors for P and/or S without re-tracing.  The scaled
+boundary data (`P0`, a constant `S_N`) are rescaled to match.
+"""
+function set_scales!(e::Engine; sP=nothing, sS=nothing)
+    np = e.npx
+    o = 2 + _npar(e.prob.data)
+    for (s, has, off, name, bc, bd) in ((sP, e.hasP, o, "sP", e.p0c, e.p0),
+        (sS, e.hasW, o + (e.hasP ? np : 0), "sS", e.sTc, e.sT))
+        s === nothing && continue
+        has || error("this problem carries no $(name == "sP" ? "covariance" : "cost-to-go"), " *
+                     "so $name means nothing")
+        length(s) == np || error("$name has length $(length(s)), expected $np")
+        all(x -> x > 0 && isfinite(x), s) || error("$name must be finite and positive")
+        v = e.par[]
+        old = [v[off+k] for k in 1:np]
+        for k in 1:np
+            v = Base.setindex(v, float(s[k]), off + k)
+        end
+        e.par[] = v
+        nb = bc .* (old ./ [v[off+k] for k in 1:np])
+        copyto!(bc, nb)
+        copyto!(bd, nb)
+    end
+    e
+end
+
+"""
+    autoscale!(engine; target=:both, scale_P=nothing, scale_S=nothing,
+               P_guess=nothing, S_guess=nothing, Σ_guess=nothing) -> NamedTuple
+
+Compute the P scale from P0 and the S scale from Qf. In the covariance formulation
+the second scale uses the diagonal envelope of `Σ_guess`, starting from zero,
+and its diagonal square roots also scale the gain columns.
+- `target`: `:both` / `true` (default), `:P`, `:S`, or `:none` / `false`.  A block
+  left out is not reset, it keeps whatever scale it had.
+- `scale_P`, `scale_S`: explicit booleans that override `target`.
+- `P_guess`, `S_guess`: optional `np x N` trajectories (or anything `_spread`
+  accepts) that widen the boundary-only scale by their envelope.  `build_solver`
+  passes the guess's automatically.
+"""
+function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
+    P_guess=nothing, S_guess=nothing, Σ_guess=nothing, kw...)
+    Σ_guess !== nothing && !_covariance(e.prob) && throw(ArgumentError("Σ_guess requires formulation=:covariance"))
+    do_P, do_S = if target in (:none, :off, false, nothing)
+        (false, false)
+    elseif target in (:P, :p, :cov)
+        (true, false)
+    elseif target in (:S, :s, :cost)
+        (false, true)
+    elseif target isa Tuple || target isa AbstractVector
+        (:P in target || :p in target, :S in target || :s in target)
+    else
+        (true, true)
+    end
+    scale_P !== nothing && (do_P = scale_P)
+    scale_S !== nothing && (do_S = scale_S)
+
+    nx, np, N = e.nx, e.npx, e.M + 1
+    di = _diag_vech(nx)
+    function block_scale(boundary_vech, guess, name)
+        dg = boundary_vech[di]
+        guess === nothing || (dg = _envelope_diag(dg, _spread(guess, np, N, name), di))
+        es = _scale_from_diag(dg, nx)
+        pack_vech(es * transpose(es))
+    end
+    # the engine's current P0 (`update_boundary!`), physical
+    sP_val = e.hasP && do_P ? block_scale(e.p0c .* scales_P(e), P_guess, "P_guess") : nothing
+    sS_val = if e.hasW && do_S
+        boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e.prob, e.x0c, params(e)))
+        block_scale(boundary, Σ_guess === nothing ? S_guess : Σ_guess, "second moment guess")
+    end
+    set_scales!(e; sP=sP_val, sS=sS_val)
+    (sP = sP_val, sS = sS_val)
+end

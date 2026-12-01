@@ -1,0 +1,30 @@
+.DS_Store
+.vscode/
+Manifest.toml
+LocalPreferences.toml
+**/docs/build/
+iniguess/
+figures/
+figure_data/
+*.jld2
+
+# Own development, not published
+benchmarks/ 
+#ContinuousTimeSOFFCExa/
+papers/wrist_pert/export_data.jl
+papers/wrist_pert/run_continuous.jl
+
+# planar_arm: the warm starts the paper script loads (init = :file)
+!papers/planar_arm/iniguess/
+!papers/planar_arm/iniguess/*.jld2
+*.warm
+
+# wrist_pert: the warm starts the paper script loads (init = :file)
+!papers/wrist_pert/iniguess/
+!papers/wrist_pert/iniguess/*.jld2
+*.warm
+
+# Design notes: local only, never committed
+design-notes/
+papers-local/
+sandbox/

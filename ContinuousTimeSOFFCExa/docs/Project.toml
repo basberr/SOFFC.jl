@@ -1,0 +1,9 @@
+[deps]
+ContinuousTimeSOFFCExa = "11527b10-105b-4847-a7b6-4624101f4735"
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+
+[sources]
+ContinuousTimeSOFFCExa = {path = ".."}
+
+[compat]
+Documenter = "1"

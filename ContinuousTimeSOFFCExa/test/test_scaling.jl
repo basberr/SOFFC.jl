@@ -1,0 +1,98 @@
+# Scaling: the exact power-of-two congruence, and the envelope extension that
+# widens it using an LQG (Newton-Sylvester Riccati) trajectory.
+
+@testset "autoscale!: identity by default, exact and reversible when asked" begin
+    prob = build_soffc(11)
+
+    # No call at all is the identity change of variables -- "OFF by default...
+    # which is what you get unless you ask" (scaling.jl's own header comment).
+    e0 = Engine(prob)
+    @test all(==(1.0), scales_P(e0))
+    @test all(==(1.0), scales_S(e0))
+
+    e = Engine(prob)
+    sc = autoscale!(e; target=:both)
+    @test all(x -> x > 0 && isfinite(x), sc.sP)
+    @test all(x -> x > 0 && isfinite(x), sc.sS)
+    # Every scale factor is a power of two (possibly negative): an exponent
+    # shift, exact in floating point.
+    @test all(x -> isinteger(log2(x)), sc.sP)
+    @test scales_P(e) == sc.sP
+    @test scales_S(e) == sc.sS
+
+    # `target = :none` COMPUTES nothing for either block -- it is not a reset:
+    # `set_scales!` only ever WRITES a block it is given, so a block target
+    # leaves out (here, both) simply keeps whatever was last installed.
+    sc0 = autoscale!(e; target=:none)
+    @test sc0.sP === nothing && sc0.sS === nothing
+    @test scales_P(e) == sc.sP   # unchanged from the :both call above
+    @test scales_S(e) == sc.sS
+end
+
+@testset "autoscale!: envelope widens, never narrows" begin
+    prob = build_soffc(21)
+    sol_det = solve(build_det(21); linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    guess = complete_guess(prob, states(sol_det), controls(sol_det))
+
+    e1 = Engine(prob)
+    boundary = autoscale!(e1; target=:both)
+    e2 = Engine(prob)
+    envelope = autoscale!(e2; target=:both, P_guess=guess.P, S_guess=guess.S)
+
+    # `_envelope_diag` takes a componentwise MAX against the boundary value, so
+    # the resulting scale can only be >= the boundary-only one at every entry.
+    @test all(envelope.sP .>= boundary.sP)
+    @test all(envelope.sS .>= boundary.sS)
+
+    # An all-zero trajectory changes nothing: max(boundary, 0) == boundary.
+    e3 = Engine(prob)
+    flat = autoscale!(e3; target=:both, P_guess=zeros(size(guess.P)),
+        S_guess=zeros(size(guess.S)))
+    @test flat.sP == boundary.sP
+    @test flat.sS == boundary.sS
+end
+
+@testset "autoscale=true, end to end: SOLVES to the same answer as unscaled" begin
+    # Scaling is an exact change of variables: the solve must not move.
+    N = 21
+    prob = build_soffc(N)
+
+    sol_plain = solve(prob; linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR, autoscale=false)
+    @test sol_plain.status == :SOLVE_SUCCEEDED
+
+    sol_scaled = solve(prob; linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR, autoscale=true)
+    @test sol_scaled.status == :SOLVE_SUCCEEDED
+
+    # Reported in physical units either way.
+    @test isapprox(sol_scaled.objective, sol_plain.objective; rtol=1e-5)
+    @test isapprox(states(sol_scaled), states(sol_plain); rtol=1e-4, atol=1e-6)
+    @test isapprox(controls(sol_scaled), controls(sol_plain); rtol=1e-4, atol=1e-6)
+    @test isapprox(psdstates_cov(sol_scaled, N), psdstates_cov(sol_plain, N);
+        rtol=1e-3, atol=1e-8)
+
+    r = psd_report(sol_scaled)
+    @test r.ok
+end
+
+@testset "set_scales!: explicit factors round-trip" begin
+    prob = build_soffc(11)
+    e = Engine(prob)
+    np = ContinuousTimeSOFFCExa._np(2)
+    sP = fill(4.0, np)
+    sS = fill(0.5, np)
+    set_scales!(e; sP=sP, sS=sS)
+    @test scales_P(e) == sP
+    @test scales_S(e) == sS
+    @test_throws Exception set_scales!(e; sP=fill(-1.0, np))
+end
+
+@testset "_scale_from_diag: negligible diagonals are left unscaled" begin
+    sfd = ContinuousTimeSOFFCExa._scale_from_diag
+    @test sfd([1e-60, 1.0], 2)[1] == 1.0                                  # noise ≤ rtol·max
+    @test sfd([1e-5, 1.0], 2)[1] == 2.0^round(log2(sqrt(1e-5)))           # small but real
+    @test sfd([0.0, 4.0], 2) == [1.0, 2.0] && all(==(1.0), sfd([0.0, 0.0], 2))
+    @test sfd([NaN, 1.0], 2)[1] == 1.0 && sfd([Inf, 1.0], 2)[1] == 1.0
+end

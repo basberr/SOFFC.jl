@@ -1,0 +1,33 @@
+using Test
+using LinearAlgebra
+using Random
+using KernelAbstractions
+using MadNLP
+using ContinuousTimeSOFFCExa
+
+include("plant.jl")
+
+@testset "ContinuousTimeSOFFCExa" verbose=true begin
+    include("test_problems.jl")
+    include("test_lifting.jl")
+    include("test_solve.jl")
+    include("test_scaling.jl")
+    include("test_warmstart.jl")
+    include("test_optional_blocks.jl")
+    include("test_params.jl")
+    include("test_live_data.jl")
+    include("test_backend.jl")
+    include("test_regressions.jl")
+    include("test_costs.jl")
+    include("test_covariance.jl")
+    include("test_noise_order.jl")
+    include("test_sweeps.jl")
+    include("test_restoration.jl")
+    if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true"
+        @testset "problems" begin
+            for f in ("inverted_forearm.jl", "cartpole.jl", "double_cartpole.jl", "planar_arm.jl")
+                include(joinpath("problems", f))
+            end
+        end
+    end
+end

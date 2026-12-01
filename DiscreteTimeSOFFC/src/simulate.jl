@@ -1,0 +1,472 @@
+"""
+    simulate!(traj, soffc; ff_control, fix_bounds, true_cost, ξ0, sim_par) -> (expected_cost, expected_cost_std)
+
+Run `traj.n` Monte-Carlo closed-loop trajectories in parallel.
+
+State and control history are written directly into the pre-allocated 3-D arrays
+`traj.xs` (nx × N × n) and `traj.us` (nu × N × n).
+
+Handles explicit state-augmentation for sensory delays of `δ` steps: the
+augmented state is `x̃ = [xₜ; xₜ₋₁; …; xₜ₋δ]` and observations are taken
+from the most-delayed block.
+
+# Keyword arguments
+- `ff_control`    : use only the open-loop feedforward control (skip feedback)
+- `fix_bounds`    : clip states and controls to their box constraints (`true`,
+                    or `:state` / `:control` only). The true state is projected
+                    onto its box at t = 1 and after every step, so the sensors,
+                    the recorded `traj.xs` and the costs all see the clamped
+                    state; the estimate `x̂` is never clamped.
+- `true_cost`     : if `true`, evaluate the true nonlinear cost — `ℓ`/`ϕ` plus
+                    the `ℓ_mean`/`ϕ_mean` terms when `costs` returned a
+                    4-tuple (they are compiled into `ℓ_fun`/`ϕ_fun`) — along
+                    each sampled trajectory. If `false` (default), use the
+                    second-order estimate: the nominal cost (`ℓ`/`ϕ` + mean
+                    terms along the nominal trajectory) plus the deviation
+                    terms `dx'Q dx + du'R du` and `dx_N'Qf dx_N`, where `Q`,
+                    `R`, `Qf` are the cost Hessians built by `build_funcs`
+                    (mean terms excluded), evaluated along the nominal
+                    trajectory, as in the NLP objective: the Monte-Carlo
+                    estimate of the cost the NLP optimises, with the sampled
+                    instead of the propagated covariance (equal in
+                    expectation for linear dynamics). `true` minus `false` is
+                    the error of the second-order cost approximation (zero
+                    for a quadratic cost).
+- `ξ0`            : controls the true `ξ` part of the initial condition.
+                    `nothing` → sample from the prior; `Vector{Float64}` of
+                    length `nξ` → same value for all trajectories;
+                    `Matrix{Float64}` of size `(nξ, n)` → one column per
+                    trajectory (use this to pass pre-sampled Bernoulli,
+                    Gaussian, etc. draws).
+- `sim_par`       : parameter values of the true plant, overriding
+                    `soffc.ocp.par` (a NamedTuple, e.g. `(Apert=300.0,)`). The
+                    plant (true dynamics, process noise and observations) uses
+                    them, while the controller keeps `soffc.ocp.par`: policy,
+                    Kalman gain and the internal model of the estimator. Use it
+                    to apply a policy optimized for one condition in another
+                    (e.g. a null-field policy in a force field). The cost terms
+                    use `soffc.ocp.par`. `nothing` (default): plant = model.
+
+# Returns
+`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
+Monte-Carlo mean, not the across-trajectory standard deviation (`std(traj.costs)`
+directly).
+
+A trajectory that diverges (non-finite samples, or a `DomainError` in the model
+functions) does not throw: its samples after the failure and its cost are `NaN`, a
+warning is issued, and the means and the expected cost are taken over the finite
+trajectories only (`NaN` if there are none).
+"""
+function simulate!(traj::Traj, soffc::Soffc;
+                   ff_control::Bool=false, fix_bounds::Union{Bool,Symbol}=false,
+                   chance_bounds::Union{Nothing,Bool,Symbol}=nothing,
+                   true_cost::Bool=false,
+                   ξ0::Union{Nothing,Vector{Float64},Matrix{Float64}}=nothing,
+                   sim_par::Union{Nothing,NamedTuple}=nothing)
+
+    if chance_bounds !== nothing
+        fix_bounds = chance_bounds
+    end
+
+    (; n) = traj
+    (; lqg, sol, fun, ocp) = soffc
+    (; dim, par, set) = ocp
+    (; f_fun, g_fun, G_fun, H_fun, ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun,
+       i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR) = fun
+    (; N, ns, nx, nu, ny, nw, nn) = dim
+    (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
+    (; P0) = lqg
+
+    T = ocp.T
+
+    # ---- Delay-augmented helper functions --------------------------------
+    function f_fun_aug(x_aug, u, t, xr, dt, par_array)
+        xt₊1       = f_fun(x_aug[1:nx], u, t, xr, dt, par_array)
+        x_aug_next = circshift(x_aug, nx)
+        x_aug_next[1:nx] .= xt₊1
+        return x_aug_next
+    end
+
+    function G_fun_aug(x_aug, u, t, xr, dt, par_array)
+        G_aug          = zeros(length(x_aug), nw)
+        G_aug[1:nx, :] .= vec2mat(G_fun(x_aug[1:nx], u, t, xr, dt, par_array), nx, nw, i_nnzG)
+        return G_aug
+    end
+
+    function g_fun_aug(x_aug, t, dt, par_array)
+        x_δ = x_aug[end-nx+1:end]   # most-delayed block → corresponds to t-δ
+        return g_fun(x_δ, t, dt, par_array)
+    end
+
+    function H_fun_aug(x_aug, t, dt, par_array)
+        x_δ = x_aug[end-nx+1:end]
+        return vec2mat(H_fun(x_δ, t, dt, par_array), ny, nn, i_nnzH)
+    end
+    # ----------------------------------------------------------------------
+
+    ū         = sol.u
+    x̄         = sol.x
+    par_array = get_par_array(par)
+    # true plant (dynamics, process noise, observations): par, or par updated with sim_par;
+    # the controller (policy, K, estimator's internal model) always uses par
+    par_plant = isnothing(sim_par) ? par_array : get_par_array(update_par(par; sim_par...))
+
+    dt = T / (N - 1)
+    # the gains are delay-augmented (bi-level approximation with par.δ > 0) iff
+    # the LQG state is larger than nx
+    δ  = size(lqg.A[1], 1) ÷ nx - 1
+
+    xmin = vcat(smin, ξmin)
+    xmax = vcat(smax, ξmax)
+
+    x0 = x̄[:, 1]
+    Σ0 = Symmetric(P0[1:nx, 1:nx])
+
+    K  = lqg.K
+    L  = lqg.L
+
+    # reference: ref(t, T), or with xref_mean the nominal mean trajectory
+    xr = _xr_traj(fun, ref, x̄, sol.t, T)
+
+    # Per-thread initial conditions (augmented for delays)
+    χ = if isnothing(ξ0)
+        [repeat(rand(MvNormal(x0, make_psd(Σ0))), δ + 1) for _ in 1:n]
+    else
+        [let s₀ = rand(MvNormal(x0[1:ns], make_psd(Σ0[1:ns, 1:ns])))
+             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
+             repeat(vcat(s₀, ξ0_i), δ + 1)
+         end for i in 1:n]
+    end
+    χ̂  = [repeat(x0, δ + 1)                     for _ in 1:n]
+    χ̄  = [repeat(x0, δ + 1)                     for _ in 1:n]
+
+    # ---- Main Monte-Carlo loop ------------------------------------------
+    Threads.@threads for i in 1:n
+
+        χi  = χ[i]    # nx*(δ+1) — augmented real state history
+        χ̂i  = χ̂[i]    # nx*(δ+1) — augmented estimated state history
+        χ̄i  = χ̄[i]    # nx*(δ+1) — augmented nominal state history
+
+        # Views into the pre-allocated 3-D output arrays
+        xi  = view(traj.xs,  :, :, i)   # nx × N
+        x̂i  = view(traj.x̂s,  :, :, i)   # nx × N
+        ui  = view(traj.us,  :, :, i)   # nu × N
+
+        # fix_bounds on the state: the true state is projected onto its box at t = 1 and
+        # right after every step, so the sensors, the next step and the record all see it
+        if _fix_state(fix_bounds)
+            for j in 0:δ
+                blk = view(χi, j*nx+1:(j+1)*nx)
+                blk .= clamp.(blk, xmin, xmax)
+            end
+        end
+        xi[:, 1]  .= χi[1:nx]
+        x̂i[:, 1]  .= χ̂i[1:nx]
+
+        t = 1
+        try
+        for outer t in 1:N-1
+
+            Lt   = L[t]
+            Kt₊1 = K[t+1]
+            xᵣt  = xr[:, t]
+            ūt   = ū[:, t]
+
+            xt = view(χi, 1:nx)
+
+            δut = -Lt * (χ̂i - χ̄i)
+            ut  = ff_control ? copy(ūt) : ūt .+ δut
+            _fix_control(fix_bounds) && (ut .= clamp.(ut, umin, umax))
+
+            # Real state propagation
+            ωt   = randn(nw)
+            tval = (t - 1) * dt
+            χi   .= f_fun_aug(χi, ut, tval, xᵣt, dt, par_plant) .+
+                    G_fun_aug(χi, ut, tval, xᵣt, dt, par_plant) * ωt
+            _fix_state(fix_bounds) && (xt .= clamp.(xt, xmin, xmax))
+
+            # Observation at t+1
+            ηt₊1 = randn(nn)
+            yt₊1 = g_fun_aug(χi, t * dt, dt, par_plant) .+
+                   H_fun_aug(χi, t * dt, dt, par_plant) * ηt₊1 # next real observation
+
+            # Kalman update
+            χ̂i⁻  = f_fun_aug(χ̂i, ut, tval, xᵣt, dt, par_array) # next predicted estimate
+            ŷt₊1 = g_fun_aug(χ̂i⁻, t * dt, dt, par_array) # next predicted observation
+            χ̂i   .= χ̂i⁻ .+ Kt₊1 * (yt₊1 .- ŷt₊1)
+
+            # Advance nominal trajectory history
+            χ̄i    = circshift(χ̄i, nx)
+            χ̄i[1:nx] .= x̄[:, t+1]
+
+            # Store
+            xi[:, t+1]  .= χi[1:nx]
+            x̂i[:, t+1]  .= χ̂i[1:nx]
+            ui[:, t]    .= ut
+        end
+        catch e
+            # a diverged trajectory can hit e.g. sqrt/log of a negative number
+            e isa DomainError || rethrow()
+            xi[:, t+1:end] .= NaN; x̂i[:, t+1:end] .= NaN; ui[:, t:end] .= NaN
+        end
+        ui[:, N] .= ū[:, N]  # terminal slot is unused by dynamics; copy nominal so traj.ū[:,N] is meaningful
+    end
+
+    # ---- Diverged trajectories (non-finite samples) ----------------------
+    ok = [_finite_traj(traj.xs, i) && _finite_traj(traj.x̂s, i) && _finite_traj(traj.us, i) for i in 1:n]
+    _warn_diverged(ok)
+
+    # ---- Sample means (over the finite trajectories only) ---------------
+    traj.x̄  .= _mean_ok(traj.xs, ok)
+    traj.x̂̄  .= _mean_ok(traj.x̂s, ok)
+    traj.ū  .= _mean_ok(traj.us, ok)
+
+    # ---- Cost evaluation ------------------------------------------------
+    traj.costs .= 0.0
+
+    # Second-order estimate: Hessians Q, R, Qf (as built by build_funcs from ℓ/ϕ, without
+    # the mean-only terms; Q and R carry the dt factor, ℓ_expr = r·dt·ℓ) along the nominal
+    # trajectory, as in the NLP objective: shared by all samples
+    if !true_cost
+        Q_nom = [vec2symm(Q_fun(x̄[:, t], ū[:, t], (t - 1) * dt, xr[:, t], dt, par_array), nx, i_nnzQ) for t in 1:N-1]
+        R_nom = [vec2symm(R_fun(x̄[:, t], ū[:, t], (t - 1) * dt, xr[:, t], dt, par_array), nu, i_nnzR) for t in 1:N-1]
+        Qf_nom = vec2symm(Qf_fun(x̄[:, N], (N - 1) * dt, xr[:, N], par_array), nx, i_nnzQf)
+    end
+
+    Threads.@threads for i in findall(ok)   # diverged trajectories: cost NaN, never evaluated
+        for t in 1:N
+            xt  = traj.xs[:, t, i]
+            ut  = traj.us[:, t, i]
+            xrt = xr[:, t]
+            tval = (t - 1) * dt
+
+            if true_cost
+                if t < N
+                    traj.costs[i] += ℓ_fun(xt, ut, tval, xrt, dt, par_array)
+                else
+                    traj.costs[i] += ϕ_fun(xt, tval, xrt, par_array)
+                end
+            else
+                x̄t = x̄[:, t]
+                if t < N
+                    ūt = ū[:, t]
+                    traj.costs[i] += (xt .- x̄t)' * Q_nom[t] * (xt .- x̄t) +
+                                     (ut .- ūt)' * R_nom[t] * (ut .- ūt)
+                else
+                    traj.costs[i] += (xt .- x̄t)' * Qf_nom * (xt .- x̄t)
+                end
+            end
+        end
+    end
+
+    # ---- Add nominal-trajectory cost (second-order estimate only) --------
+    if !true_cost
+        cost_mean = 0.0
+        for t in 1:N
+            x̄t  = x̄[:, t]
+            xrt = xr[:, t]
+            tval = (t - 1) * dt
+            if t < N
+                cost_mean += ℓ_fun(x̄t, ū[:, t], tval, xrt, dt, par_array)
+            else
+                cost_mean += ϕ_fun(x̄t, tval, xrt, par_array)
+            end
+        end
+        traj.costs .+= cost_mean
+    end
+    traj.costs[.!ok] .= NaN
+
+    return _cost_stats(traj.costs, ok)
+end
+
+"""
+    simulate!(traj, sooc; chance_bounds, ξ0) -> (expected_cost, expected_cost_std)
+
+Open-loop Monte-Carlo simulation: `traj.n` rollouts driven by the nominal
+feedforward control `ū*(t)` from a solved `Sooc`, with no filter or feedback.
+
+Only `traj.xs`, `traj.x̄`, `traj.ū`, `traj.costs`, and `traj.t` are populated.
+Filter/control-sample fields (`x̂s`, `x̂̄`, `us`) retain the NaN placeholders
+set by `Traj(sooc)`. Cost is always evaluated with the true nonlinear `ℓ/ϕ`.
+
+# Keyword arguments
+- `fix_bounds` : clip states to `[xmin, xmax]` (projected at t = 1 and after every
+                 step, as recorded) and controls to `[umin, umax]`.
+- `ξ0`         : controls the true `ξ` part of the initial condition
+                 (same semantics as `simulate!(traj, soffc)`).
+
+# Returns
+`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
+Monte-Carlo mean, not the across-trajectory standard deviation. Diverged trajectories
+are handled as in `simulate!(traj, soffc)` (`NaN`, warning, statistics over the rest).
+"""
+function simulate!(traj::Traj, sooc::Sooc;
+                   fix_bounds::Union{Bool,Symbol}=false,
+                   chance_bounds::Union{Nothing,Bool,Symbol}=nothing,
+                   ξ0::Union{Nothing,Vector{Float64},Matrix{Float64}}=nothing)
+
+    if chance_bounds !== nothing
+        fix_bounds = chance_bounds
+    end
+
+    (; n) = traj
+    (; dim, par, set) = sooc.ocp
+    (; sol, fun) = sooc
+    (; f_fun, G_fun, ℓ_fun, ϕ_fun, i_nnzG) = fun
+    (; N, ns, nx, nw) = dim
+    (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
+
+    T = sooc.ocp.T
+
+    ū         = sol.u
+    x̄_nom     = sol.x
+    cov_nom   = sol.p
+    par_array = get_par_array(par)
+
+    dt = T / (N - 1)
+
+    xmin = vcat(smin, ξmin)
+    xmax = vcat(smax, ξmax)
+
+    x0 = x̄_nom[:, 1]
+  
+    Σ0 = vech2symm(cov_nom[:,1])
+    
+    # reference: ref(t, T), or with xref_mean the nominal mean trajectory
+    xr = _xr_traj(fun, ref, x̄_nom, sol.t, T)
+
+    # Initial conditions (no delay augmentation needed for open-loop)
+    x_init = if isnothing(ξ0)
+        [rand(MvNormal(x0, make_psd(Σ0))) for _ in 1:n]
+    else
+        [let s₀ = rand(MvNormal(x0[1:ns], make_psd(Σ0[1:ns, 1:ns])))
+             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
+             vcat(s₀, ξ0_i)
+         end for i in 1:n]
+    end
+
+    # Open-loop control trajectory (clamped once if requested, so dynamics, traj.ū, and cost agree)
+    ū_eff = _fix_control(fix_bounds) ? clamp.(ū, umin, umax) : copy(ū)
+
+    # ---- Main Monte-Carlo loop ------------------------------------------
+    Threads.@threads for i in 1:n
+        xi = view(traj.xs, :, :, i)   # nx × N
+        xt = copy(x_init[i])
+        _fix_state(fix_bounds) && (xt .= clamp.(xt, xmin, xmax))   # projected after every step too
+        xi[:, 1] .= xt
+
+        t = 1
+        try
+        for outer t in 1:N-1
+            ut  = ū_eff[:, t]
+            xᵣt = xr[:, t]
+            tval = (t - 1) * dt
+
+            ωt = randn(nw)  
+            xt .= f_fun(xt, ut, tval, xᵣt, dt, par_array) .+
+                  vec2mat(G_fun(xt, ut, tval, xᵣt, dt, par_array), nx, nw, i_nnzG) * ωt
+            _fix_state(fix_bounds) && (xt .= clamp.(xt, xmin, xmax))
+            xi[:, t+1] .= xt
+        end
+        catch e
+            e isa DomainError || rethrow()   # diverged trajectory
+            xi[:, t+1:end] .= NaN
+        end
+    end
+
+    ok = [_finite_traj(traj.xs, i) for i in 1:n]
+    _warn_diverged(ok)
+
+    # ---- Summary statistics (over the finite trajectories only) ---------
+    traj.t  = copy(sol.t)
+    traj.x̄ .= _mean_ok(traj.xs, ok)
+    traj.ū  = ū_eff
+
+    # ---- Cost evaluation ------------------------------------------------
+    traj.costs .= 0.0
+
+    Threads.@threads for i in findall(ok)   # diverged trajectories: cost NaN, never evaluated
+        for t in 1:N
+            xt   = traj.xs[:, t, i]
+            ut   = ū_eff[:, t]
+            xrt  = xr[:, t]
+            tval = (t - 1) * dt
+            if t < N
+                traj.costs[i] += ℓ_fun(xt, ut, tval, xrt, dt, par_array)
+            else
+                traj.costs[i] += ϕ_fun(xt, tval, xrt, par_array)
+            end
+        end
+    end
+    traj.costs[.!ok] .= NaN
+
+    return _cost_stats(traj.costs, ok)
+end
+
+"""
+    simulate!(traj, det; fix_bounds=false) -> (cost, 0.0)
+
+Noise-free simulation of the deterministic solution: roll the discrete mean
+dynamics `x_{k+1} = f(x_k, u_k)` out from `det.sol.x[:, 1]` under the open-loop
+controls `det.sol.u`, and evaluate `Σℓ + ϕ` along the result (equal to
+`det.cost` up to the solver's feasibility tolerance, since the NLP uses the same step). There is a single
+trajectory (`traj.n == 1`, see `Traj(det)`); the returned standard error is
+`0.0`, for the same `(mean, std)` form as the stochastic methods.
+
+Results are written into `traj.xs` (nx × N × 1), `traj.x̄`, `traj.ū`, `traj.t`
+and `traj.costs[1]`. `fix_bounds` clamps `x`/`u` to their boxes (`true`,
+`:state` or `:control`).
+"""
+function simulate!(traj::Traj, det::Det; fix_bounds::Union{Bool,Symbol}=false)
+    (; sol, fun, ocp) = det
+    (; N, nx) = ocp.dim
+    (; ref, umin, umax, smin, smax, ξmin, ξmax) = ocp.set
+    isnan(det.cost) && error("simulate!(traj, det): solve! the Det problem first.")
+
+    T = ocp.T
+    dt = T / (N - 1)
+    par_array = get_par_array(ocp.par)
+    xmin, xmax = vcat(smin, ξmin), vcat(smax, ξmax)
+
+    xs = zeros(nx, N)
+    xs[:, 1] .= sol.x[:, 1]
+    _fix_state(fix_bounds) && (xs[:, 1] .= clamp.(xs[:, 1], xmin, xmax))   # solver bound relaxation
+    us = _fix_control(fix_bounds) ? clamp.(sol.u, umin, umax) : copy(sol.u)
+    for t in 1:N-1
+        xt = xs[:, t]
+        xs[:, t+1] .= fun.f_fun(xt, us[:, t], sol.t[t], _xr(fun, ref, xt, sol.t[t], T), dt, par_array)
+        _fix_state(fix_bounds) && (xs[:, t+1] .= clamp.(xs[:, t+1], xmin, xmax))
+    end
+    cost = sum(fun.ℓ_fun(xs[:, t], us[:, t], sol.t[t], _xr(fun, ref, xs[:, t], sol.t[t], T), dt, par_array) for t in 1:N-1) +
+           fun.ϕ_fun(xs[:, N], sol.t[N], _xr(fun, ref, xs[:, N], sol.t[N], T), par_array)
+
+    traj.t = copy(sol.t)
+    traj.xs = reshape(xs, nx, N, 1)
+    traj.x̄ = xs
+    traj.ū = us
+    traj.costs .= cost
+    return cost, 0.0
+end
+
+# ---- Diverged trajectories --------------------------------------------------
+_finite_traj(A, i) = all(isfinite, view(A, :, :, i))
+
+function _warn_diverged(ok)
+    all(ok) && return nothing
+    @warn("Simulation diverged for $(count(!, ok)) of $(length(ok)) trajectories " *
+          "(non-finite samples). Their costs are NaN; the means and the expected cost " *
+          "use the $(count(ok)) finite trajectories only.")
+end
+
+# mean over the trajectories `ok` (3rd dimension); NaN if there are none
+_mean_ok(A, ok) = any(ok) ? dropdims(mean(A[:, :, ok]; dims=3); dims=3) : fill(NaN, size(A, 1), size(A, 2))
+
+# (expected cost, standard error) over the successful trajectories; NaN if there are none
+function _cost_stats(costs, ok)
+    c = costs[ok]
+    isempty(c) && return NaN, NaN
+    return mean(c), length(c) > 1 ? std(c) / sqrt(length(c)) : 0.0
+end
+
+_fix_control(fb) = fb === true || fb === :control
+_fix_state(fb) = fb === true || fb === :state

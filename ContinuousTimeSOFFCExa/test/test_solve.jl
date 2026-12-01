@@ -1,0 +1,122 @@
+# A real solve of each problem kind, small enough to run in well under a
+# second, checked against objectives pinned once from a converged run (a
+# regression guard, not a claim that this is *the* optimum) plus a residual
+# check that does not depend on any pinned number at all.
+
+@testset "solve: det/sooc/soffc converge" begin
+    N = 21
+    sol_det = solve(build_det(N); linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol_det.status == :SOLVE_SUCCEEDED
+    @test isapprox(sol_det.objective, 5.574746, rtol=1e-3)
+
+    sol_sooc = solve(build_sooc(N); linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol_sooc.status == :SOLVE_SUCCEEDED
+    @test isapprox(sol_sooc.objective, 10.123514, rtol=1e-3)
+
+    sol_soffc = solve(build_soffc(N); linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol_soffc.status == :SOLVE_SUCCEEDED
+    @test isapprox(sol_soffc.objective, 9.4912, rtol=1e-3)   # block-local innovation pairing
+
+    # The stochastic objectives must bound the deterministic one from above:
+    # ignoring the noise (det) can never cost more than paying to hedge it.
+    @test sol_sooc.objective >= sol_det.objective
+    @test sol_soffc.objective >= sol_det.objective
+    # Feedback can only help relative to open loop.
+    @test sol_soffc.objective <= sol_sooc.objective + 1e-6
+
+    r = psd_report(sol_soffc)
+    @test r.ok
+end
+
+@testset "resolve!: same engine, moved boundary" begin
+    prob = build_soffc(21)
+    e = Engine(prob)
+    sol1 = solve(prob; engine=e, linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol1.status == :SOLVE_SUCCEEDED
+
+    # A different starting position should not need a rebuild, and should move
+    # the objective (a stiffer initial offset costs more to regulate away).
+    update_boundary!(e; x0=[2.0, 0.0])
+    sol2 = resolve!(e; warm=false)
+    @test sol2.status == :SOLVE_SUCCEEDED
+    @test sol2.objective > sol1.objective
+
+    # `resolve!` must reproduce a fresh solve of the moved problem.
+    data_moved = ProblemData(; problem_name="test_plant_moved", nx=2, nu=1, nw=1,
+        ny=1, N=21, T=2.0, x0=[2.0, 0.0], P0=1e-4 * Matrix(1.0I, 2, 2),
+        x_lb=[-10.0, -10.0], x_ub=[10.0, 10.0], u_lb=[-50.0], u_ub=[50.0])
+    prob_moved = SOFFCProblem(data_moved, f_plant, G_plant, g_plant, H_plant,
+        ell_plant, phi_plant; mass_matrix=M_plant)
+    sol_fresh = solve(prob_moved; linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol_fresh.status == :SOLVE_SUCCEEDED
+    @test isapprox(sol2.objective, sol_fresh.objective; rtol=1e-4)
+    @test isapprox(states(sol2), states(sol_fresh); rtol=1e-3, atol=1e-6)
+end
+
+@testset "resolve!: no change reproduces the original solve" begin
+    prob = build_soffc(21)
+    e = Engine(prob)
+    sol1 = solve(prob; engine=e, linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol1.status == :SOLVE_SUCCEEDED
+
+    # Nothing changed: a warm `resolve!` restarts at the optimum.  The counters are
+    # reset per call, so `iter` is this call's work.
+    sol2 = resolve!(e)
+    @test sol2.status == :SOLVE_SUCCEEDED
+    @test isapprox(sol2.objective, sol1.objective; rtol=1e-6)
+    @test sol2.iter <= 1     # zero, or one cheap step re-confirming optimality
+end
+
+@testset "resolve!: x0= is the full primal start, not the initial state" begin
+    # `x0` means the initial STATE in `update_boundary!` but the FULL primal start
+    # in `resolve!`; a wrong length must error, not be silently truncated.
+    prob = build_soffc(21)
+    e = Engine(prob)
+    solve(prob; engine=e, linear_solver=:mumps, max_iter=50, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    wrong_length = zeros(2)   # nx, not nvar -- the mistake this guards against
+    @test_throws Exception resolve!(e; x0=wrong_length)
+end
+
+@testset "resolve!: each call gets the full max_iter" begin
+    # MadNLP checks max_iter against its cumulative count; resolve! resets it, so a
+    # second solve is not starved by the first one's iterations.
+    prob = build_soffc(21)
+    e = Engine(prob)
+    sol1 = solve(prob; engine=e, linear_solver=:mumps, max_iter=200, tol=1e-8,
+        print_level=MadNLP.ERROR)
+    @test sol1.status == :SOLVE_SUCCEEDED
+    # the whole budget is spent by the first solve: a cumulative count leaves nothing
+    S = e.cache[].solver
+    S.opt.max_iter = sol1.iter
+    update_boundary!(e; x0=[1.1, 0.0])
+    sol2 = resolve!(e)
+    @test sol2.status == :SOLVE_SUCCEEDED
+    @test 1 <= sol2.iter < sol1.iter
+    @test S.cnt.k == sol2.iter
+end
+
+@testset "solve(prob; engine = e) solves prob, not the engine's last values" begin
+    pk(; kw...) = SOFFCProblem(plant_data(15; kw...), f_plant, G_plant, g_plant,
+        H_plant, ell_plant, phi_plant; mass_matrix=M_plant)
+    opts = (; linear_solver=:mumps, max_iter=200, tol=1e-8, print_level=MadNLP.ERROR)
+    e = Engine(pk())
+    solve(pk(); engine=e, opts...)
+    # a moved boundary on the engine does not leak into a solve of the original prob
+    update_boundary!(e; x0=[2.0, 0.0])
+    s_reuse = solve(pk(); engine=e, opts...)
+    @test states(s_reuse)[:, 1] == [1.0, 0.0]
+    @test isapprox(s_reuse.objective, solve(pk(); opts...).objective; rtol=1e-8)
+    # a prob with another x0 is solved from its own x0
+    moved = pk(; x0=[2.0, 0.0])
+    @test isapprox(solve(moved; engine=e, opts...).objective,
+        solve(moved; opts...).objective; rtol=1e-8)
+    # anything else that differs is still refused
+    @test_throws ErrorException solve(pk(; u_ub=[40.0]); engine=e, opts...)
+end

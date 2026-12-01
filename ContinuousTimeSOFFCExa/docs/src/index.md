@@ -1,0 +1,118 @@
+# ContinuousTimeSOFFCExa
+
+Continuous-time stochastic optimal control, transcribed to a sparse NLP and solved
+with [ExaModels.jl](https://github.com/exanauts/ExaModels.jl) and
+[MadNLP.jl](https://github.com/MadNLP/MadNLP.jl).
+
+Three problem kinds, in order of how much they know about the noise:
+
+| kind           | carries                     | solves for                          |
+|----------------|-----------------------------|-------------------------------------|
+| `DetProblem`   | nothing stochastic          | a mean trajectory                   |
+| `SOOCProblem`  | a covariance `P`            | mean + open-loop covariance (stochastic optimal open-loop control) |
+| `SOFFCProblem` | a covariance and cost-to-go | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
+
+The dynamics are written in **descriptor form**, `M(x) ẋ = f_rhs(x, u)`, and no
+symbolic inverse of `M` is ever formed: the identities that define `ẋ`, `A`, `B`
+and `G` are *lifted* into the NLP as variables and constraints. See
+[formulation.md](formulation.md).
+
+## Documentation
+
+- **[formulation.md](formulation.md)** — the mathematics: descriptor form, what is
+  lifted, the collocation rows, the objective.
+- **[guide.md](guide.md)** — how to use it: problem setup, initial guesses,
+  scaling, parameters, free horizons, terminal conditions, caching.
+- **[api.md](api.md)** — reference for every exported name.
+- **[backends.md](backends.md)** — CPU and GPU, code generation, linear solvers,
+  including the structured `:sweeps` solver.
+- **[internals.md](internals.md)** — variable layout, the oracle, the engine.
+
+## Installation
+
+The installation, documentation build and test commands use Julia 1.13 or
+later. Install the package from its subdirectory in the
+[SOFFC.jl repository](https://github.com/basberr/SOFFC.jl).
+
+```julia
+pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa
+```
+
+`using SOFFC` (the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl`, Julia 1.13 or later) loads it too.
+`ContinuousTimeSOFFC` uses it as `ExaBackend` once both are loaded.
+
+The GPU path additionally needs `CUDA` and `MadNLPGPU`; neither is a dependency of
+this package, so a machine with no device loads it unchanged.
+
+## Quick start
+
+```julia
+using ContinuousTimeSOFFCExa, LinearAlgebra
+
+# Plant: an inverted pendulum held upright by two antagonist muscles.
+const J = 0.336
+f_rhs(x, u, t) = [x[2], (u[1] - u[2] - x[2] - (u[1] + u[2]) * x[1] + 9.81 * sin(x[1])) / J]
+G_rhs(x, u, t) = reshape([0.0 * x[1], 0.1 + 0.0 * x[1]], 2, 1)   # process noise
+g_obs(x, t)    = [x[1], x[2]]                                    # what is measured
+H_obs(x, t)    = Matrix(0.1I, 2, 2)                              # ... how noisily
+
+ell(x, u, t) = 1e4 * x[1]^2 + 1e3 * x[2]^2 + u[1]^2 + u[2]^2     # running cost
+phi(x, t)    = 1e4 * x[1]^2 + 1e3 * x[2]^2                       # terminal cost
+
+data = ProblemData(; problem_name = "pendulum",
+    nx = 2, nu = 2, nw = 1, ny = 2, N = 501, T = 5.0,
+    x0 = [0.0, 0.0], P0 = 1e-5 * diagm([1.0, 10.0]),
+    x_lb = [-pi/2, -10.0], x_ub = [pi/2, 10.0],
+    u_lb = [0.0, 0.0],     u_ub = [30.0, 30.0])
+
+prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
+sol  = solve(prob; guess = complete_guess(prob, 5.0))
+
+x, u = states(sol), controls(sol)      # nx x N,  nu x (N-1)
+P    = psdstates_cov(sol, 501)         # the covariance at the last node, nx x nx
+```
+
+`solve` is the whole API. Everything else is a way of looking inside that call.
+
+## What the caller writes, and what is derived
+
+You supply the plant, the observation model and the cost. You never supply `Q`,
+`R` or `C = ∂g/∂x`: each has exactly one correct value given `l` and `g`, and the
+module differentiates them.
+
+```
+Q    = ½ ∂²l/∂x²          R    = ½ ∂²l/∂u²          C = ∂g/∂x
+Qpsi = ½ ∂²phi/∂x²        (the terminal weight, unless `Qf` pins it)
+```
+
+What is minimised is the expectation of the cost you wrote, expanded to second
+order about the mean — so `tr(Q P)`, `tr(Qpsi P_N)` and, for `:soffc`, the
+filter's innovation term `tr(K C P S)` are added for you.
+
+## Function signatures
+
+Every user function takes physical time as its last positional argument, and a
+parameter `NamedTuple` after it when the problem declares one:
+
+```julia
+f_rhs(x, u, t)          G_rhs(x, u, t)          l(x, u, t)
+mass_matrix(x, t)       g(x, t)    H(x, t)      phi(x, t)
+
+f_rhs(x, u, t, p)       ...       phi(x, t, p)      # with `params = (...)`
+```
+
+Declared parameters determine which arity the maps receive. See the
+[parameter guide](@ref "Parameters").
+
+## Running the tests
+
+From the package folder:
+
+```bash
+julia --project=test -e 'using Pkg; Pkg.instantiate()'   # once
+julia --project=test test/runtests.jl
+```
+
+Set `SOFFC_PROBLEM_TESTS=true` to include the inverted forearm, cart-pole,
+double cart-pole and planar-arm problems. The first run compiles the generated
+kernels, and runtime depends on the Julia and BLAS thread counts.

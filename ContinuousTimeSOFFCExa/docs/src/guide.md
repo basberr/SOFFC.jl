@@ -1,0 +1,501 @@
+# User guide
+
+## Defining a problem
+
+`ProblemData` carries dimensions, horizon, boundary data and boxes; the problem
+type carries the functions.
+
+```julia
+data = ProblemData(; problem_name = "arm",
+    nx, nu, nw, ny = 0, N, T,
+    x0, P0,
+    Qf     = zeros(0, 0),          # omitted ⇒ derived from `phi`
+    params = nothing,              # or a NamedTuple of scalars
+    Tmin = T, Tmax = T,            # Tmin < Tmax ⇒ free horizon
+    x_lb, x_ub, u_lb, u_ub,        # path boxes, default ±Inf
+    xf = nothing,                  # terminal box shorthand, NaN = free
+    xf_lb = nothing, xf_ub = nothing)
+
+det   = DetProblem(data, f_rhs, l, phi; mass_matrix = M)
+sooc  = SOOCProblem(data, f_rhs, G_rhs, l, phi; mass_matrix = M)
+soffc = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix = M)
+```
+
+`g` and `H` are positional on `SOFFCProblem`: they are the observation model
+`y = g(x) + H(x) w`, as much part of what makes the problem a SOFFC one as the
+dynamics. `H = nothing` means identity noise, but must be passed explicitly.
+
+`mass_matrix` is a keyword because it is an independently omittable refinement;
+`nothing` means the identity, and then nothing is lifted for the mean channel.
+
+The solver derives `Q`, `R` and the observation Jacobian from the supplied
+functions. See [the objective](@ref "The objective").
+
+The box on the second moments is fixed by the theory and applied for you.
+
+## Feedback formulation
+
+The default `formulation=:cost_to_go` obtains the unconstrained feedback gain
+from a backward Riccati equation. Use `formulation=:covariance` to optimize
+the feedback matrix directly. Both use implicit Euler. With the convention
+`u_applied = u - L * (xhat - m)` (as in `ContinuousTimeSOFFC`), the estimation error has covariance `P`,
+the estimate has covariance `Σ`, and the physical state has covariance
+`P + Σ`. The covariance objective charges for state uncertainty through
+`tr(Q*(P+Σ))` and for feedback effort through `tr(R*L*Σ*L')`. The diagonal
+of `P` is bounded below by zero. `Σ` has no bounds, because its implicit Euler
+rows keep it positive semidefinite wherever they hold. The objective is
+infinite where a stage's closed loop leaves the implicit Euler domain, so the
+solver never steps there. The start must lie inside it, as the completed
+guess does. Check `psd_report(sol)`
+after solving. For each failing block, `cov` and `Σ` report the most negative
+eigenvalue outside tolerance and its node. A
+covariance can legitimately be singular, including the initial estimate
+covariance. Compare solutions on finer grids when checking accuracy.
+
+```julia
+prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; formulation=:covariance)
+sol = solve(prob; linear_solver=:sweeps)
+fb = feedback_gain_cov(sol)
+Lk = fb.L[:, :, k]                   # stage k
+Σ = unpack_P(fb.Σ[:, k+1], data.nx) # right endpoint: estimate covariance
+```
+
+Σ is the covariance of the estimate about the mean; the state covariance is
+P + Σ.  `feedback_gain_cov` also reconstructs these quantities for a cost-to-go
+solution. Supply that solution as `guess` to initialize a covariance solve.
+For gain limits, pass `L_lb` and/or `L_ub` to `solve`, each a matrix of size
+`(nu, nx)` applied at every stage. A covariance solve also accepts
+`L_guess` of size `(nu, nx, N-1)` and packed `Σ_guess` of size
+`(nx*(nx+1)÷2, N)`. Here the second packed block in the scaling API
+(`scales_S`) scales the estimate covariance. With `autoscale=true`, the
+solver writes `Σ = D * Σ_scaled * D` and uses `L_scaled = L * D` for the
+gain. It chooses the diagonal scale once when building the model. Gain
+guesses, optional bounds, and `sol.L` use physical units. Gains remain
+unbounded by default.
+
+Where `Σ` is weak, the free gains are barely determined: the stationarity condition
+is `(R L + B'Y) Σ = 0`, which leaves `L` free in the directions `Σ` does not excite,
+and the interior-point method can converge slowly there. The cost-to-go formulation,
+whose gain is the Riccati gain, does not have this degeneracy; it is the default.
+
+### Multiplicative noise in the feedback
+
+With `noise_order=0` (the default), `G` and `H` are evaluated along the mean.
+The feedback therefore does not see the noise it causes, for example
+signal-dependent noise `σ u` driven by the corrections `−L δx̂`, or a sensor
+whose noise grows with the state. With `noise_order=1` (covariance formulation
+only), `G(x, u)` and `H(x)` are expanded to first order around the mean. The
+second moments then include these terms, and the optimal gains account for them
+(see the [first-order noise formulation](@ref multiplicative-noise)).
+
+```julia
+prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
+    formulation=:covariance, noise_order=1)
+sd = solve(DetProblem(data, f_rhs, l, phi))
+sol = solve(prob; guess=sd)       # the start's gains computed for sd's mean
+```
+
+The start keeps the guess's mean, and its gains are computed for that mean under the
+noise-1 model (`gain_start = :auto`, which is `:recursion` here). The computation
+alternates forward moments and backward multipliers until the gains are stationary,
+usually in a few passes. The Riccati gains of the noise along the
+mean are too large under multiplicative noise, and at large σ their moments may not
+exist at all. A guess without gains, such as a deterministic or SOOC solution, is
+completed along its mean first. A `noise_order=1` solution as the guess keeps its
+gains, and so does an explicit `L_guess`. The recursion runs at the point MadNLP
+starts from, after its push off the bounds.
+
+Starting from the `noise_order=0` optimum also works, and its mean is often closer.
+`warm_start = true` keeps the barrier near zero from such a start; it claims the start
+is nearly optimal, so it can stall a start that is not.
+
+The structural restoration re-solves P, Σ and W on their own first-order rows, so it
+stays on by default.
+
+The two objectives are not comparable: the noise-0 one evaluates the noise along the
+mean, and so leaves out the noise the feedback injects. To compare the policies,
+price the noise-0 policy under the noise-1 model:
+
+```julia
+c = policy_cost(prob, s0)     # s0's mean and gains, moments re-solved under prob
+c.ok && println(c.objective, " vs ", sol.objective)
+```
+
+`policy_cost` keeps x̄, ū and L, re-solves P, Σ (and W) from `prob`'s rows and
+evaluates the objective. It optimises nothing. When the policy has no valid moments
+under `prob`, it returns `ok = false`; with multiplicative noise this happens when
+the gains inject noise faster than they remove it.
+
+`linear_solver=:sweeps` works with `noise_order=1`, whether `G` depends on
+`(x, u)` or `H` on `x`. The P rows now read Σ, and the solver absorbs this
+per stage with a low-rank correction. When `H` depends on the state, the
+lifted `W̃ = E[HHᵀ]⁻¹` reads `P + Σ`; the solver then treats `W̃` as a third
+part of each stage, eliminated by a small Schur complement.
+
+The objective is infinite where some stage's `P` or `P + Σ` is not positive
+semidefinite. Such points are never feasible. At an infeasible iterate,
+though, an indefinite covariance would make the multiplicative noise
+negative, so the solver is kept out of that region.
+
+## Solving
+
+```julia
+sol = solve(prob; kwargs...)
+```
+
+The keywords split three ways and are all optional.
+
+**Model** — `code`, `engine`, `verbose`, `check_psd`, `backend`, `eval_on`,
+`codegen`, `use_cache`, `cache_dir`.
+
+**Initial point** — `guess`, or individual `x_guess`, `u_guess`, `P_guess`,
+`S_guess` (which override `guess`).
+
+**Solver** — `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
+`warm_start`, `mu_init`, and anything else, forwarded to MadNLP untouched.
+
+`linear_solver` is `:mumps` by default. For a SOOC or SOFFC problem with more than a
+handful of states, use `linear_solver = :sweeps`: it solves the `P`/`S` blocks by
+Lyapunov sweeps, O(nx³) per stage, rather than by a sparse factorisation of their
+O(nx²)-wide dense fronts. See [The structured solver](@ref).
+
+## Reading the answer
+
+```julia
+states(sol)             # nx x N      column 1 is x0
+controls(sol)           # nu x (N-1)  column t is the control at node t+1
+psdstates_cov(sol)      # np x N      vech(P); column 1 is P0
+psdstates_cost(sol)     # np x N      vech(S); column N is the terminal weight
+psdstates_cov(sol, t)   # nx x nx     the covariance at node t, unpacked
+final_time(sol)         # the horizon flown (solved for, if free)
+times(sol)              # node times
+psd_report(sol)         # (ok, cov = (ok, worst, at), cost = (ok, worst, at))
+sol.objective, sol.status, sol.iter, sol.time
+sol.stats               # MadNLP's own result, including the real multipliers
+```
+
+`P` and `S` come back in physical units whatever scaling was used. They are empty
+`0×0` for kinds that do not carry them, so generic code can test `isempty` rather
+than branch on the kind.
+
+`sol.stats.multipliers` are the Lagrange multipliers; `S` is a value-function
+matrix and a different object.
+
+### Checking the grid
+
+A loss of positive semidefiniteness in `psd_report(sol)` can signal an
+under-resolved covariance or Riccati flow. To check accuracy even when the
+solver converges and the PSD check passes, double the number of intervals
+(`N_fine = 2N - 1`) and compare the objective and the trajectories of interest
+at common times. For free-horizon problems, compare the final times too.
+Choose the grid using the tolerances that matter for the application.
+
+## Initial guesses
+
+A good `(x, u)` with `P` and `S` left at their defaults is not a neutral start —
+it is a bad one. The covariance rows are then violated by O(1) at every node.
+`complete_guess` fills them by re-running the same implicit step the constraints
+impose, so the guess *satisfies* those rows rather than sitting near them.
+
+```julia
+complete_guess(prob, x, u)      # states and controls, both as given
+complete_guess(prob, u)         # controls only; the state is rolled forward from x0
+complete_guess(prob, sol)       # from anything carrying .x and .u
+complete_guess(prob, 5.0)       # every actuator at 5.0, state rolled out
+```
+
+It fills `P` by the filter Riccati and `S` by the backward control Riccati; for
+`:sooc` the innovation term vanishes and the first degenerates to the Lyapunov
+equation. For `:det` there is nothing to complete and the guess comes back
+untouched, so one call site serves every kind.
+
+Pass the result straight through:
+
+```julia
+sol_det   = solve(det_prob)
+guess     = complete_guess(soffc_prob, states(sol_det), controls(sol_det))
+sol_soffc = solve(soffc_prob; guess = guess)
+```
+
+Passing `guess = sol_det` directly would hand over `x` and `u` only — a
+deterministic `Solution` has no `P` or `S` — which is the case above that is worse
+than starting cold.
+
+`project = true` projects each step onto the PSD cone.
+
+### Continuation: start from a neighbouring solution
+
+On hard problems the interior-point path, not the linear solver, sets the time, and
+it depends on the start: approaching a problem through an easier neighbour (a larger
+noise, a weaker field) is often the fastest way to solve it. `solve_continuation`
+chains such solves on one engine, so nothing is traced again:
+
+```julia
+g = complete_guess(prob, states(sol_det), controls(sol_det))
+sols = solve_continuation(prob, :eta => deg2rad.([5.0, 0.05]); guess = g,
+    linear_solver = :sweeps)
+sol = last(sols)
+```
+
+The steps can also be a vector of NamedTuples of parameter values, or a function
+building each problem (`solve_continuation(v -> make_problem(v), values)`). Only
+problems that differ in declared parameters or the initial condition share an
+engine: if `make_problem` returns maps that capture `v`, every value is another plant
+and is traced on its own (once, then cached), so prefer `params` there. A solve
+that does not converge stops the chain unless `on_failure = :continue`.
+
+### A caveat
+
+`complete_guess` solves the exact implicit-Euler moment step by Newton at each
+stage; on a very stiff step where Newton does not converge, it falls back to a
+substepped continuous-flow integration (emitting a warning), which can differ
+from the single implicit-Euler step of size `h`. Check the residual at the guess
+before trusting it — `residual!` on `build_model`'s start vector.
+
+## Costs along the mean: `l_mean`, `phi_mean`
+
+The running and terminal costs `l`, `phi` are expanded to second order. That gives
+the weights `Q = ½∂²l/∂x²`, `N = ½∂²l/∂x∂u`, `R = ½∂²l/∂u²` and
+`Qpsi = ½∂²phi/∂x²`, and the variance terms `tr(QP)` and `tr(Qpsi P_N)`. The
+feedback also pays `tr((L'R L − N L − L'N') Σ)` (see
+[the cross weight](formulation.md#The-cross-weight)). The theory behind the
+expansion assumes `l` and `phi` quadratic in `(x, u)`, with `R ≻ 0`, `Q ⪰ 0`,
+`Qpsi ⪰ 0` and, with a cross term, `Q − N R⁻¹ N' ⪰ 0`.
+
+Anything outside that goes in `l_mean`/`phi_mean`, which are costed along the mean
+only. That covers a non-convex penalty, and a cost you only want to apply to the
+planned trajectory:
+
+```julia
+prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
+                    l_mean   = (x, u, t) -> 0.1 * cos(3x[1]),   # no weight, no variance
+                    phi_mean = (x, t)    -> barrier(x))
+```
+
+They take the same signatures as `l` and `phi` (with a trailing `p` when parameters
+are declared). For a `DetProblem` they simply add to `l` and `phi`.
+
+`weights_report(sol)` checks the hypotheses along a solution, and `solve` warns
+when they fail (`check_weights = false` turns that off). Both formulations
+cost an x–u cross term.
+
+## Terminal conditions
+
+A terminal condition is not a path constraint and cannot be written as one: the
+path boxes apply at every node, so tightening them would pin the whole trajectory.
+`xf` (or `xf_lb`/`xf_ub`) is read *instead* of `x_lb`/`x_ub` at the last node.
+
+```julia
+ProblemData(; ..., xf = [0.0, 0.7, NaN, 0.35])   # NaN ⇒ that component is free
+```
+
+It is a **bound**, not a constraint row, and that is the better of the two: a
+variable with `lb == ub` is pinned by the solver from the first iterate, so every
+intermediate trajectory already ends where it was told to. It costs no row, no
+multiplier and no Jacobian nonzero.
+
+The terminal box is intersected with the path box; a terminal value outside it is
+an error at construction rather than `INFEASIBLE_PROBLEM_DETECTED` after a build.
+
+`xf` and `xf_lb`/`xf_ub` are mutually exclusive.
+
+## Free horizon
+
+`Tmin < Tmax` makes the horizon a variable, bounded by `[Tmin, Tmax]` and started
+at `T`. With `Tmin == Tmax` (the default) `tf` never appears and `T` is the
+horizon.
+
+```julia
+data = ProblemData(; ..., T = 2.0, Tmin = 1.0, Tmax = 4.0)
+sol  = solve(prob)
+final_time(sol)      # what the solver chose
+```
+
+`tf` is carried per node and tied by an ordinary scheme row `tf_t − tf_{t−1} = 0`,
+so the KKT stays block-tridiagonal and the launch stays uniform. A single scalar
+read by every stage would have been a dense column instead.
+
+## Parameters
+
+Declaring scalar parameters lets **one symbolic trace serve a whole sweep**: a
+parameter is symbolic in the generated kernels, so changing it is a number to
+overwrite rather than a re-trace.
+
+```julia
+data = ProblemData(; ..., params = (sigma = 0.1, kstiff = 3.0))
+
+f_rhs(x, u, t, p) = [x[2], (u[1] - p.kstiff * x[1]) / J]
+l(x, u, t, p)     = 10 * x[1]^2 + p.sigma * u[1]^2
+phi(x, t, p)      = 10 * x[1]^2
+
+e    = Engine(prob)                       # traces once
+sol1 = solve(prob; engine = e)
+update_params!(e; sigma = 0.5)
+sol2 = resolve!(e)                        # rebuilds nothing at all
+params(e)                                 # (sigma = 0.5, kstiff = 3.0)
+```
+
+The declaration decides which arity your functions are called with — not
+introspection, which cannot tell (`hasmethod` on a closure with `Any` arguments
+answers yes to everything, and the trace passes `Num`, not `Float64`).
+
+`update_params!` writes `e.par[]`, which is where BOTH the constraint kernels
+and the objective read a live parameter from -- there is only the one channel in
+practice, so one call reaches both without the two ever being able to disagree.
+
+Parameter **values** are not part of the cache key — they are read at run time —
+but parameter **names** are, because the functions are traced against a
+`NamedTuple` built from them.
+
+## Re-solving without rebuilding
+
+`resolve!` runs MadNLP again on the same model, the same solver and the same KKT
+structure. Only the numbers differ.
+
+```julia
+sol = solve(prob; engine = e)      # builds once
+update_params!(e; sigma = 2.0)
+sol2 = resolve!(e)                 # warm = true restarts at the previous solution,
+                                   # with its multipliers and a barrier set to the
+                                   # restart's KKT error (warm_barrier = true)
+sol3 = resolve!(e; warm = false)   # skips that copy -- see the note below
+```
+
+`resolve!` mutates the engine's cached starting vector (`meta.x0`) in place: a warm call overwrites it with
+the solution it just found, and that overwrite persists.  So `warm = false`
+does NOT mean "start over from the original guess" once ANY warm call has run --
+it means "solve from whatever is currently in `x0`", which by then is the
+previous solution too.  A true cold restart needs a fresh `x_guess=`/`u_guess=`/
+etc. passed explicitly, or a new `Engine`.
+
+To start a NEW solve (another session, another engine) as warmly as `resolve!` does,
+save the state of a converged solve and pass it back:
+
+```julia
+ws = warm_state(sol)                         # point, multipliers, barrier, P/S scales
+Serialization.serialize("arm.ws", ws)        # plain data
+# ... later
+sol = solve(prob; warm = Serialization.deserialize("arm.ws"), linear_solver = :sweeps)
+```
+
+The same problem then takes no iteration and a neighbouring one a few; for a state far
+from the new problem the barrier restarts at MadNLP's own `mu_init`. The
+horizon `N` must be the same, and the state's scales replace `autoscale`.
+
+`update_boundary!(e; x0 = ..., P0 = ...)` moves the initial condition with nothing
+rebuilt and nothing re-traced: `x0` and `P0` enter the residual as data, not as
+generated code. The start values built into the model are not touched, so they
+become a warm start for the *old* condition; pass a fresh guess if the two
+conditions are far apart.
+
+## Reusing a trace or an engine
+
+A traced `NodeCode` depends only on the plant, the cost and the problem's shape,
+so one trace can serve many horizons:
+
+```julia
+code = build_node_code(build(N = 11, T = 0.5))
+e    = Engine(build(N = 501, T = 4.0); code = code)   # other N and T: fine
+```
+
+`Engine` checks the symbolic plant and costs, including the terminal weight,
+along with the dimensions, fixed/free horizon layout and ordered parameter names.
+The problem name, grid, boundary values, boxes and numerical parameter values
+can change when reusing code from `build_node_code`.
+
+`solve(prob; engine = e)` and `build_solver(prob; engine = e)` solve `prob` with the
+engine's traced code and layout.  They refuse a `prob` that does not fit them; only
+the initial condition `x0`/`P0` and the parameter values may differ, and those are
+copied from `prob` into the engine first.  So `prob` is what gets solved: to solve
+with values set by `update_boundary!`/`update_params!` instead, call `resolve!(e)`.
+
+## Scaling
+
+`P` and `S` are second moments and nothing makes them O(1). `S` typically starts
+at `vech(Qf) ~ 1e4` and `P` at `vech(P0) ~ 1e-5`. With the PSD diagonal bound in
+place, a bound multiplier starting at 1 against `mu = 0.1` means the first
+iterations go into repairing an artefact of magnitude.
+
+```julia
+solve(prob; autoscale = true)      # both blocks
+solve(prob; autoscale = :P)        # or :S
+autoscale!(e; target = :both)      # by hand, on an engine
+set_scales!(e; sP = ..., sS = ...) # explicit factors
+scales_P(e), scales_S(e)           # what is in force
+```
+
+Per state component, `S` is scaled from the terminal weight and `P` from `P0`,
+each rounded to a power of two — so the change of variables is an exponent shift
+and introduces no rounding error. With the scale at 1 the whole thing is bit-for-bit
+the identity, which is what you get unless you ask.
+
+It is **off by default**. On a problem that will not converge it often will with
+`autoscale = true`; on one that already converges from a good guess it is a wash.
+
+When a `guess` is passed, `build_solver` widens the boundary-only scale by the
+envelope of that guess's `P`/`S` trajectory automatically — `P0` and `Qf` pin the
+scale at one end of the horizon, and `P` in particular grows away from it.
+
+## Warm starting
+
+```julia
+solve(prob; guess = g, warm_start = true)
+```
+
+`warm_start = true` is a **claim**, not a hint: it sets
+`bound_push = bound_fac = mu_init = 1e-8`, asserting the guess is already
+essentially optimal, so the solver starts where the guess is rather than 1e-2
+inside every bound. On a problem whose solution sits on its bounds that is the
+difference between an initial primal infeasibility of 1e-8 and 5e-1.
+
+The two move together or not at all: sitting 1e-8 from a bound while `mu = 1e-1`
+is a point the barrier subproblem hates and pushes straight back off.
+
+Use it when the guess comes from the same problem family (det → SOFFC, or a
+previous solve at another parameter). From a guess that is *not* near-optimal it
+costs iterations rather than saving them.
+
+`nothing` (the default) writes nothing and takes MadNLP's own defaults.
+
+## Caching
+
+Two tiers, both on by default.
+
+**Disk** — the traced AST is serialised to `<name>_<kind>_<digest>.jls` in
+`DEFAULT_CACHE_DIR`: `~/.cache/ContinuousTimeSOFFCExa` (`$XDG_CACHE_HOME` when set),
+or `cache_dir`. Files are written to a temporary name and renamed, so parallel
+runs never read a partial one.
+This saves the symbolic trace, which is the expensive part of a cold build. One
+line per build says whether it hit.
+
+**Session** — the *compiled* `NodeCode` is kept for the life of the process, keyed
+on the disk key plus `codegen`. The disk cache saves the trace; this saves the JIT,
+which is larger. Re-running a script in the same session reuses the same object,
+so both method caches hit.
+
+```julia
+solve(prob; use_cache = false)               # trace afresh, bypassing both tiers
+solve(prob; cache_dir = "/somewhere/else")
+clear_cache!()                               # everything
+clear_cache!("arm")                          # one problem name (whole-name match)
+```
+
+The key covers the traced plant and cost, the dimensions, whether the horizon is
+free, the parameter names, the source of every file that shapes the AST, and the
+Julia and Symbolics versions that emitted it -- so upgrading either re-traces. It
+does **not** cover `N`, `x0`, `P0` or the boxes — none of those is baked into the
+generated code, which is why one trace serves many horizons.
+
+## Diagnostics
+
+```julia
+check_derivatives(prob)     # generated J and H against ForwardDiff on the residual
+oracle_report(e)            # time and allocations for the three oracle calls
+gpu_readiness(e)            # are the kernel arguments admissible on a device
+psd_report(sol)             # are P and S actually PSD
+weights_report(sol)         # evaluate R, Q, Qpsi with the parameters saved in sol.params
+```
+
+`check_derivatives` is the strongest check available: it differentiates the
+residual the solver actually evaluates, never generated derivatives against
+generated derivatives. It covers the objective too.

@@ -1,0 +1,65 @@
+@testset "observation noise and saved parameter values" begin
+    data(h) = ProblemData(; nx=1, nu=1, nw=1, ny=1, N=6, T=1.0,
+        x0=[0.0], P0=ones(1, 1), params=(h=h, q=1.0))
+    plant(h) = SOFFCProblem(data(h), (x, u, t, p) -> [u[1]], (x, u, t, p) -> ones(1, 1),
+        (x, t, p) -> [x[1]], (x, t, p) -> reshape([p.h], 1, 1),
+        (x, u, t, p) -> p.q*x[1]^2 + u[1]^2, (x, t, p) -> x[1]^2)
+    @test_throws ErrorException Engine(plant(0.0))
+    e = Engine(plant(1.0))
+    @test_throws ErrorException update_params!(e; h=0.0, q=5.0)
+    @test params(e) == (h=1.0, q=1.0)
+    sols = solve_continuation(plant(1.0), :q => [1.0, 2.0]; engine=e)
+    @test length(sols) == 2
+    @test [s.params.q for s in sols] == [1.0, 2.0]
+    @test [weights_report(s).Q.worst for s in sols] == [1.0, 2.0]
+
+    base = plant(2.0)
+    timed = SOFFCProblem(base.data, base.f_rhs, base.G_rhs, base.g,
+        (x, t, p) -> reshape([p.h - t], 1, 1), base.l, base.phi)
+    trajectory = solve(timed)
+    update_params!(trajectory.engine; h=0.4)
+    @test_throws ErrorException resolve!(trajectory.engine)
+    @test_throws ErrorException ContinuousTimeSOFFCExa._check_HHt_pd(fill(2.0, 2, 2), 2, 0.0, nothing)
+end
+
+@testset "free terminal clock in weights and flow projection" begin
+    CTclock = ContinuousTimeSOFFCExa
+    d = ProblemData(; nx=1, nu=1, nw=1, ny=1, N=6, T=1.0, Tmin=0.5, Tmax=2.0,
+        x0=[0.1], P0=ones(1, 1), Qf=(x, t, p) -> reshape([p.tf], 1, 1))
+    prob = SOFFCProblem(d, (x, u, t, p) -> [p.tf+u[1]], (x, u, t) -> ones(1, 1),
+        (x, t) -> [x[1]], (x, t, p) -> reshape([p.tf], 1, 1),
+        (x, u, t, p) -> p.tf*x[1]^2+u[1]^2, (x, t) -> x[1]^2;
+        phi_mean=(x, t, p) -> 1000*(p.tf-1.5)^2)
+    gn = gn_weight((x, t) -> [t * x[1]])
+    @test CTclock._u1(prob, gn, [0.1], 1.5, (tf=1.5,)) == fill(2.25, 1, 1)
+    e = Engine(prob)
+    @test e.otail > 0
+    sol = solve(prob; engine=e)
+    @test sol.status == :SOLVE_SUCCEEDED
+    @test final_time(sol) > 1.1
+    @test sol.S[1, end] ≈ final_time(sol) atol=1e-6
+    v = copy(build_model(e).meta.x0)
+    v[e.oclk+1] = 1.5
+    for b in 1:e.M
+        v[(b - 1) * e.nnode + e.code.otf + 1] = 1.5
+    end
+    w, nfell = CTclock._project_flows(e, v; roll=true)
+    @test nfell == 0
+    @test w[e.otail+1] ≈ 1.5
+    @test norm(residual_oop(w, e), Inf) < 1e-8
+    w, nfell = CTclock._project_flows(e, w; roll=false)
+    @test nfell == 0
+    @test norm(residual_oop(w, e), Inf) < 1e-8
+
+    # Trial clocks can disagree before the NLP restores their equality.
+    for b in 1:e.M
+        w[(b - 1) * e.nnode + e.code.otf + 1] = 1.0 + 0.1 * b
+    end
+    for roll in (true, false)
+        w, nfell = CTclock._project_flows(e, w; roll=roll)
+        r = residual_oop(w, e)
+        r[e.code.nPS:e.nrow:e.M*e.nrow] .= 0   # skip only the clock equalities
+        @test nfell == 0
+        @test norm(r, Inf) < 1e-8
+    end
+end

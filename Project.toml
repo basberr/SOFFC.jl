@@ -1,0 +1,20 @@
+name = "SOFFC"
+uuid = "50207f0d-0bac-4a4c-9a99-21358a958df9"
+authors = ["Bastien Berret"]
+version = "0.1.0"
+
+[deps]
+ContinuousTimeSOFFC = "df976a42-e64d-4264-82b9-7e30dd796114"
+ContinuousTimeSOFFCExa = "11527b10-105b-4847-a7b6-4624101f4735"
+DiscreteTimeSOFFC = "993fe976-0782-4418-af43-f93b519b4374"
+
+[sources]
+ContinuousTimeSOFFC = {path = "ContinuousTimeSOFFC"}
+ContinuousTimeSOFFCExa = {path = "ContinuousTimeSOFFCExa"}
+DiscreteTimeSOFFC = {path = "DiscreteTimeSOFFC"}
+
+[compat]
+julia = "1.13"
+ContinuousTimeSOFFC = "0.1"
+ContinuousTimeSOFFCExa = "0.1"
+DiscreteTimeSOFFC = "0.1"

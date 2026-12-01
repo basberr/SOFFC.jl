@@ -1,0 +1,258 @@
+# Backends
+
+## Backend and code generation
+
+**`backend`** decides where the *oracle* runs — the residual, Jacobian and Hessian
+kernels.
+
+- `nothing` (default): `Polyester.@batch` over OS threads.
+- any `KernelAbstractions.Backend` — `CPU()`, `CUDABackend()`, `MetalBackend()`:
+  the KA kernels in `oracle.jl`.
+
+`KA.CPU()` is not a performance option. It is how the device code path gets
+exercised on a machine with no device, and it is what the test suite uses to assert
+that the two backends are the same problem. From KernelAbstractions 0.10 it is a
+PoCL (OpenCL) backend: its kernels are compiled through GPUCompiler as a device's
+are, so it checks that the oracle compiles as device code, not only that it runs,
+and it is treated as a device (`:rgf` is refused). Its arrays are still host
+`Array`s, so `:sweeps` accepts a model on it.
+
+**`codegen`** decides how the generated functions are compiled.
+
+- `:rgf` — `RuntimeGeneratedFunction`. CPU only: it carries its body as a field, so
+  it is not `isbits` and can never be a kernel argument.
+- `:eval` — an ordinary anonymous function whose type is a singleton: `isbits`,
+  and therefore admissible on a device.
+
+`:auto` picks `:rgf` when `backend === nothing` and `:eval` otherwise. A real
+device backend with `:rgf` is refused at construction, with the reason, rather
+than at kernel launch with a type name.
+
+## `eval_on`
+
+When `backend` is a device, `eval_on` decides whether the oracle follows it.
+
+- `:device` (the `:auto` choice for a device model) runs the constraint and
+  objective kernels on `backend`. Some safeguards for the covariance
+  formulation still run on the host.
+- `:host` — the model, MadNLP and the linear solver stay on the device, but the
+  constraint and objective oracles run on the host (Polyester threads) exactly as
+  a CPU solve runs them. ExaModels copies `x`
+  down and the values up on every evaluation.
+
+With `:host`, the device still factorises the KKT matrix. Compiling the oracle
+on the host can reduce start-up cost for large generated kernels. Each
+evaluation then transfers the iterate and results between host and device.
+
+## Turning on CUDA
+
+```julia
+using CUDA, MadNLPGPU, ContinuousTimeSOFFCExa
+
+e   = Engine(prob; backend = CUDABackend(), codegen = :eval)
+ips = build_solver(prob; engine = e, linear_solver = :cudss)
+```
+
+or, in one call:
+
+```julia
+sol = solve(prob; backend = CUDABackend(), linear_solver = :cudss)
+```
+
+`MadNLPGPU` is looked up by name at call time, so it is not a dependency of this
+package and a machine with no device loads it unchanged.
+
+**`formulation = :covariance` on a device.** CUDA support for this formulation
+is experimental. The regression tests exercise the device code path with
+`backend = KernelAbstractions.CPU()`. Some safeguards use host LAPACK routines.
+- **The closed-loop domain guard** evaluates the Jacobian on the device and
+  checks it with the iterate on the host once per objective evaluation.
+- **The noise-1 start** (the moments and the gain recursion) and **the gain
+  completion** at trial points call the oracle with host arrays. That works on
+  `KernelAbstractions.CPU()`. On a GPU the start is skipped (the model's start
+  vector lives on the device), and the completion's trials fail and are dropped.
+- **The structural restoration** is host-only.
+
+Under noise 1, a GPU solve therefore has the domain guard but not the start or the
+completion, and it rests on cuDSS, whose static pivoting can struggle on the augmented KKT.
+
+**Load `KernelAbstractions` and the device package before this module.** ExaModels'
+KernelAbstractions extension must be visible when `model.jl` is included, or the
+device Hessian methods that carry the objective oracle are never defined — the
+objective's curvature would then silently read as zero. `Engine` checks this and
+errors rather than letting it happen.
+
+## Linear solvers
+
+`linear_solver` takes a symbol or a solver type:
+
+| symbol | solver |
+|---|---|
+| `:mumps` | `MadNLP.MumpsSolver` (default) |
+| `:umfpack` | `MadNLP.UmfpackSolver` |
+| `:ldl` | `MadNLP.LDLSolver` |
+| `:cholmod` | `MadNLP.CHOLMODSolver` — **Cholesky, needs a POSITIVE-DEFINITE matrix; the default `SparseKKTSystem` is indefinite, so this is only usable with a `kkt_system` that condenses to one** |
+| `:lapack` | `MadNLP.LapackCPUSolver` |
+| `:cudss` | `MadNLPGPU.CUDSSSolver` |
+| `:ma27`, `:ma57`, `:ma86`, `:ma97` | `MadNLPHSL.Ma*Solver`, only once `using MadNLPHSL` has loaded `ext/MadNLPHSLExt.jl` and `hsl_functional()` is `true` (the registry's `HSL_jll` is an unlicensed stub that can return WRONG answers rather than erroring) |
+| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref) |
+
+MUMPS runs with Ipopt's defaults (`mumps_permuting_scaling = 7`, `mumps_pivot_order =
+7`, `mumps_scaling = 77`, `mumps_mem_percent = 1000`, `mumps_pivtol = 1e-6`,
+`mumps_pivtolmax = 1e-1`) rather than MadNLP's, which turn the scalings off. MA97 (once
+loaded) uses METIS, MC64 scaling and Ipopt's pivot tolerances (`ma97_u = 1e-8`,
+`ma97_umax = 1e-4`), with as many threads as Julia was started with. Any of these can
+be passed explicitly.
+
+`:ma97` analyses the KKT with the structural pivot order of the `:sweeps` fallback
+(`structural_order = true`, the default; each row paired with its own variable, the
+stages by nested dissection in time) instead of METIS: the analysis then costs a pass
+over the structure instead of a graph partition of the whole KKT, at the price of
+somewhat slower factorisations. For a solve with many factorisations, pass
+`structural_order = false`; an explicit `ma97_order` also keeps MA97's own.
+
+`nlp_scaling` defaults to off (CPU and device alike); pass `nlp_scaling = true` to enable MadNLP's gradient-based scaling.
+
+## The structured solver
+
+`linear_solver = :sweeps` uses projected conjugate gradients (Gould, Hribar and
+Nocedal, 2001) on the KKT system. A constraint preconditioner combines Lyapunov
+sweeps for the moment variables and rows (`P` and `S` or `Σ`) with a sparse
+factorisation for the remaining variables and rows. The option `sweep_inner`
+selects the sparse solver. The coupled `noise_order = 1` stage solves are
+described in the [formulation](@ref multiplicative-noise).
+
+For a standard Lyapunov block `X ↦ F X + X Fᵀ`, a real Schur decomposition
+and solve cost O(nx³) per stage. Treating the same block as a dense matrix on
+the O(nx²) symmetric unknowns gives O(nx⁶) dense factorisation cost. These
+estimates concern the moment blocks. The cost of the full solve also depends
+on the sparse factorisation, the Krylov iteration count and any direct
+fallbacks.
+
+**Restrictions.**
+
+- CPU only, by design: a model on a device is refused (use `:cudss` there). The
+  sweeps are sequential in time, since stage b needs stage b − 1, and each stage is a
+  few small dense operations (nx × nx Schur forms and Lyapunov solves): a GPU would run
+  one tiny kernel per stage, in sequence. Start Julia with several threads: the `P`
+  and `S` sweeps run in parallel, and so do the products (`sweep_threads`).
+- It needs `nlp_scaling = false`, the default: MadNLP's row scaling would break the
+  Lyapunov form. `autoscale` is fine, because it is a congruence and keeps the form.
+- A `DetProblem` has nothing to sweep. There, `:sweeps` means MA97 with a licensed
+  HSL, and MUMPS otherwise.
+
+Pass sweep options alongside the MadNLP options. For example,
+`solve(prob; linear_solver = :sweeps, sweep_rtol = 1e-13)` sets the target
+for the linear residual ratio.
+
+| option | default | meaning |
+|---|---|---|
+| `sweep_rtol` | `min(richardson_tol, 1e-12)` | target for the reduced KKT residual ratio. If omitted, `richardson_tol` defaults to `tol^(5/4)`. Set `sweep_rtol = nothing` to use `sweep_tol`. |
+| `sweep_tol` | `1e-8` | relative preconditioned residual tolerance when `sweep_rtol = nothing` |
+| `sweep_inner` | `:auto` | the direct solver of the deterministic-size KKT: `:mumps`, `:ma27`, `:ma57`, `:ma97` or a solver type. `:auto` is MA27 with a licensed HSL, MUMPS otherwise |
+| `sweep_inner_opts` | `Dict()` | its options, over the package's defaults |
+| `sweep_maxit` | `500` | Krylov iterations per solve before the direct fallback |
+| `sweep_fallback` | `true` | factorise the full KKT with a direct solver when the Krylov solve fails |
+| `sweep_fallback_solver` | `:auto` | that solver: a `linear_solver` symbol, a solver type, or `:auto` (MA97 with a licensed HSL, MUMPS otherwise) |
+| `sweep_fallback_order` | `:structural` | its pivot order, with MA97: `:structural` (each row with its own variable, the stages by nested dissection in time) or `:solver` (MA97's own METIS) |
+| `sweep_reduced_regularization` | `true` | apply the inertia-correction shift `δ_w` to the `y` variables only. With `false`, apply MadNLP's default shift to every primal variable. |
+| `sweep_mreg` | `true` | the preconditioner shifts `H_yy` itself when it is not definite on the null space of `J_yy`, instead of reporting a wrong inertia to MadNLP (see below) |
+| `sweep_threads` | `0` | threads of the solver's parallel loops; `0` = all of Julia's |
+| `sweep_pipeline` | `true` | `:covariance`: the P and Σ sweeps of each `J_zz` solve run pipelined on two threads, the Σ sweep one stage behind (bit-identical) |
+| `sweep_check_inertia` | `false` | diagnostic: compare each inertia verdict with MUMPS's true inertia (slow) |
+| `sweep_verbose` | `false` | diagnostic: one line per factorisation and per solve (shift, Krylov iterations, outcome, fallbacks) |
+
+After a solve, [`sweep_stats`](@ref) reports the Krylov work:
+
+```julia
+sol = solve(prob; linear_solver = :sweeps)
+sweep_stats(sol.engine)    # solves, iterations, per_solve, max, unconverged, fallbacks, ...
+```
+
+**Fallback.** With `sweep_fallback = true`, Krylov breakdown or exhaustion of
+`sweep_maxit` triggers a direct factorisation of the full KKT matrix. That
+factorisation also serves later refinement solves on the same matrix. A
+singular Lyapunov block or a nonzero diagonal on the constraint rows, as in
+dual regularisation and elastic restoration, uses the direct solver
+immediately. A nonpositive curvature direction signals a need for
+regularisation.
+
+**Accuracy.** Projected CG uses the reduced KKT residual ratio
+`‖b − Kx‖∞ / (min(‖x‖∞, 10⁶‖b‖∞) + ‖b‖∞)`. It checks the ratio with a
+matrix-vector product against half of `sweep_rtol`. It can also stop when the
+relative preconditioned residual reaches the rounding floor of `1e-12`.
+MadNLP's iterative refinement then checks its full system, including the
+bound duals.
+
+**The preconditioner's shift.** A control nonlinearity, such as a smooth saturation
+`sat(u)`, can make the deterministic Hessian block `H_yy` indefinite while the full
+KKT is fine (its reduced Hessian also carries the `P`/`S` curvature). The
+preconditioner needs `H_yy` definite on the null space of `J_yy`, so it shifts `H_yy`
+by its own amount (`sweep_mreg`), along Ipopt's ladder of trial shifts, until it is.
+The shift changes the preconditioner. The Krylov iteration still uses the
+original KKT matrix.
+
+**What the curvature test cannot see.** CG only meets the directions its right-hand side
+excites: it can converge on a `K` whose reduced Hessian has a negative direction.
+Eliminating `P`/`S` (variables and rows) contributes exactly `(n_z, 0, n_z)` to the
+inertia, and the rest is the inertia of the `y`-sized KKT with the condensed Hessian
+`H_yy + H_yz T + Tᵀ H_zy + Tᵀ H_zz T`, `T = −J_zz⁻¹ J_zy`, of which the preconditioner
+sees only `H_yy`; the other terms are dense in time. Where that matters, use
+inertia-free regularisation:
+
+**Inertia-free.** `solve(prob; linear_solver = :sweeps, inertia_correction_method =
+MadNLP.InertiaFree)` needs no inertia at all: MadNLP tests the curvature of the step
+actually computed (Chiang & Zavala, 2016), which is what its convergence theory
+requires. Its regularisation also adds a dual `δ_c` with every `δ_w`, which `:sweeps`
+cannot carry (every such factorisation would go to the direct fallback), so
+`build_solver` sets `jacobian_regularization_value = 0` unless you pass one: the
+Jacobian has full row rank by construction.
+
+**The regularisation is applied in the reduced space.** When the reduced Hessian is not
+positive definite, MadNLP's inertia correction adds `δ_w` to the diagonal of every
+variable. On the null space of the constraints, `P` and `S` are functions of `y`
+(`z = T y`, `T = −J_zz⁻¹ J_zy`), so that shifts the reduced Hessian by
+`δ_w (I + TᵀT)`. The `TᵀT` part is curvature the preconditioner does not carry, and
+every regularised solve then needs many PCG iterations, or the direct fallback.
+`:sweeps` puts `δ_w` on the `y` variables only: the reduced Hessian is then shifted by
+`δ_w I`, which is what an inertia correction needs, and the preconditioner carries it
+exactly. Both are valid primal regularisations; they give different iterates whenever
+`δ_w > 0`. `sweep_reduced_regularization = false` restores MadNLP's rule.
+
+**Restoration.** When MadNLP's line search fails, the restoration first tries a
+projection onto the flow rows (with every linear solver; `structural_restoration =
+true` in `solve`/`build_solver`): `P` and `S` re-solved at the current `(x, u)` by
+`complete_guess`'s Riccati steps, failing that `x` rolled out from `x0` under `u` as
+well. For given controls the flow rows determine everything else, so this is a
+feasibility restoration in the problem's own variables, with no KKT factorisation. The
+point is kept if it passes MadNLP's own test for leaving restoration; MadNLP's elastic
+restoration runs otherwise. `restoration_stats(sol.engine)` counts both. With
+`noise_order = 1` the P rows read the gains and Σ, so `P`, `Σ` and `W` are re-solved
+together by Newton on their own rows, with `x`, `u` and the gains kept.
+
+## Why this formulation suits a device
+
+Every node has the same block size, the same constraint count and the same
+sparsity stencil; the CONSTRAINT Jacobian's block-tridiagonal structure repeats
+identically at every node; and no thread ever factorises anything, because the
+mass-matrix solve was replaced by lifted identities. The Lagrangian Hessian,
+objective included, is block-diagonal by node. A non-lifted
+formulation would need a per-thread LU of `M(x)` at every step — warp divergence
+and register pressure.
+
+cuDSS pivots **statically**, so it cannot recover from a scale spread the way MUMPS
+does with `mumps_scaling = 77`. On a device, `P` sitting at 1e-5 while `S` sits at
+1e4 is a factorisation problem and not merely a complementarity nuisance, so
+`autoscale = true` matters more there than on CPU.
+
+## Checking readiness without a device
+
+```julia
+gpu_readiness(engine)
+```
+
+reports whether every generated kernel is `isbits`, which strategy is in force,
+whether the step vector is `isbits`, and whether the boundary data is
+device-resident. It does not prove a CUDA kernel compiles — nothing on a machine
+without CUDA can — but it proves the arguments are admissible, which is what
+actually goes wrong.

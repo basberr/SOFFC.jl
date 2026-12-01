@@ -1,0 +1,102 @@
+# ContinuousTimeSOFFCExa
+
+Continuous-time Stochastic Optimal Feedforward-Feedback Control (SOFFC), Stochastic Optimal Open-Loop Control (SOOC), and deterministic trajectory optimization in Julia, built on [ExaModels.jl](https://github.com/exanauts/ExaModels.jl) and [MadNLP.jl](https://github.com/MadNLP/MadNLP.jl).
+
+Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` uses it as its `ExaBackend`, and it can also be used directly.
+
+> **How this package is made.** It is human-guided and Claude-programmed. Its author sets the goals, the method and the design decisions, and reviews and validates the results. The code, tests and documentation are written by Claude (Anthropic's AI model). The goal of this approach is to experiment and identify an implementation that is fast and robust to solve the approximate SOFFC problem formulated in the companion paper.
+
+## Features
+
+- **Lifted descriptor formulation.** The NLP enforces the mass-matrix identities as constraints, avoiding symbolic inversion of $M(x)$.
+- **Three Control Regimes**:
+  - `DetProblem`: Deterministic continuous-time optimal control.
+  - `SOOCProblem`: Stochastic Optimal Open-Loop Control (covariance propagation via Lyapunov dynamics).
+  - `SOFFCProblem` uses a nominal control and feedback on a Kalman-filtered estimate. The feedback gain comes from a regulator Riccati equation or is optimized directly in the covariance formulation.
+- **Block structure.** The Lagrangian Hessian is block-diagonal by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
+- **Structured linear solver.** `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system, with a direct fallback when needed.
+- **Scaling and terminal weights.** Optional automatic scaling of moment variables and support for state-dependent terminal cost weights.
+- **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
+
+## Installation
+
+The instructions below use Julia 1.13 or later.
+
+```julia
+pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa
+```
+
+Install the whole toolbox with `pkg> add https://github.com/basberr/SOFFC.jl` and load it with `using SOFFC`.
+
+## Quick Start
+
+```julia
+using ContinuousTimeSOFFCExa
+using LinearAlgebra
+
+# 1. Define plant dynamics, diffusion, and running/terminal costs
+f_rhs(x, u, t) = [x[2], (u[1] - u[2] - 1.0 * x[2] - (u[1] + u[2]) * x[1] + 9.81 * sin(x[1])) / 0.336]
+G_rhs(x, u, t) = reshape([0.0 * x[1], 1.0 + 0.0 * x[1]], 2, 1)
+g_obs(x, t)    = [x[1], x[2]]
+H_obs(x, t)    = Matrix(1.0 * I, 2, 2)
+
+ell(x, u, t)   = 100 * x[1]^2 + 10 * x[2]^2 + u[1]^2 + u[2]^2
+phi(x, t)      = 100 * x[1]^2 + 10 * x[2]^2
+
+# 2. Configure problem data
+data = ProblemData(;
+    nx = 2, nu = 2, nw = 1, ny = 2, N = 501, T = 5.0,
+    x0 = [0.0, 0.0], P0 = 1e-5 * diagm([1.0, 10.0]),
+    x_lb = [-pi/2, -10.0], x_ub = [pi/2, 10.0],
+    u_lb = [0.0, 0.0],     u_ub = [30.0, 30.0],
+)
+
+# 3. Formulate and solve
+det_prob   = DetProblem(data, f_rhs, ell, phi)
+sol_det    = solve(det_prob)
+
+soffc_prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
+guess      = complete_guess(soffc_prob, states(sol_det), controls(sol_det))
+sol_soffc  = solve(soffc_prob; guess=guess, autoscale=true)
+
+println("Objective: ", sol_soffc.objective)
+```
+
+## Documentation
+
+From this directory, build the documentation on Julia 1.13 or later with [Documenter.jl](https://documenter.juliadocs.org).
+
+```bash
+julia --project=docs -e 'using Pkg; Pkg.instantiate()'
+julia --project=docs docs/make.jl
+```
+
+The site lands in `docs/build/`; open `index.html`.  The sources are in
+[`docs/src/`](docs/src/):
+
+| page | what is in it |
+|---|---|
+| [index.md](docs/src/index.md) | overview, quick start, function signatures |
+| [formulation.md](docs/src/formulation.md) | the mathematics and what is lifted |
+| [guide.md](docs/src/guide.md) | guesses, scaling, parameters, free horizon, caching |
+| [api.md](docs/src/api.md) | every exported name |
+| [backends.md](docs/src/backends.md) | CPU and GPU, code generation, linear solvers |
+| [internals.md](docs/src/internals.md) | variable layout, the oracle, the engine |
+
+## Tests
+
+Run the regression suite from this directory.
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.test()'
+```
+
+Set `SOFFC_PROBLEM_TESTS=true` to include the inverted forearm, cart-pole,
+double cart-pole and planar-arm problems. The examples initialize SOFFC from a
+deterministic or stochastic open-loop solution. To run just the planar arm,
+including the divergent-field cases, use the test environment.
+
+```bash
+julia --project=test -e 'using Pkg; Pkg.instantiate()'
+OPENBLAS_NUM_THREADS=1 julia --project=test --threads=4 test/problems/planar_arm.jl
+```

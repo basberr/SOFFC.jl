@@ -1,0 +1,168 @@
+# API reference
+
+Everything exported by `ContinuousTimeSOFFCExa`. For how these fit together, see
+the [User guide](guide.md).
+
+```@meta
+CurrentModule = ContinuousTimeSOFFCExa
+DocTestSetup = quote
+    using ContinuousTimeSOFFCExa
+end
+```
+
+```@index
+```
+
+## Defining a problem
+
+`ProblemData` carries the dimensions, horizon, boundary data and boxes; the
+problem type carries the functions.
+
+| keyword | default | meaning |
+|---|---|---|
+| `problem_name` | `"problem"` | label; part of the cache file name |
+| `nx, nu, nw, ny` | — (`ny = 0`) | state, control, process-noise and output dimensions |
+| `N` | — | number of nodes; `N ≥ 4` |
+| `T` | — | horizon when fixed, starting guess when free |
+| `Tmin, Tmax` | `T, T` | `Tmin < Tmax` makes the horizon a variable |
+| `x0` | — | initial mean state |
+| `P0` | — | initial covariance, `nx × nx` |
+| `Qf` | `zeros(0,0)` | terminal weight: empty ⇒ from `phi`; a matrix pins it; a function follows `x` |
+| `params` | `nothing` | a `NamedTuple` of scalars; makes every user function take a trailing `p` |
+| `x_lb, x_ub` | `∓Inf` | path box on the state |
+| `u_lb, u_ub` | `∓Inf` | box on the control |
+| `xf` | `nothing` | terminal box shorthand; `NaN` leaves a component free |
+| `xf_lb, xf_ub` | `nothing` | terminal box, long form; mutually exclusive with `xf` |
+
+The box on `P` and `S` is fixed by the theory (`0` on the diagonal, `±Inf` off it)
+and applied for you; in `formulation = :covariance`, `Σ` is left unbounded (see
+[Positive semidefiniteness](@ref)).
+
+```@docs
+ProblemData
+DetProblem
+SOOCProblem
+SOFFCProblem
+kind_of
+```
+
+## Solving
+
+```@docs
+solve
+solve_continuation
+WarmState
+warm_state
+Engine
+build_node_code
+build_model
+build_solver
+resolve!
+restoration_stats
+```
+
+## Reading the answer
+
+`P` and `S` come back in physical units whatever scaling was used, and are `0×0`
+for kinds that do not carry them, so generic code can test `isempty` rather than
+branch on the kind.
+
+`sol.stats` is MadNLP's own result object; `sol.stats.multipliers` are the
+Lagrange multipliers, which are a different object from `S`.
+
+```@docs
+Solution
+states
+controls
+psdstates_cov
+psdstates_cost
+feedback_gain_cov
+policy_cost
+final_time
+times
+psd_report
+weights_report
+pack_vech
+unpack_P
+```
+
+`pack_vech` and `unpack_P` are inverses, and the `vech` order is the lower
+triangle read column by column:
+
+```jldoctest
+julia> P = [1.0 2.0 4.0; 2.0 3.0 5.0; 4.0 5.0 6.0];
+
+julia> v = pack_vech(P)
+6-element Vector{Float64}:
+ 1.0
+ 2.0
+ 4.0
+ 3.0
+ 5.0
+ 6.0
+
+julia> unpack_P(v, 3) == P
+true
+```
+
+## Initial guesses
+
+```@docs
+complete_guess
+lqg_guess
+gn_weight
+```
+
+## Parameters and boundary data
+
+```@docs
+params
+update_params!
+update_boundary!
+```
+
+## Scaling
+
+```@docs
+autoscale!
+set_scales!
+scales_P
+scales_S
+```
+
+## Diagnostics
+
+```@docs
+check_derivatives
+oracle_report
+gpu_readiness
+sweep_stats
+```
+
+## The oracle
+
+For driving the residual, Jacobian and Hessian directly. `residual_oop` is
+single-threaded and AD-transparent — it accepts a `v` of ForwardDiff `Dual`s — and
+is what [`check_derivatives`](@ref) differentiates.
+
+```@docs
+residual!
+residual_oop
+jacobian!
+hessian!
+jac_structure!
+hess_structure!
+```
+
+## Caching
+
+```@docs
+clear_cache!
+DEFAULT_CACHE_DIR
+```
+
+## Generated code
+
+```@docs
+NodeCode
+```

@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+title: "SOFFC.jl: Stochastic Optimal Feedforward-Feedback Control"
+message: "If you use this software in your research, please cite the associated paper and/or software below."
+type: software
+authors:
+  - family-names: Berret
+    given-names: Bastien
+version: 0.1.0
+date-released: "2026-12-01"
+license: MIT
+repository-code: "https://github.com/basberr/SOFFC.jl"
+keywords:
+  - stochastic optimal control
+  - statistical linearization
+  - feedforward-feedback control
+  - human sensorimotor control
+  - impedance control
+  - muscle co-contraction
+  - reflex responses
+
+preferred-citation:
+  type: article
+  title: "Stochastic Optimal Feedforward-Feedback Control for Partially Observable Sensorimotor Systems"
+  authors:
+    - family-names: Berret
+      given-names: Bastien
+    - family-names: Jean
+      given-names: Frédéric
+  year: 2026
+  journal: "arXiv preprint arXiv:2603.04994"
+  identifiers:
+    - type: other
+      value: "arXiv:2603.04994"
+      description: "arXiv preprint identifier"
+  url: "https://arxiv.org/abs/2603.04994"
