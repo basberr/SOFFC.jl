@@ -351,7 +351,7 @@ end
     @test relerr(gains(cov, :L), gains(ctg, :L)) < 2e-2
     # the stored policy is simulated like any other
     traj = Traj(cov; n=200)
-    @test isfinite(first(simulate!(traj, cov; true_cost=true)))
+    @test isfinite(first(simulate!(traj, cov; cost_approx=false)))
     # iterative = true: resolve! of the cached engine, as for :cost_to_go
     e1 = cov.engine.engine
     set_par!(cov; η=0.5);  solve!(cov; iterative=true, SO...)

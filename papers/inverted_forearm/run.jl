@@ -163,7 +163,7 @@ for (i, δ) in enumerate(list_δ)
         if CHECK_MC
             try
                 @time list_costs_mc[i], list_costs_mc_se[i] =
-                    simulate!(traj, soffc; force_discretization=true, true_cost=true)
+                    simulate!(traj, soffc; force_discretization=true, cost_approx=false)
                 list_unorm_cl_mc[i] = unorm_cl_mc(soffc, traj)
             catch e
                 @warn "Monte-Carlo check failed at δ = $δ" exception = e

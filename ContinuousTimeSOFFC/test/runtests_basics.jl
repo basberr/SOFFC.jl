@@ -1110,7 +1110,7 @@ end
 
 @testset "simulate! – default cost uses the NLP's nominal curvature" begin
     # ϕ = s² + s⁴ around a mean at 0: the NLP sees Qf(0) = 1 (the s⁴ curvature vanishes
-    # there). The default (second-order) estimate must match the NLP cost; true_cost adds
+    # there). The default estimate must match the NLP cost; the original cost adds
     # exactly E[s_N⁴] on the same sampled paths (the running cost u² is quadratic, ū = 0).
     par = (σ=0.5, η=0.1, T=1.0)
     dim = Dimensions(N=101, ns=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
@@ -1124,7 +1124,7 @@ end
     so  = build_soffc(ocp, fun, JuMPBackend(; discretization=:trapz)); solve!(so; init=det.sol, print_iter=false)
     @test is_solved(so)
     Random.seed!(7); t1 = Traj(so; n=4000); c_def, se_def = simulate!(t1, so)
-    Random.seed!(7); t2 = Traj(so; n=4000); c_true, _ = simulate!(t2, so; true_cost=true)
+    Random.seed!(7); t2 = Traj(so; n=4000); c_true, _ = simulate!(t2, so; cost_approx=false)
     @test abs(c_def - so.cost) < 5se_def
     @test c_true - c_def ≈ mean(t2.xs[1, end, :] .^ 4) rtol=1e-8
 end

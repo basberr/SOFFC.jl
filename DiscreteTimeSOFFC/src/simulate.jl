@@ -1,5 +1,5 @@
 """
-    simulate!(traj, soffc; ff_control, fix_bounds, true_cost, ξ0, sim_par) -> (expected_cost, expected_cost_std)
+    simulate!(traj, soffc; ff_control, fix_bounds, cost_approx=true, ξ0, sim_par) -> (expected_cost, expected_cost_std)
 
 Run `traj.n` Monte-Carlo closed-loop trajectories in parallel.
 
@@ -17,21 +17,15 @@ from the most-delayed block.
                     onto its box at t = 1 and after every step, so the sensors,
                     the recorded `traj.xs` and the costs all see the clamped
                     state; the estimate `x̂` is never clamped.
-- `true_cost`     : if `true`, evaluate the true nonlinear cost — `ℓ`/`ϕ` plus
-                    the `ℓ_mean`/`ϕ_mean` terms when `costs` returned a
-                    4-tuple (they are compiled into `ℓ_fun`/`ϕ_fun`) — along
-                    each sampled trajectory. If `false` (default), use the
-                    second-order estimate: the nominal cost (`ℓ`/`ϕ` + mean
-                    terms along the nominal trajectory) plus the deviation
-                    terms `dx'Q dx + du'R du` and `dx_N'Qf dx_N`, where `Q`,
-                    `R`, `Qf` are the cost Hessians built by `build_funcs`
-                    (mean terms excluded), evaluated along the nominal
-                    trajectory, as in the NLP objective: the Monte-Carlo
-                    estimate of the cost the NLP optimises, with the sampled
-                    instead of the propagated covariance (equal in
-                    expectation for linear dynamics). `true` minus `false` is
-                    the error of the second-order cost approximation (zero
-                    for a quadratic cost).
+- `cost_approx`   : `true` (default) evaluates `ℓ + ℓ_mean` and
+                    `ϕ + ϕ_mean` along the nominal trajectory and adds the
+                    sampled quadratic deviations `dx'Q dx + du'R du` and
+                    `dx_N'Qf dx_N`. The weights `Q`, `R`, and `Qf` come
+                    from the half-Hessians of `ℓ` and `ϕ` alone, evaluated
+                    along the nominal trajectory.
+                    `false` evaluates the original running and terminal costs,
+                    including any optional mean-only terms, along each
+                    simulated trajectory.
 - `ξ0`            : controls the true `ξ` part of the initial condition.
                     `nothing` → sample from the prior; `Vector{Float64}` of
                     length `nξ` → same value for all trajectories;
@@ -60,7 +54,7 @@ trajectories only (`NaN` if there are none).
 function simulate!(traj::Traj, soffc::Soffc;
                    ff_control::Bool=false, fix_bounds::Union{Bool,Symbol}=false,
                    chance_bounds::Union{Nothing,Bool,Symbol}=nothing,
-                   true_cost::Bool=false,
+                   cost_approx::Bool=true,
                    ξ0::Union{Nothing,Vector{Float64},Matrix{Float64}}=nothing,
                    sim_par::Union{Nothing,NamedTuple}=nothing)
 
@@ -227,7 +221,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     # Second-order estimate: Hessians Q, R, Qf (as built by build_funcs from ℓ/ϕ, without
     # the mean-only terms; Q and R carry the dt factor, ℓ_expr = r·dt·ℓ) along the nominal
     # trajectory, as in the NLP objective: shared by all samples
-    if !true_cost
+    if cost_approx
         Q_nom = [vec2symm(Q_fun(x̄[:, t], ū[:, t], (t - 1) * dt, xr[:, t], dt, par_array), nx, i_nnzQ) for t in 1:N-1]
         R_nom = [vec2symm(R_fun(x̄[:, t], ū[:, t], (t - 1) * dt, xr[:, t], dt, par_array), nu, i_nnzR) for t in 1:N-1]
         Qf_nom = vec2symm(Qf_fun(x̄[:, N], (N - 1) * dt, xr[:, N], par_array), nx, i_nnzQf)
@@ -240,13 +234,7 @@ function simulate!(traj::Traj, soffc::Soffc;
             xrt = xr[:, t]
             tval = (t - 1) * dt
 
-            if true_cost
-                if t < N
-                    traj.costs[i] += ℓ_fun(xt, ut, tval, xrt, dt, par_array)
-                else
-                    traj.costs[i] += ϕ_fun(xt, tval, xrt, par_array)
-                end
-            else
+            if cost_approx
                 x̄t = x̄[:, t]
                 if t < N
                     ūt = ū[:, t]
@@ -255,12 +243,16 @@ function simulate!(traj::Traj, soffc::Soffc;
                 else
                     traj.costs[i] += (xt .- x̄t)' * Qf_nom * (xt .- x̄t)
                 end
+            elseif t < N
+                traj.costs[i] += ℓ_fun(xt, ut, tval, xrt, dt, par_array)
+            else
+                traj.costs[i] += ϕ_fun(xt, tval, xrt, par_array)
             end
         end
     end
 
     # ---- Add nominal-trajectory cost (second-order estimate only) --------
-    if !true_cost
+    if cost_approx
         cost_mean = 0.0
         for t in 1:N
             x̄t  = x̄[:, t]

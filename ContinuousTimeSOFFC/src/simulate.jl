@@ -1,5 +1,5 @@
 """
-    simulate!(traj, soffc; kwargs...) -> (expected_cost, expected_cost_std)
+    simulate!(traj, soffc; cost_approx=true, kwargs...) -> (expected_cost, expected_cost_std)
  
 Simulate `traj.n` closed-loop roll-outs of the SOFFC-controlled stochastic
 system and store the results in `traj`.
@@ -10,23 +10,15 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
 (nx × nx × Nsim empirical estimation-error covariance).
 
 # Keyword arguments
-- `true_cost`            : if `true`, evaluate the true nonlinear cost —
-                           ℓ/ϕ plus the ℓ_mean/ϕ_mean terms when `costs`
-                           returned a 4-tuple (they are compiled into
-                           `ℓ_fun`/`ϕ_fun`) — along each sampled trajectory.
-                           If `false` (default), use the second-order
-                           estimate: the nominal cost (ℓ/ϕ + mean terms along
-                           the nominal trajectory) plus the deviation terms
-                           `dx'Q dx + du'R du` and `dx_T'Qf dx_T`, where `Q`,
-                           `R`, `Qf` are the cost Hessians built by
-                           `build_funcs` (mean terms excluded), evaluated
-                           along the nominal trajectory, as in the NLP
-                           objective: the Monte-Carlo estimate of the cost the
-                           NLP optimises, with the sampled instead of the
-                           propagated covariance (equal in expectation for
-                           linear dynamics). `true` minus `false` is the error
-                           of the second-order cost approximation (zero for a
-                           quadratic cost).
+- `cost_approx`          : `true` (default) evaluates `ℓ + ℓ_mean` and
+                           `ϕ + ϕ_mean` along the nominal trajectory and adds
+                           the sampled quadratic deviations `dx'Q dx + du'R du`
+                           and `dx_T'Qf dx_T`. The weights `Q`, `R`, and `Qf`
+                           come from the half-Hessians of `ℓ` and `ϕ` alone,
+                           evaluated along the nominal trajectory.
+                           `false` evaluates the original running and terminal
+                           costs, including any optional mean-only terms, along
+                           each simulated trajectory.
 - `force_discretization` : if `true`, try to match the SDE integrator to
                            `soffc.discretization`, and hold the step inputs
                            (`ū`, `K`, `L`) as that scheme does: `:euler_implicit`
@@ -85,7 +77,7 @@ the means and the expected cost are taken over the successful trajectories only
 (`NaN` if none succeeded).
 """
 function simulate!(traj::Traj, soffc::Soffc;
-    true_cost::Bool=false,
+    cost_approx::Bool=true,
     force_discretization::Bool=false,
     fix_bounds::Union{Bool,Symbol}=false,
     adaptive::Bool=false,
@@ -241,9 +233,9 @@ function simulate!(traj::Traj, soffc::Soffc;
     # saved value is the step's end state before its projection — clamp it the same way.
     _fix_state(fix_bounds) && (traj.xs .= clamp.(traj.xs, xmin, xmax))   # NaN stays NaN
 
-    # ---- Nominal cost (LQG mode only, computed once) ----------------------------
+    # ---- Nominal cost for the quadratic approximation (computed once) ----------
     nominal_cost = 0.0
-    if !true_cost
+    if cost_approx
 
         x̄_at_ts = [x̄_itp(ts[k]) for k in 1:Nsim]
         ū_at_ts = [ū_itp(ts[k]) for k in 1:Nsim]
@@ -291,14 +283,14 @@ function simulate!(traj::Traj, soffc::Soffc;
             ut = @view traj.us[:, k, i]
             xrt = @view xr[:, k]
 
-            rc = if true_cost
-                ℓ_fun(xt, ut, ts[k], xrt, par_array)
-            else
+            rc = if cost_approx
                 x̄t = x̄_at_ts[k]
                 ūt = ū_at_ts[k]
                 dx = xt .- x̄t
                 du = ut .- ūt
                 dx' * Q_nom[k] * dx + du' * R_nom[k] * du   # nominal curvature (see above)
+            else
+                ℓ_fun(xt, ut, ts[k], xrt, par_array)
             end
 
             if k > 1
@@ -312,17 +304,18 @@ function simulate!(traj::Traj, soffc::Soffc;
             end
 
             if k == Nsim
-                cost_i += true_cost ?
-                          ϕ_fun(xt, ts[k], xrt, par_array) :
-                          let dx = xt .- x̄_at_ts[k]
-                    dx' * Qf_nom * dx
+                if cost_approx
+                    dx = xt .- x̄_at_ts[k]
+                    cost_i += dx' * Qf_nom * dx
+                else
+                    cost_i += ϕ_fun(xt, ts[k], xrt, par_array)
                 end
             end
 
             prev_rc = rc
         end
 
-        traj.costs[i] = cost_i + (true_cost ? 0.0 : nominal_cost)
+        traj.costs[i] = cost_i + nominal_cost
     end
 
     # ---- Summary statistics -----------------------------------------------------

@@ -84,20 +84,20 @@ end
     gd1 = CTC._gain_map(e1); gd1.ml = nothing
     wd1 = CTC._sigma_newton!(gd1, e1, copy(v0))
     @test maximum(abs, w - wd1) <= 1e-12 * maximum(abs, wd1)
-    true_cost0 = CTC.obj_val(w, e1)
-    @test true_cost0 > s0.objective              # the noise along the mean underestimates
+    repriced_objective = CTC.obj_val(w, e1)
+    @test repriced_objective > s0.objective              # the noise along the mean underestimates
     s1 = solve(p1; engine=e1, guess=s0, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
     @test s1.status == :SOLVE_SUCCEEDED
     # (s1's point and MadNLP's multipliers, for the gain_start checks below: later solves
     # and check_derivatives rebuild the engine's solver)
     wo = Vector{Float64}(e1.cache[].last)
     yma = Vector{Float64}(e1.cache[].solver.y)
-    @test s1.objective < true_cost0
+    @test s1.objective < repriced_objective
     # policy_cost: the same pricing through the public API, and a solution priced under
     # its own model is its objective
     pc0 = policy_cost(p1, s0; engine=e1)
     @test pc0.ok
-    @test pc0.objective ≈ true_cost0 rtol=1e-10
+    @test pc0.objective ≈ repriced_objective rtol=1e-10
     pc1 = policy_cost(p1, s1; engine=e1)
     @test pc1.ok
     @test pc1.objective ≈ s1.objective rtol=1e-7

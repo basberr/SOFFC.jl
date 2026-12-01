@@ -201,12 +201,17 @@ Run closed-loop stochastic roll-outs to evaluate the controller in practice:
 
 ```julia
 traj = Traj(soffc; n=200)
-expected_cost, std_cost = simulate!(traj, soffc)
+expected_cost, cost_se = simulate!(traj, soffc; cost_approx=true)
 
 traj.xs    # nx × N × n — simulated state trajectories
 traj.us    # nu × N × n — applied controls
 traj.costs # n — per-trajectory cost
 ```
+
+The default `cost_approx=true` scores the rollouts with the nominal cost plus
+quadratic deviations. Use `cost_approx=false` to evaluate the original cost
+along each rollout and estimate its expectation by Monte Carlo. The solver's
+objective `soffc.cost` uses propagated covariances.
 
 To apply a policy optimised for one condition in another (e.g. a null-field
 policy in a force field), give the true plant its own parameter values with
