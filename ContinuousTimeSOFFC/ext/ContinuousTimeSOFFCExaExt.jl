@@ -199,7 +199,6 @@ function _check_common(cfg, opts::SolveOptions; chol)
     return nothing
 end
 
-_ok(sol) = sol.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
 # `is_solved`: as JuMP's is_solved_and_feasible, the acceptable level does not count
 _solved(sol) = sol.status === :SOLVE_SUCCEEDED
 
@@ -262,7 +261,7 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
         warm_start=opts.warm_start ? true : nothing,
         print_level=opts.print_iter ? MadNLP.INFO : MadNLP.ERROR,
         (warm === nothing ? (;) : (; warm=warm))..., barrier..., guess..., (k => v for (k, v) in pairs(b.kwargs) if k ∉ (:warm_state, :fast_completion))...)
-    _ok(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
+    _solved(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
     @info "ExaBackend: $(sol.status) in $(sol.iter) iterations, $(round(sol.time, digits=3)) s, " *
           "objective $(sol.objective)"
     return sol
@@ -298,7 +297,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
         d.params === nothing || CTE.update_params!(e; pairs(d.params)...)
         CTE.update_boundary!(e; x0=d.x0, P0=kind === :det ? nothing : d.P0)
         sol = CTE.resolve!(e; warm=true)   # counters reset per call: sol.iter is this one's
-        _ok(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
+        _solved(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
         @info "ExaBackend (resolve!): $(sol.status) in $(sol.iter) iterations, " *
               "$(round(sol.time, digits=3)) s, objective $(sol.objective)"
     else
@@ -316,7 +315,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
                 @info "ExaBackend: the saved warm state does not fit this problem; starting from the solution alone."
                 nothing
             end
-            sol !== nothing && !_ok(sol) && (sol = nothing)
+            sol !== nothing && !_solved(sol) && (sol = nothing)
         end
         sol === nothing && (sol = _exa_solve(prob, b, opts; autoscale, guess...))
         cfg.engine = (engine=sol.engine, key=key)
@@ -345,7 +344,7 @@ function ContinuousTimeSOFFC._solve_det!(det::Det, b::ExaBackend, opts::SolveOpt
     sol = _exa_run!(det, :det, b, opts; x_guess=x0, u_guess=_to_exa_u(u0))
 
     xopt, uopt, tsopt = sol.x, _from_exa_u(sol.u), collect(CTE.times(sol))
-    _ok(sol) && opts.save_inifile && saveload(get_filename(det); xopt, uopt, tsopt)
+    _solved(sol) && opts.save_inifile && saveload(get_filename(det); xopt, uopt, tsopt)
     det.sol = DetSolution(xopt, uopt, tsopt, CTE.final_time(sol))
     det.solved = _solved(sol)
     compute_cost!(det)
@@ -367,7 +366,7 @@ function ContinuousTimeSOFFC._solve_sooc!(sooc::Sooc, b::ExaBackend, opts::Solve
     sol = _exa_run!(sooc, :sooc, b, opts; autoscale, x_guess=x0, u_guess=_to_exa_u(u0), P_guess=p0)
 
     xopt, popt, uopt, tsopt = sol.x, sol.P, _from_exa_u(sol.u), collect(CTE.times(sol))
-    if _ok(sol) && opts.save_inifile
+    if _solved(sol) && opts.save_inifile
         check_psd(popt) || (popt = fix_psd_cols(popt))
         saveload(get_filename(sooc); xopt, uopt, tsopt, popt)
         _save_warm(sooc, sol)
@@ -482,8 +481,8 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     sopt = cov ? zeros(size(popt)) : sol.S
     gains = cov ? _cov_gains(soffc, sol, tsopt, T_val) : nothing
     _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
-        save=_ok(sol) && opts.save_inifile, gains)
-    _ok(sol) && opts.save_inifile && _save_warm(soffc, sol)
+        save=_solved(sol) && opts.save_inifile, gains)
+    _solved(sol) && opts.save_inifile && _save_warm(soffc, sol)
     soffc.cost = sol.objective
     soffc.solved = _solved(sol)
 

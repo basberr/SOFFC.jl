@@ -6,8 +6,9 @@ system and store the results in `traj`.
 
 Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim × n),
 `traj.us` (nu × Nsim × n), `traj.costs` (n), `traj.t` (Nsim), `traj.x̄`, `traj.x̂̄`,
-`traj.ū` (ensemble means), `traj.ē` (mean estimation error), and `traj.Σe`
-(nx × nx × Nsim empirical estimation-error covariance).
+`traj.ū` (ensemble means), `traj.ē` (mean estimation error), `traj.P` and `traj.Σe`
+(nx × nx × Nsim empirical estimation-error covariance `Cov(x - x̂)`), and `traj.Σ`
+(nx × nx × Nsim empirical state-estimate covariance `Cov(x̂)`).
 
 # Keyword arguments
 - `cost_approx`          : `true` (default) evaluates `ℓ + ℓ_mean` and
@@ -217,6 +218,8 @@ function simulate!(traj::Traj, soffc::Soffc;
     traj.x̂s = fill(NaN, nx, Nsim, traj.n)
     traj.us = fill(NaN, nu, Nsim, traj.n)
     traj.Σe = zeros(nx, nx, Nsim)
+    traj.P  = zeros(nx, nx, Nsim)
+    traj.Σ  = zeros(nx, nx, Nsim)
 
     for i in 1:traj.n
         zs = sim_sol.u[i].u
@@ -327,10 +330,22 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     traj.ē = traj.x̄ .- traj.x̂̄               # nx × Nsim — mean estimation error
 
+    n_ok = count(ok)
     e = traj.xs[:, :, ok] .- traj.x̂s[:, :, ok]   # nx × Nsim × n_ok
+    x̂_ok = traj.x̂s[:, :, ok]
     for k in 1:Nsim
-        e_k = e[:, k, :]                      # nx × n_ok
-        traj.Σe[:, :, k] = any(ok) ? (e_k * e_k') / count(ok) : fill(NaN, nx, nx)
+        if n_ok > 1
+            ec = e[:, k, :] .- traj.ē[:, k]       # centered estimation error
+            Pk = (ec * ec') / (n_ok - 1)
+            traj.Σe[:, :, k] = Pk
+            traj.P[:, :, k]  = Pk
+            x̂c = x̂_ok[:, k, :] .- traj.x̂̄[:, k]   # centered state estimate
+            traj.Σ[:, :, k]  = (x̂c * x̂c') / (n_ok - 1)
+        else
+            traj.Σe[:, :, k] .= NaN
+            traj.P[:, :, k]  .= NaN
+            traj.Σ[:, :, k]  .= NaN
+        end
     end
 
     return _cost_stats(traj.costs, ok)
@@ -514,6 +529,17 @@ function simulate!(traj::Traj, sooc::Sooc;
     traj.t = ts
     traj.x̄ = _mean_ok(traj.xs, ok)           # over the successful trajectories only
     traj.ū = reduce(hcat, [control_policy(ts[k]) for k in 1:Nsim])
+    n_ok = count(ok)
+    traj.P = zeros(nx, nx, Nsim)
+    x_ok = traj.xs[:, :, ok]
+    for k in 1:Nsim
+        if n_ok > 1
+            xc = x_ok[:, k, :] .- traj.x̄[:, k]
+            traj.P[:, :, k] = (xc * xc') / (n_ok - 1)
+        else
+            traj.P[:, :, k] .= NaN
+        end
+    end
 
     return _cost_stats(traj.costs, ok)
 end

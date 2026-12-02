@@ -45,7 +45,8 @@ The keyword arguments are all optional:
   * INITIAL   `guess` -- a `Solution` of the same horizon, or `complete_guess` of
               one (prefer the latter when the source is deterministic: a det
               `Solution` has no `P`/`S`).  `x_guess`, `u_guess`, `P_guess`,
-              `S_guess` override `guess`.
+              `S_guess`, `Σ_guess`, `L_guess` override `guess`; `L_lb`, `L_ub`
+              bound `L` under `formulation = :covariance`.
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
               `warm_start`, `mu_init`, and anything else, forwarded to MadNLP.
 

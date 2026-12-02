@@ -32,14 +32,16 @@ Each stage stores a copy of `tf` for a free horizon.
 ## Blocks and nodes
 
 Stage `t`'s block holds `x`, `P` and the lifted variables at node `t+1`,
-the control `u_t` applied over the interval, and the cost-to-go `S_t` at
-node `t` when present. The forward rows take their
-neighbour from block `t−1` (`x_1`, `P_1` are constants for `t = 1`); the backward
-`S` row takes it from block `t+1`. For `t = M` that neighbour is `S_N = Qpsi`: a
-constant of the residual, or the tail `s_N` when `Qpsi` depends on endpoint
-variables. A single kernel evaluates the stage rows. The `S` row and the
-innovation cost pair `S_t` with the right-endpoint coefficients and covariance,
-as described in the [discrete objective](@ref "The objective").
+the control `u_t` applied over the interval, and either the cost-to-go `S_t` at
+node `t` (`:cost_to_go`) or the estimate covariance `Σ_{t+1}` and gain `-L_t`
+(`:covariance`). The forward rows (`rx`, `rP`, and `rΣ` in `:covariance`) take
+their neighbour from block `t−1` (`x_1`, `P_1`, `Σ_1 = 0` are constants for
+`t = 1`); the backward `rS` row takes it from block `t+1`. For `t = M` that
+neighbour is `S_N = Qpsi`: a constant of the residual, or the tail `s_N` when
+`Qpsi` depends on endpoint variables or parameters (`:covariance` has no tail).
+A single kernel evaluates the stage rows. The `S` row and the innovation cost
+pair `S_t` with the right-endpoint coefficients and covariance, as described in
+the [discrete objective](@ref "The objective").
 
 ## Rows
 
@@ -49,13 +51,14 @@ r = [ stage_1 | stage_2 | ... | stage_M | tail ]
 
 Every residual row is produced by the generated kernel from the self node alone.
 The only thing assembled by hand is the constant `−1` each collocation row carries
-on its neighbour:
+on its neighbour (moment rows are divided by their congruence scale `sP`/`sS`):
 
 | row | self part (traced) | neighbour (structural) |
 |---|---|---|
 | `rx` | `x⁺ − h ẋ⁺`, or `x⁺ − h f(x⁺,u_t)` | `−x_t` |
-| `rP` | `vech(P⁺ − h·flowP)` | `−vech(P_t)` |
-| `rS` | `vech(S + h·flowS)` | `−vech(S_{t+1})` |
+| `rP` | `vech(P⁺ − h·flowP) ./ sP` | `−vech(P_t) ./ sP` |
+| `rS` (`:cost_to_go`) | `vech(S + h·flowS) ./ sS` | `−vech(S_{t+1}) ./ sS` |
+| `rΣ` (`:covariance`) | `vech(Σ⁺ − h·flowΣ) ./ sS` | `−vech(Σ_t) ./ sS` |
 | `rtf` | `tf_t` | `−tf_{t−1}` |
 
 A boundary stage simply has no neighbour entry — its neighbour is a constant and
@@ -63,12 +66,13 @@ folds into the residual value.
 
 ## The tail
 
-When the terminal weight depends on the state there is no constant to fold into
-stage `M`'s `S` row, so `s_N` becomes a variable, appended after the `M` node
-blocks with its own defining rows:
+In `:cost_to_go`, whenever the terminal weight `Qpsi` (default `½ ∂²phi/∂x²`, or
+a user-supplied `Qf`) depends on `x_N`, time `t`/`tf`, or any declared parameter,
+there is no constant to fold into stage `M`'s `S` row, so `s_N` becomes a
+variable, appended after the `M` node blocks with its own defining rows:
 
 ```
-r_tail = s_N − vech(½ ∂²phi/∂x²(x_N)),     np rows
+r_tail = s_N − vech(Qpsi) ./ sS,     np rows
 ```
 
 The `M` node blocks are left untouched — same kernel, same offsets, same uniform

@@ -126,9 +126,10 @@ soffc = build_soffc(ocp, fun, backend; problem_name)
 
 ## Bi-level approximation and sensory delays
 
-Besides the complete SOFFC problem, `solve!(soffc; λ)` solves the bi-level
-approximation for a fixed `λ ∈ (0, 1)` (a SOOC problem whose
-covariance terms are weighted by `1 - λ`, completed by an LQG), and
-`solve!(soffc; bilevel_approx=true)` searches the best `λ`. This path supports
-explicit sensory delays (`par.δ > 0`, delay-augmented LQG); the complete SOFFC
-problem requires `par.δ = 0`.
+Besides the complete SOFFC problem, the bi-level approximation searches over the
+1-parameter family of SOOC solutions whose covariance cost is weighted by
+`1 - λ`, always completed by an LQG layer: `solve!(soffc; λ)` evaluates a fixed
+`λ ∈ [0, 1]`, and `solve!(soffc; bilevel_approx=true)` minimises the resulting
+closed-loop LQG expected cost over `λ ∈ [0.001, 0.999]` (BOBYQA). This path
+supports explicit sensory delays (`par.δ > 0`, delay-augmented LQG); the
+complete SOFFC problem requires `par.δ = 0`.

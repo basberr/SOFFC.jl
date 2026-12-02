@@ -233,7 +233,7 @@ uses a regulator Riccati equation. With `formulation=:covariance`, the gain L
 is a free variable and the estimate covariance Σ propagates forward.
 
 `noise_order = 1` (covariance formulation only) expands the noise maps to first
-order around the mean, `G(x, u) ≈ G + Σ_k (dG/dx_k δx_k + dG/du_k δu_k)` with
+order around the mean, `G(x, u) ≈ G + Σ_i (∂G/∂x_i) δx_i + Σ_j (∂G/∂u_j) δu_j` with
 `δu = -L δx̂`, and `H(x)` likewise, so that the second moments see the multiplicative
 noise the feedback causes: `GG'` in the P rows becomes `E[GG']` (it reads P, Σ and L),
 and `W = (HH')^-1` becomes `(E[HH'])^-1`, the filter gain staying `K = P C' W`.  The

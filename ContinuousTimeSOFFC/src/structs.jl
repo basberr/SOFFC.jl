@@ -245,7 +245,7 @@ struct Iniguess{TY<:Real}
     L::Union{Nothing, Array{TY,3}}  # LQ control gain
     s::Union{Nothing, Matrix{TY}}   # vech(S) — cost-to-go Riccati
     p::Union{Nothing, Matrix{TY}}   # vech(P) — open-loop (SOOC) or estimation (SOFFC) covariance
-    σ::Union{Nothing, Matrix{TY}}   # vech(Σ) — closed-loop state covariance
+    σ::Union{Nothing, Matrix{TY}}   # vech(Σ) — state-estimate covariance
 
     # Oracle path needs it
     ẋ::Union{Nothing, Matrix{TY}}   # nx × N
@@ -566,7 +566,7 @@ in both cases.
 | `Nmeshes`     | number of uniform mesh intervals |
 | `w`           | quadrature weights |
 | `τ`           | collocation nodes in `[-1, 1]` |
-| `τ_disc`      | the mesh's full node list (first `-1`, last `+1`) |
+| `τ_disc`      | the mesh's full node list (`[-1, +1]` for Gauss-Radau; `[-1, τ_end]` with `τ_end < +1` for `:gausslegendre`) |
 | `D`           | differentiation matrix |
 | `direction`   | `:forward` or `:backward` (Gauss-Radau only) |
 | `colloc_pos`  | local positions, within a mesh, that are collocation points |
@@ -886,14 +886,15 @@ end
 Pre-allocated container for `n` Monte-Carlo closed-loop (soffc) or open-loop
 (sooc) trajectories, or for the single noise-free trajectory of a `Det`.
 
-The arrays `xs`, `x̂s`, `us`, `Σe` are initially allocated using the OCP grid size `N`,
+The arrays `xs`, `x̂s`, `us`, `Σe`, `P`, `Σ` are initially allocated using the OCP grid size `N`,
 but `simulate!` reallocates them to match the actual simulation grid (which may differ
 from `N` when a custom `dt` is passed).  After `simulate!`, their shapes are:
   - `xs`, `x̂s`: (nx × Nsim × n)
   - `us`: (nu × Nsim × n)
   - `x̄`, `x̂̄`, `ū`: (nx/nu × Nsim) — sample means over trajectories at each time step
   - `ē = x̄ - x̂̄`: (nx × Nsim) — mean estimation error
-  - `Σe`: (nx × nx × Nsim) — sample MSE of estimation error `E[(x−x̂)(x−x̂)ᵀ]`
+  - `P`, `Σe`: (nx × nx × Nsim) — empirical estimation-error covariance `Cov(x−x̂)` (SOFFC) or open-loop state covariance `Cov(x)` (`P` only, SOOC)
+  - `Σ`: (nx × nx × Nsim) — empirical state-estimate covariance `Cov(x̂)` (SOFFC)
 where `Nsim` is the number of simulation time steps and `n` is the trajectory count.
 """
 mutable struct Traj{TY<:Real}
@@ -907,7 +908,9 @@ mutable struct Traj{TY<:Real}
     us::Array{TY, 3}   # nu × Nsim × n  — simulated control trajectories
     ū::Matrix{TY}      # nu × Nsim      — sample mean control
     ē::Matrix{TY}      # nx × Nsim      — sample mean estimation error
-    Σe::Array{TY, 3}   # nx × nx × Nsim — sample MSE of estimation error
+    Σe::Array{TY, 3}   # nx × nx × Nsim — empirical estimation-error covariance (alias of P for SOFFC)
+    P::Array{TY, 3}    # nx × nx × Nsim — empirical estimation-error (SOFFC) or open-loop (SOOC) covariance
+    Σ::Array{TY, 3}    # nx × nx × Nsim — empirical state-estimate covariance (SOFFC)
     costs::Vector{TY}
 
     function Traj(soffc::Soffc; n::Int=100)
@@ -921,6 +924,8 @@ mutable struct Traj{TY<:Real}
             zeros(nx, N, n), zeros(nx, N),
             zeros(nu, N, n), zeros(nu, N),
             zeros(nx, N),
+            zeros(nx, nx, N),
+            zeros(nx, nx, N),
             zeros(nx, nx, N),
             zeros(n))
     end
@@ -937,6 +942,8 @@ mutable struct Traj{TY<:Real}
             fill(TY(NaN), nu, 1, 1), zeros(TY, nu, N),        # us     (unused), ū
             fill(TY(NaN), nx, 1),                             # ē      (unused)
             fill(TY(NaN), nx, nx, 1),                         # Σe     (unused)
+            fill(TY(NaN), nx, nx, 1),                         # P      (unused)
+            fill(TY(NaN), nx, nx, 1),                         # Σ      (unused)
             zeros(TY, 1))
     end
 
@@ -953,6 +960,8 @@ mutable struct Traj{TY<:Real}
             fill(TY(NaN), nu, 1, 1), fill(TY(NaN), nu, 1),  # us     (unused), ū (reassigned by simulate!(traj, sooc))
             fill(TY(NaN), nx, 1),                           # ē      (unused)
             fill(TY(NaN), nx, nx, 1),                       # Σe     (unused)
+            zeros(TY, nx, nx, N),                           # P      (empirical open-loop state covariance)
+            fill(TY(NaN), nx, nx, 1),                       # Σ      (unused)
             zeros(TY, n))
     end
 

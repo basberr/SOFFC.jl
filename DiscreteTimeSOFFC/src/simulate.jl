@@ -134,6 +134,9 @@ function simulate!(traj::Traj, soffc::Soffc;
     χ̂  = [repeat(x0, δ + 1)                     for _ in 1:n]
     χ̄  = [repeat(x0, δ + 1)                     for _ in 1:n]
 
+    # Temporary buffer for a priori filter estimates x̂⁻ (used to compute empirical P⁻)
+    x̂⁻s = Array{eltype(traj.x̂s)}(undef, nx, N, n)
+
     # ---- Main Monte-Carlo loop ------------------------------------------
     Threads.@threads for i in 1:n
 
@@ -142,9 +145,10 @@ function simulate!(traj::Traj, soffc::Soffc;
         χ̄i  = χ̄[i]    # nx*(δ+1) — augmented nominal state history
 
         # Views into the pre-allocated 3-D output arrays
-        xi  = view(traj.xs,  :, :, i)   # nx × N
-        x̂i  = view(traj.x̂s,  :, :, i)   # nx × N
-        ui  = view(traj.us,  :, :, i)   # nu × N
+        xi   = view(traj.xs, :, :, i)   # nx × N
+        x̂i   = view(traj.x̂s, :, :, i)   # nx × N
+        x̂⁻i  = view(x̂⁻s,     :, :, i)   # nx × N
+        ui   = view(traj.us, :, :, i)   # nu × N
 
         # fix_bounds on the state: the true state is projected onto its box at t = 1 and
         # right after every step, so the sensors, the next step and the record all see it
@@ -156,6 +160,7 @@ function simulate!(traj::Traj, soffc::Soffc;
         end
         xi[:, 1]  .= χi[1:nx]
         x̂i[:, 1]  .= χ̂i[1:nx]
+        x̂⁻i[:, 1] .= χ̂i[1:nx]
 
         t = 1
         try
@@ -195,13 +200,14 @@ function simulate!(traj::Traj, soffc::Soffc;
 
             # Store
             xi[:, t+1]  .= χi[1:nx]
+            x̂⁻i[:, t+1] .= χ̂i⁻[1:nx]
             x̂i[:, t+1]  .= χ̂i[1:nx]
             ui[:, t]    .= ut
         end
         catch e
             # a diverged trajectory can hit e.g. sqrt/log of a negative number
             e isa DomainError || rethrow()
-            xi[:, t+1:end] .= NaN; x̂i[:, t+1:end] .= NaN; ui[:, t:end] .= NaN
+            xi[:, t+1:end] .= NaN; x̂⁻i[:, t+1:end] .= NaN; x̂i[:, t+1:end] .= NaN; ui[:, t:end] .= NaN
         end
         ui[:, N] .= ū[:, N]  # terminal slot is unused by dynamics; copy nominal so traj.ū[:,N] is meaningful
     end
@@ -210,10 +216,31 @@ function simulate!(traj::Traj, soffc::Soffc;
     ok = [_finite_traj(traj.xs, i) && _finite_traj(traj.x̂s, i) && _finite_traj(traj.us, i) for i in 1:n]
     _warn_diverged(ok)
 
-    # ---- Sample means (over the finite trajectories only) ---------------
+    # ---- Sample means and empirical covariances (over finite trajectories) ---
     traj.x̄  .= _mean_ok(traj.xs, ok)
     traj.x̂̄  .= _mean_ok(traj.x̂s, ok)
     traj.ū  .= _mean_ok(traj.us, ok)
+
+    n_ok = count(ok)
+    e⁻ = traj.xs[:, :, ok] .- x̂⁻s[:, :, ok]
+    e⁺ = traj.xs[:, :, ok] .- traj.x̂s[:, :, ok]
+    ē⁻ = n_ok > 0 ? dropdims(mean(e⁻; dims=3); dims=3) : fill(NaN, nx, N)
+    ē⁺ = traj.x̄ .- traj.x̂̄
+    x̂_ok = traj.x̂s[:, :, ok]
+    for k in 1:N
+        if n_ok > 1
+            ec⁻ = e⁻[:, k, :] .- ē⁻[:, k]
+            traj.P⁻[:, :, k] = (ec⁻ * ec⁻') / (n_ok - 1)
+            ec⁺ = e⁺[:, k, :] .- ē⁺[:, k]
+            traj.P⁺[:, :, k] = (ec⁺ * ec⁺') / (n_ok - 1)
+            x̂c = x̂_ok[:, k, :] .- traj.x̂̄[:, k]
+            traj.Σ[:, :, k] = (x̂c * x̂c') / (n_ok - 1)
+        else
+            traj.P⁻[:, :, k] .= NaN
+            traj.P⁺[:, :, k] .= NaN
+            traj.Σ[:, :, k] .= NaN
+        end
+    end
 
     # ---- Cost evaluation ------------------------------------------------
     traj.costs .= 0.0
@@ -272,13 +299,14 @@ function simulate!(traj::Traj, soffc::Soffc;
 end
 
 """
-    simulate!(traj, sooc; chance_bounds, ξ0) -> (expected_cost, expected_cost_std)
+    simulate!(traj, sooc; fix_bounds=false, ξ0=nothing) -> (expected_cost, expected_cost_std)
 
 Open-loop Monte-Carlo simulation: `traj.n` rollouts driven by the nominal
 feedforward control `ū*(t)` from a solved `Sooc`, with no filter or feedback.
 
-Only `traj.xs`, `traj.x̄`, `traj.ū`, `traj.costs`, and `traj.t` are populated.
-Filter/control-sample fields (`x̂s`, `x̂̄`, `us`) retain the NaN placeholders
+Only `traj.xs`, `traj.x̄`, `traj.ū`, `traj.P⁻`, `traj.P⁺` (both equal to the
+empirical open-loop `Cov(x)`), `traj.costs`, and `traj.t` are populated.
+Filter/control-sample fields (`x̂s`, `x̂̄`, `us`, `Σ`) retain the NaN placeholders
 set by `Traj(sooc)`. Cost is always evaluated with the true nonlinear `ℓ/ϕ`.
 
 # Keyword arguments
@@ -373,6 +401,19 @@ function simulate!(traj::Traj, sooc::Sooc;
     traj.t  = copy(sol.t)
     traj.x̄ .= _mean_ok(traj.xs, ok)
     traj.ū  = ū_eff
+
+    n_ok = count(ok)
+    x_ok = traj.xs[:, :, ok]
+    for k in 1:N
+        if n_ok > 1
+            xc = x_ok[:, k, :] .- traj.x̄[:, k]
+            traj.P⁻[:, :, k] = (xc * xc') / (n_ok - 1)
+            traj.P⁺[:, :, k] .= traj.P⁻[:, :, k]
+        else
+            traj.P⁻[:, :, k] .= NaN
+            traj.P⁺[:, :, k] .= NaN
+        end
+    end
 
     # ---- Cost evaluation ------------------------------------------------
     traj.costs .= 0.0

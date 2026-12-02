@@ -11,7 +11,7 @@ Hold all integer dimensions of the discrete-time optimal control problem.
 
 | Field           | Meaning |
 |-----------------|---------|
-| `N`             | number of time steps |
+| `N`             | number of time grid nodes (`N - 1` time steps, `dt = T / (N - 1)`) |
 | `ns`            | physical state dimension (may include delay-filter states) |
 | `nξ`            | external uncertainty dimension |
 | `nx`            | augmented state `ns + nξ` |
@@ -617,10 +617,12 @@ Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and a
 matrices with the gains in `soffc.lqg` (`P⁻`, `P⁺`, `S`, `Σ`, `K`, `L`).
 
 Solved either as the complete SOFFC NLP (`solve!(soffc)`), or by the bi-level
-approximation: a SOOC problem weighted by `λ`, completed by an LQG
-(`solve!(soffc; λ)` for a fixed `λ`, `solve!(soffc; bilevel_approx=true)` to
-search `λ`). The latter supports explicit sensory delays `par.δ > 0`; its
-open-loop problem is kept in `soffc.sooc` (built on the first such solve).
+approximation: restricting the policy search to the family of SOOC solutions
+whose covariance cost is weighted by `1 - λ`, always completed by an LQG layer
+(`solve!(soffc; λ)` for a fixed `λ ∈ [0, 1]`, `solve!(soffc; bilevel_approx=true)`
+to minimise the resulting closed-loop LQG expected cost over `λ`). The latter
+supports explicit sensory delays `par.δ > 0`; its open-loop problem is kept in
+`soffc.sooc` (built on the first such solve).
 """
 mutable struct Soffc{TY<:Real}
     problem_name::String
@@ -662,6 +664,11 @@ Pre-allocated container for `n` Monte-Carlo closed-loop (soffc) or open-loop
 (sooc) trajectories, or for the single noise-free trajectory of a `Det`.
 `xs` and `us` are 3-D arrays (nx × N × n, nu × N × n);
 `x̂s` and `x̂̄` hold the corresponding filter-estimate trajectories and their sample mean.
+`P⁻` and `P⁺` (nx × nx × N) hold the empirical a priori (`Cov(x − x̂⁻)`) and
+a posteriori (`Cov(x − x̂⁺)`) estimation-error covariances (for `Sooc`, both
+equal the empirical open-loop state covariance `Cov(x)` since there is no
+measurement update), and `Σ` (nx × nx × N) holds the empirical a posteriori
+state-estimate covariance `Cov(x̂⁺)` (SOFFC).
 """
 mutable struct Traj{TY<:Real}
     n::Int
@@ -669,10 +676,13 @@ mutable struct Traj{TY<:Real}
 
     xs::Array{TY,3}   # nx × N × n
     x̄::Matrix{TY}      # nx × N
-    x̂s::Array{TY,3}   # nx × N × n  — filter estimate trajectories
+    x̂s::Array{TY,3}   # nx × N × n  — filter estimate trajectories (a posteriori x̂⁺)
     x̂̄::Matrix{TY}      # nx × N      — sample mean filter estimate
     us::Array{TY,3}   # nu × N × n
     ū::Matrix{TY}       # nu × N
+    P⁻::Array{TY,3}   # nx × nx × N — empirical a priori estimation-error (SOFFC) or open-loop (SOOC) covariance
+    P⁺::Array{TY,3}   # nx × nx × N — empirical a posteriori estimation-error (SOFFC) or open-loop (SOOC) covariance
+    Σ::Array{TY,3}    # nx × nx × N — empirical a posteriori state-estimate covariance (SOFFC)
     costs::Vector{TY}
 
     function Traj(soffc::Soffc; n::Int=100)
@@ -684,6 +694,7 @@ mutable struct Traj{TY<:Real}
             zeros(nx, N, n), zeros(nx, N),
             zeros(nx, N, n), zeros(nx, N),
             zeros(nu, N, n), zeros(nu, N),
+            zeros(nx, nx, N), zeros(nx, nx, N), zeros(nx, nx, N),
             zeros(n))
     end
 
@@ -697,6 +708,8 @@ mutable struct Traj{TY<:Real}
             zeros(TY, nx, N, n), zeros(TY, nx, N),          # xs, x̄  (populated by simulate!)
             fill(TY(NaN), nx, 1, 1), fill(TY(NaN), nx, 1),  # x̂s, x̂̄  (unused)
             fill(TY(NaN), nu, 1, 1), fill(TY(NaN), nu, 1),  # us, ū   (ū set by simulate!)
+            zeros(TY, nx, nx, N), zeros(TY, nx, nx, N),     # P⁻, P⁺ (both empirical Cov(x))
+            fill(TY(NaN), nx, nx, 1),                       # Σ (unused)
             zeros(TY, n))
     end
 
@@ -710,6 +723,7 @@ mutable struct Traj{TY<:Real}
             zeros(TY, nx, N, 1), zeros(TY, nx, N),          # xs, x̄  (populated by simulate!)
             fill(TY(NaN), nx, 1, 1), fill(TY(NaN), nx, 1),  # x̂s, x̂̄  (unused)
             fill(TY(NaN), nu, 1, 1), zeros(TY, nu, N),      # us (unused), ū
+            fill(TY(NaN), nx, nx, 1), fill(TY(NaN), nx, nx, 1), fill(TY(NaN), nx, nx, 1), # P⁻, P⁺, Σ (unused)
             zeros(TY, 1))
     end
 end

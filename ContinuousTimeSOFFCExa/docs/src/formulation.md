@@ -248,9 +248,10 @@ and `tr(Q P)`, the cost of the error, is unchanged. Open loop (`SOOCProblem`) ha
 
 The discrete equivalence still holds. With `Q_L = Q − N L − L'N' + L'R L` and the
 gain `L_b = R⁻¹ (B' S_b + N')`, the `S` row reads `S_b − S_{b+1} = h (F' S_b +
-S_b F + Q_L)` with `F = A − B L_b`. The telescoping of `tr(S_b Σ_{b+1})` is
-unchanged, so the covariance objective at the Riccati gains equals the cost-to-go
-objective on the grid (tested to 1e-10).
+S_b F + Q_L)` with `F = A − B L_b`. The `tr(S_b Σ_{b+1})` terms cancel at each
+stage and `tr(S_b Σ_b) − tr(S_{b+1} Σ_{b+1})` telescopes across stages, so the
+covariance objective at the Riccati gains equals the cost-to-go objective on the
+grid (tested to 1e-10).
 
 **What the theory covers.** The expansion is justified (Berret & Jean,
 arXiv:2603.04994, hypothesis (H)) for a cost that is quadratic in `(x, u)` with

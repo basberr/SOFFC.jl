@@ -286,7 +286,9 @@ second moments that go with it.
 
     :sooc    fills P by the Lyapunov step    Pdot = A P + P A' + G G'
     :soffc   fills P by the filter Riccati (with the innovation term -P V P) and
-             S by the backward control Riccati
+             S by the backward control Riccati; for `formulation = :covariance`,
+             also recovers the Riccati gain L and propagates the estimate
+             covariance Σ forward
     :det     nothing to complete; the guess comes back untouched
 
 With three arguments `x` and `u` are used as given; with two (controls only) the
@@ -296,15 +298,17 @@ matrices, a single column or a number (see `_spread`).
 It integrates the SAME implicit-Euler step the constraints impose, linearised at
 the node the flow rows read, so the guess is consistent with them:
 
-    P_{t+1} = P_t     + dt * flowP(A(x_{t+1}, u_{t+1}), P_{t+1})     forward
-    S_t     = S_{t+1} - dt * flowS(A(x_{t+1}, u_{t+1}), S_t)         backward
+    P_{t+1} = P_t     + dt * flowP(A(x_{t+1}, u_t), P_{t+1})     forward
+    S_t     = S_{t+1} - dt * flowS(A(x_{t+1}, u_t), S_t)         backward
 
 from S_N = Qpsi(x_N).
 
 A step where Newton stalls falls back to the substepped continuous flow (with a
 warning).  `project = true` projects each step onto the PSD cone.
 
-Returns `(x, u, P, S)`, which `solve(...; guess = ...)` takes directly.
+Returns `(x, u, P, S)` for `:det`, `:sooc`, and `:soffc` (`:cost_to_go`), or
+`(x, u, P, Σ, L)` for `:soffc` with `formulation = :covariance`; `solve(...; guess = ...)`
+takes either directly.
 """
 function complete_guess(prob::AbstractOptimalControlProblem, x, u;
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false)
@@ -453,7 +457,7 @@ end
     _mean_roll(prob, U, dt; rtol, maxit, p, x0) -> (X, nfell)
 
 Roll the mean state forward from `x0` under `U` with the same implicit step the
-mean rows impose, `x_{t+1} - dt*f(x_{t+1}, u_{t+1}) - x_t = 0`, one small Newton
+mean rows impose, `x_{t+1} - dt*f(x_{t+1}, u_t) - x_t = 0`, one small Newton
 solve (Jacobian `I - dt*A`) per step.  `dt` is a number, or one step per stage.
 """
 function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,

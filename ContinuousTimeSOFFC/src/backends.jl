@@ -72,7 +72,7 @@ backends, as the ExaModels path traces the user functions itself.
 | `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
 
 Scope: Exa's scheme is `:euler_implicit` (a problem built on another grid is
-re-gridded by `solve!`); no `chol`/`chance_bounds`. The initial state is fixed: free (`NaN`)
+re-gridded by `solve!`); no `chol`, `chance_bounds`, or `xref_mean = true`. The initial state is fixed: free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds
 `cmin`/`cmax` and `hessian_approx` are ignored with a warning. A free horizon is
 supported: the reference is traced as `ref(t, tf)` on the horizon variable (`tf`

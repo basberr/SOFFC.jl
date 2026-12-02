@@ -159,7 +159,7 @@ for the linear residual ratio.
 | `sweep_mreg` | `true` | the preconditioner shifts `H_yy` itself when it is not definite on the null space of `J_yy`, instead of reporting a wrong inertia to MadNLP (see below) |
 | `sweep_threads` | `0` | threads of the solver's parallel loops; `0` = all of Julia's |
 | `sweep_pipeline` | `true` | `:covariance`: the P and Σ sweeps of each `J_zz` solve run pipelined on two threads, the Σ sweep one stage behind (bit-identical) |
-| `sweep_check_inertia` | `false` | diagnostic: compare each inertia verdict with MUMPS's true inertia (slow) |
+| `sweep_check_inertia` | `false` | diagnostic: compare each inertia verdict with the fallback direct solver's true inertia (MA97 with licensed HSL, MUMPS otherwise; slow) |
 | `sweep_verbose` | `false` | diagnostic: one line per factorisation and per solve (shift, Krylov iterations, outcome, fallbacks) |
 
 After a solve, [`sweep_stats`](@ref) reports the Krylov work:

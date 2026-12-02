@@ -322,7 +322,11 @@ Populate `soffc.ini` from a mean trajectory `(xopt, uopt, topt)`, from an
 open-loop control guess `u`, or from a previous solution `sol`. The Riccati
 quantities (P, S, K, L, Σ) are completed by an LQG solve around the trajectory
 (`build_lqg`, `solve!(lqg)`), unless given (`Kopt`, …, typically from a saved
-SOFFC file). The LQG is stored in `soffc.lqg`.
+SOFFC file). The LQG is stored in `soffc.lqg`. Under `ExaBackend` (with default
+`fast_completion = true`), `build_iniguess(soffc, det.sol / sooc.sol)` uses Exa's
+fast Riccati completion instead and `soffc.lqg` is populated when `solve!(soffc)`
+runs (pass `ExaBackend(kwargs = (; fast_completion = false))` to run the full LQG
+solve during `build_iniguess`).
 
 From `det.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
 (`soffc.sol`) its `P`, `S` and, when present, `Σ` are reloaded as well; the gains

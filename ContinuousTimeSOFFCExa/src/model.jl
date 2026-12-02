@@ -262,15 +262,18 @@ function _closed_loop_domain(e::Engine)
 end
 
 """
-    build_model(engine; x_guess, u_guess, P_guess, S_guess) -> ExaModel
+    build_model(engine; x_guess, u_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
 
 Bounds, start values and the ExaModel itself.
 
-`x_guess`, `P_guess`, `S_guess` are node-indexed (`nx x N`, `np x N`, `np x N`);
-`u_guess` is stage-indexed (`nu x (N-1)`).  Block `t` reads column `t+1` of `x`
-and `P`, and column `t` of `u` and of `S` (block `t` holds `S_t`); column `N` of
-`S_guess` starts the tail.  Lifted variables are never taken from a guess:
-`_init_node` recomputes them from the `(x, u)` actually stored.
+`x_guess`, `P_guess`, `S_guess`, `Σ_guess` are node-indexed (`nx x N`, `np x N`);
+`u_guess` and `L_guess` are stage-indexed (`nu x (N-1)`, `nu x nx x (N-1)`).
+Block `t` reads column `t+1` of `x`, `P`, and `Σ`, and column `t` of `u`, `S`,
+and `L`; column `N` of `S_guess` starts the tail.  `L_lb`/`L_ub` bound the
+feedback gain `L` under `formulation = :covariance` (passing `S_guess` there, or
+a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
+Lifted variables are never taken from a guess: `_init_node` recomputes them from
+the `(x, u)` actually stored.
 """
 function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing,

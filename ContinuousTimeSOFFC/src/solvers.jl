@@ -28,7 +28,7 @@ Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
 | Home | Options |
 |------|---------|
 | `build_det`/`build_sooc`/`build_soffc` (the problem) | `problem_name` |
-| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; linear_solver, device, eval_on, kwargs)` |
+| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, kwargs)` |
 | `solve!` keywords (this call) | everything below |
 
 The `solve!` options are generic: each backend translates them for its solver

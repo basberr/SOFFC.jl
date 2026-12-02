@@ -149,7 +149,8 @@ The keywords split three ways and are all optional.
 `codegen`, `use_cache`, `cache_dir`.
 
 **Initial point** — `guess`, or individual `x_guess`, `u_guess`, `P_guess`,
-`S_guess` (which override `guess`).
+`S_guess`, `Σ_guess`, `L_guess` (which override `guess`), plus `L_lb`, `L_ub`
+for gain bounds under `formulation = :covariance`.
 
 **Solver** — `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
 `warm_start`, `mu_init`, and anything else, forwarded to MadNLP untouched.
@@ -204,10 +205,12 @@ complete_guess(prob, sol)       # from anything carrying .x and .u
 complete_guess(prob, 5.0)       # every actuator at 5.0, state rolled out
 ```
 
-It fills `P` by the filter Riccati and `S` by the backward control Riccati; for
-`:sooc` the innovation term vanishes and the first degenerates to the Lyapunov
-equation. For `:det` there is nothing to complete and the guess comes back
-untouched, so one call site serves every kind.
+It fills `P` by the filter Riccati and `S` by the backward control Riccati
+(returning `(x, u, P, S)`); for `formulation = :covariance`, it also recovers
+`L` and propagates `Σ` forward (returning `(x, u, P, Σ, L)`). For `:sooc` the
+innovation term vanishes and the first degenerates to the Lyapunov equation.
+For `:det` there is nothing to complete and the guess comes back untouched, so
+one call site serves every kind.
 
 Pass the result straight through:
 

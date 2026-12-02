@@ -67,9 +67,9 @@ Cholesky factor), for `Sooc` `autoscale = false` (`true`: as for `Soffc` below, 
 | Keyword | Default | Description |
 |---------|---------|-------------|
 | `autoscale` | `false` | Rescale the `P`/`S` decision variables to O(1), and divide their recursion rows and boundary pins by the same scales, so that each residual is relative to the size of its entry: `false`, `true`, `:P`, `:S` (a pure reparametrisation, exact with power-of-two scales; complete SOFFC only) |
-| `λ` | `nothing` | Bi-level approximation for a fixed `λ ∈ (0, 1)`: SOOC with covariance weight `βsooc = 1 - λ`, completed by an LQG; `nothing` solves the complete SOFFC problem |
-| `fix_λ` | `true` | With `λ`: keep `βlqg = 1` in the LQG layer (`false` uses `βlqg = λ`) |
-| `bilevel_approx` | `false` | Search the best `λ` of the bi-level approximation (BOBYQA); ignored when `λ` is given |
+| `λ` | `nothing` | Bi-level approximation at a fixed `λ ∈ [0, 1]`: SOOC with covariance weight `βsooc = 1 - λ`, completed by an LQG layer; `nothing` solves the complete SOFFC problem |
+| `fix_λ` | `true` | Bi-level (`λ` or `bilevel_approx`): keep `βlqg = 1` in the LQG control Riccati for `L` (`false` scales `Q`/`Qf` by `βlqg = λ`); the closed-loop cost `lqg.cost` is always evaluated with the true unscaled `Q`/`Qf` |
+| `bilevel_approx` | `false` | Bi-level approximation: search `λ ∈ [0.001, 0.999]` (BOBYQA) over the family of `(1 - λ)`-weighted SOOC + LQG policies to minimise the closed-loop LQG expected cost; ignored when `λ` is given |
 
 The bi-level approximation supports explicit sensory delays (`par.δ > 0`, handled
 by a delay-augmented LQG); the complete SOFFC problem requires `par.δ = 0`.

@@ -181,14 +181,16 @@ L_t = \bigl(B_t^\top S_{t+1} B_t + R_t\bigr)^{-1} B_t^\top S_{t+1} A_t
 Box constraints can be enforced probabilistically at confidence level ``\kappa``
 (e.g. ``\kappa = 1.645`` for 90 %).  With
 ``\operatorname{cov}(u_t) \approx L_t \Sigma_t L_t^\top`` and
-``\operatorname{cov}(x_t) \approx \Sigma_t + P_t``:
+``\operatorname{cov}(x_t) \approx \Sigma_t + P_t`` (state chance bounds apply
+to the physical state ``s_t``, ``i = 1, \dots, n_s``, while ``\xi`` keeps
+deterministic bounds):
 
 ```math
 \bar{u}_{t,i} \pm \kappa\sqrt{(L_t \Sigma_t L_t^\top)_{ii}} \in [u_{\min,i},\, u_{\max,i}]
 ```
 
 ```math
-\bar{x}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [x_{\min,i},\, x_{\max,i}]
+\bar{s}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [s_{\min,i},\, s_{\max,i}], \qquad i = 1, \dots, n_s
 ```
 
 where ``\Sigma_t`` approximates ``\operatorname{cov}(\hat{x}_t)`` and evolves as:

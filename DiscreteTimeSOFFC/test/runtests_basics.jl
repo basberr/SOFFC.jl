@@ -271,3 +271,49 @@ end
     @test abs(c_def - so.cost) < 5se_def
     @test c_true - c_def ≈ mean(t2.xs[1, end, :] .^ 4) rtol=1e-8
 end
+
+@testset "P⁻ ⪰ P⁺ and empirical Traj covariances" begin
+    # 2-state linear double integrator with position-only observation (ny = 1 < nx = 2)
+    par = (σ = 0.2, T = 1.0, η = 0.1)
+    di_dyn(s, u, t, ::Any, ::Any; ocp) = (
+        [s[1] + 0.05 * s[2], s[2] + 0.05 * u[1]],
+        (G = zeros(typeof(t), 2, 1); G[2, 1] = ocp.par.σ; G)
+    )
+    di_cost(s, u, ::Any, ::Any, ::Any; ocp) = (
+        s[1]^2 + 0.1 * s[2]^2 + 0.1 * u[1]^2,
+        10.0 * s[1]^2 + s[2]^2
+    )
+    di_out(s, ::Any, ::Any; ocp) = ([s[1]], (H = zeros(eltype(s), 1, 1); H[1, 1] = ocp.par.η; H))
+
+    dim = Dimensions(N=21, ns=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    set = Settings(dim; umin=[-10.0], umax=[10.0], s0=[1.0, 0.0],
+                   P0=diagm([0.05, 0.05]), Q=diagm([1.0, 0.1]), Qf=diagm([10.0, 1.0]), R=[0.1;;])
+    ocp = Ocp(dim, par, set)
+    fun = build_funcs(di_dyn, di_cost, di_out, ocp)
+
+    sf = build_soffc(ocp, fun; problem_name="pm_pp_test_dt")
+    solve!(sf; init=0.0, print_iter=false)
+    @test is_solved(sf)
+
+    # Exact model: P⁻[k] ⪰ P⁺[k] in Loewner order at every node (and equal at k = 1)
+    @test sf.lqg.P⁻[1] ≈ sf.lqg.P⁺[1] atol=1e-12
+    @test all(k -> eigmin(Symmetric(sf.lqg.P⁻[k] - sf.lqg.P⁺[k])) ≥ -1e-10, 1:dim.N)
+    @test all(k -> tr(sf.lqg.P⁻[k]) > tr(sf.lqg.P⁺[k]), 2:dim.N)
+
+    # Empirical Monte Carlo covariances match the exact LQG matrices
+    Random.seed!(42)
+    tr_sf = Traj(sf; n=2000)
+    simulate!(tr_sf, sf)
+    @test size(tr_sf.P⁻) == (2, 2, dim.N) && size(tr_sf.P⁺) == (2, 2, dim.N) && size(tr_sf.Σ) == (2, 2, dim.N)
+    @test tr_sf.P⁻[:, :, 1] ≈ tr_sf.P⁺[:, :, 1] atol=1e-14
+    @test iszero(tr_sf.Σ[:, :, 1])
+    @test isapprox(tr_sf.P⁻[:, :, end], sf.lqg.P⁻[end]; rtol=0.15)
+    @test isapprox(tr_sf.P⁺[:, :, end], sf.lqg.P⁺[end]; rtol=0.15)
+
+    # SOOC: no measurement update ⇒ P⁻ == P⁺ == Cov(x), Σ is NaN
+    sc = build_sooc(ocp, fun; problem_name="pm_pp_sooc_dt")
+    solve!(sc; init=0.0, print_iter=false)
+    tr_sc = Traj(sc; n=100)
+    simulate!(tr_sc, sc)
+    @test tr_sc.P⁻ == tr_sc.P⁺ && all(isfinite, tr_sc.P⁻) && all(isnan, tr_sc.Σ)
+end

@@ -82,7 +82,7 @@ the N nodes (column 1 is zero).  Σ is not the state covariance: that is P + Σ,
 P (`psdstates_cov`) the estimation-error covariance.
 
 `formulation = :covariance`: the solved gains and Σ.  `:cost_to_go`: reconstructed,
-the Riccati gain `R^-1 B' S` per stage and Σ propagated forward by implicit Euler
+the Riccati gain `R^-1 (B' S + N')` per stage and Σ propagated forward by implicit Euler
 on the solution's grid (the same O(h) pairing as the discretisation).
 """
 function feedback_gain_cov(s::Solution)
@@ -172,7 +172,8 @@ psdstates_cov(s::Solution, t::Int) = unpack_P(view(s.P, :, t), s.engine.nx)
     psdstates_cost(sol, t) -> nx x nx
 
 The cost-to-go: `vech(S)` per node, or the unpacked matrix at node `t`.  Column
-`N` is the terminal weight.  Empty for `:det` and `:sooc`.
+`N` is the terminal weight.  Empty for `:det`, `:sooc`, and `:soffc` with
+`formulation = :covariance`.
 """
 psdstates_cost(s::Solution) = s.S
 psdstates_cost(s::Solution, t::Int) = unpack_P(view(s.S, :, t), s.engine.nx)

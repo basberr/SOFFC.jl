@@ -156,7 +156,7 @@ soffc.lqg.P⁻  # Vector of nx × nx matrices — a priori estimation error cova
 soffc.lqg.P⁺  # Vector of nx × nx matrices — a posteriori estimation error covariance P⁺_t
 soffc.lqg.Σ   # Vector of nx × nx matrices — closed-loop covariance of the estimate x̂_t (chance_bounds only, NaN otherwise)
 
-# Feedback gains (computed by the LQG sub-solver)
+# Feedback gains (jointly optimised in the NLP)
 soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
 soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 ```
@@ -178,12 +178,13 @@ After a bi-level solve (below) it reports the inner SOOC solve at the returned `
 
 ### Bi-level approximation and sensory delays
 
-The bi-level approximation solves a SOOC problem whose covariance
-terms are weighted by ``1 - \lambda`` (`βsooc = 1 - λ`), completed by an LQG layer:
+The bi-level approximation restricts the policy search to the 1-parameter family
+of SOOC solutions whose covariance cost is weighted by ``1 - \lambda``
+(`βsooc = 1 - λ`), always completed by an LQG layer:
 
 ```julia
-solve!(soffc; λ = 0.3)               # fixed λ
-solve!(soffc; bilevel_approx = true) # search the best λ (BOBYQA); soffc.λ holds it
+solve!(soffc; λ = 0.3)               # fixed λ ∈ [0, 1]
+solve!(soffc; bilevel_approx = true) # minimise closed-loop LQG expected cost over λ ∈ [0.001, 0.999] (BOBYQA); soffc.λ holds it
 ```
 
 The result lands in the same fields (`soffc.sol`, `soffc.lqg`, `soffc.cost`).
