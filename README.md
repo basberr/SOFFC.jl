@@ -2,7 +2,7 @@
 
 Julia package to find approximate solutions of stochastic optimal control problems with partial observations based on statistical linearization.
 
-See the README.md file for a description of the problem being solved in each package.
+See each package's `README.md` and `docs/` for the mathematical formulation and tutorials.
 
 ## Packages
 

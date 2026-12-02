@@ -900,6 +900,16 @@ end
     set_par!(det; rate=0.0)
     solve!(det; init=0.0, print_iter=false)
     @test is_solved(det)
+end
+
+@testset "SimulationHorizonGuard" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
+    cost(s, u, t, ξ, xr; ocp) = (u[1]^2, s[1]^2)
+    ocp = Ocp(dim, (T=1.0,), Settings(dim; s0=[1.0]))
+    det = build_det(ocp, build_funcs(dyn, cost, ocp))
+    solve!(det; init=0.0, print_iter=false)
+    @test is_solved(det)
     set_par!(det; T=2.0)
     @test_throws ArgumentError simulate!(Traj(det), det)
     solve!(det; init=0.0, print_iter=false)
