@@ -262,9 +262,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     # blocks only: a mixed curvature ∂²ℓ/∂x∂u (e.g. a term x·u) is ignored there.
     let Nxu = Symbolics.sparsejacobian(Symbolics.gradient(ℓ_expr, u), x)
         any(!iszero, Nxu.nzval) &&
-            @warn "ℓ has a mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0: it shapes the mean trajectory but is " *
-                  "ignored by the feedback gains and the covariance terms of the expected cost, which use " *
-                  "only ∂²ℓ/∂x² and ∂²ℓ/∂u². Write ℓ without state-control cross terms for a consistent design."
+            @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. JuMP feedback, the LQG completion, " *
+                  "and the quadratic simulation cost omit this block. ExaBackend includes it when solving and extracting the policy."
     end
 
     # Symbolic inversion of R, only when constant (see above) and used (SOFFC
@@ -506,10 +505,7 @@ function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend(
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoffcSolution)
     TY = eltype(sol.x)
 
-    # Placeholder LQG (replaced by build_iniguess / solve!)
-    lqg = build_lqg(ocp, fun, sol.x, sol.u, sol.t, sol.T, disc)
-
-    return Soffc{TY}(problem_name, ocp, fun, lqg, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
         backend, disc, _chance_bounds(backend),
         false, helper_path, false, ones(TY, ocp.dim.nc), ones(TY, ocp.dim.nc), colloc)
 end

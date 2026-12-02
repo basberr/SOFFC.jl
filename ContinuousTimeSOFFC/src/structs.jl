@@ -322,9 +322,10 @@ end
 
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
 estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
-(nc×N), the closed-loop state-estimate covariance `σ = vech(Σ)` (nc×N, only with
-chance bounds, else `nothing`), node times `t` and horizon `T`. The same
-quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg`.
+(nc×N), node times `t`, and horizon `T`. The estimate covariance
+`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds or Exa's covariance
+formulation. The same quantities as matrices, with gains `K` and `L`, are in
+`soffc.lqg`.
 """
 mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
@@ -845,13 +846,14 @@ end
 Container for the Stochastic Optimal Feedback-Feedforward Control problem.
 Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
 matrices with the gains in `soffc.lqg` (`P`, `S`, `Σ`, `K`, `L`).
+The `lqg` field is `nothing` until an initial guess or a solve builds it.
 """
 mutable struct Soffc{TY<:Real}
     problem_name::String
 
     ocp::Ocp
     fun::Funcs
-    lqg::Lqg
+    lqg::Union{Nothing,Lqg}
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
     ini::Union{Nothing,Iniguess}   # nothing until the first solve! (or build_iniguess)

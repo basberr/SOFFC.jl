@@ -19,43 +19,6 @@ function _flow_interval(F, rate, X0, dt::Float64; safety::Float64=0.1,
     (X, s >= dt)
 end
 
-"""
-    _newton_riccati(res, jhat, X0; rtol, maxit) -> (X, converged)
-
-Solve ONE implicit collocation step of a matrix Riccati flow, `X = Xref +- dt *
-flow(X)`, by Newton.  The correction solves the Sylvester equation
-`L D + D L' = -res`, `L = I/2 - Ahat`, with `Ahat = jhat(X)` the step's
-closed-loop matrix; a backtracking line search on `norm(res)` keeps it stable.
-"""
-function _newton_riccati(res, jhat, X0; rtol::Float64=1e-11, maxit::Int=60)
-    X = X0
-    tol = rtol * max(1.0, norm(X0))
-    nR = norm(res(X))
-    for _ in 1:maxit
-        nR <= tol && return (X, true)
-        L = Matrix(0.5I, size(X)) .- jhat(X)
-        D = try
-            sylvester(L, Matrix(transpose(L)), res(X))
-        catch
-            return (X, false)
-        end
-        all(isfinite, D) || return (X, false)
-        alpha, moved = 1.0, false
-        for _ in 1:25
-            Xn = X .+ alpha .* D
-            Xn = (Xn .+ transpose(Xn)) ./ 2
-            nn = norm(res(Xn))
-            if isfinite(nn) && nn < nR
-                X, nR, moved = Xn, nn, true
-                break
-            end
-            alpha /= 2
-        end
-        moved || break
-    end
-    (X, nR <= tol)
-end
-
 # Steps on a kept form after the tolerance is met (see `_riccati_step!`): each one takes
 # the P/S rows' residual down by about two orders, and two leave it below Newton's.
 const _RIC_POLISH = 2
@@ -135,7 +98,7 @@ end
 """
     _riccati_step!(W, Xref, dt, A, Mq, Cst; rtol, maxit) -> converged
 
-`_newton_riccati` for the flow `Z -> A Z + Z A' - Z Mq Z + Cst`, in place: the step
+Newton for the flow `Z -> A Z + Z A' - Z Mq Z + Cst`, in place: the step
 `X = Xref + dt * flow(X)` from `X = Xref`, result in `W.X`.  Newton on the residual:
 the correction solves the Sylvester equation `L D + D L' + res = 0`, `L = I/2 -
 dt (A - X Mq)`, on the real Schur form of `L`.
@@ -222,7 +185,7 @@ function _riccati_kept!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float6
 end
 
 # Newton on one implicit Riccati step with a Schur form per iteration and LAPACK's
-# triangular Sylvester solve: `_newton_riccati` in place.  What `_riccati_step!` falls
+# triangular Sylvester solve for the Newton correction.  What `_riccati_step!` falls
 # back to.
 function _riccati_newton!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float64=1e-11, maxit::Int=60)
     X, Xn, R, L, D, t1 = W.X, W.Xn, W.R, W.L, W.D, W.t1
@@ -516,10 +479,11 @@ complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
 # Works in the NLP's sign, u = ū + L (x̂ - x̄) (closed loop A + B L): the public gain
 # (`Solution.L`, `feedback_gain_cov`, `L_guess`) is its negative.
 # lyap(D, V) solves D*Σ + Σ*D' + V = 0.
-function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=true)
+function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=true,
+    propagate_covariance::Bool=true)
     nx, nu, M = prob.data.nx, prob.data.nu, length(dts)
     gain = L === nothing ? zeros(nu, nx, M) : L
-    Σ = zeros(_np(nx), M + 1)
+    Σ = propagate_covariance ? zeros(_np(nx), M + 1) : zeros(0, 0)
     prev = zeros(nx, nx)
     for k in 1:M
         h = dts[k]
@@ -534,10 +498,12 @@ function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=true)
                 iszero(Nk) || (Lk .-= Ri * transpose(Nk))
             end
         end
-        PCt = unpack_P(P[:, k+1], nx) * C'
-        drift = h * (A + B * Lk) - 0.5I
-        prev = lyap(drift, prev + h * PCt * W * PCt')
-        Σ[:, k+1] = pack_vech(prev)
+        if propagate_covariance
+            PCt = unpack_P(P[:, k+1], nx) * C'
+            drift = h * (A + B * Lk) - 0.5I
+            prev = lyap(drift, prev + h * PCt * W * PCt')
+            Σ[:, k+1] = pack_vech(prev)
+        end
     end
     (; Σ, L=gain)
 end

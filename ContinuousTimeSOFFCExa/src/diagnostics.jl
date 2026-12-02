@@ -175,9 +175,9 @@ end
 """
     oracle_report(e; nrep=200) -> NamedTuple
 
-Times and counts allocations for the three constraint-oracle calls.  A fixed
-per-call floor comes from Polyester's closure; anything growing with `N` is a
-regression.
+Internal benchmark for the time and allocations of the three constraint-oracle
+calls. Polyester's closure adds a fixed allocation cost per call. Allocations
+that grow with `N` indicate a regression.
 """
 function oracle_report(e::Engine; nrep::Int=200)
     v = _probe_point(e)

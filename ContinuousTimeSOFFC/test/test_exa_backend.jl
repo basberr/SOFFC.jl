@@ -332,10 +332,52 @@ end
     @test fun4.R_fun(x, u, t, xr, p) ≈ fun.R_fun(x, u, t, xr, p)
 end
 
+@testset "ExaBackend uses its Riccati gains with a mixed cost" begin
+    ds = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
+    cst(s, u, t, ξ, xr; ocp) = ((s[1] + u[1])^2 + u[1]^2, s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
+    cfg = Ocp(ds, (;), Settings(ds; T=1.0, s0=[0.0], P0=[0.1;;]))
+    sf = build_soffc(cfg, build_funcs(dyn, cst, out, cfg), ExaBackend())
+    solve!(sf; init=0.0, SO...)
+    @test is_solved(sf)
+    for j in eachindex(sf.lqg.L)
+        @test only(sf.lqg.L[j]) ≈ (sf.sol.s[1, max(j - 1, 1)] + 1)/2 rtol=1e-9
+    end
+end
+
+@testset "ExaBackend updates sensor parameters and the initial state together" begin
+    ds = Dimensions(N=9, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([1 + u[1]], [0.01;;])
+    function cst(s, u, t, ξ, xr; ocp)
+        err = s[1] - ocp.par.initial - t
+        return err^2 + u[1]^2, err^2
+    end
+    out(s, t, ξ; ocp) = (copy(s), [s[1] + ocp.par.offset;;])
+    cfg = Ocp(ds, (initial=1.0, offset=-0.98),
+        Settings(ds; T=1.0, s0=p -> [p.initial], P0=[0.001;;]))
+    sf = build_soffc(cfg, build_funcs(dyn, cst, out, cfg), ExaBackend())
+    solve!(sf; init=0.0, SO...)
+    @test is_solved(sf)
+    engine = sf.engine.engine
+    # The new offset cancels H at the old x0, but H is valid at the new x0.
+    set_par!(sf; initial=1.05, offset=-1.0)
+    solve!(sf; iterative=true, SO...)
+    @test is_solved(sf)
+    @test sf.engine.engine === engine
+    @test sf.sol.x[1, 1] ≈ 1.05
+end
+
 # ---------------- SOFFC formulations: :covariance, noise_order = 1 ----------------
 @testset "ExaBackend_Formulations" begin
     P = (σ=1.0, η=1.0, T=1.0)                      # the testsets above change them
-    run(b; f=fun) = (s = build_soffc(ocp, f, b; problem_name); set_par!(s; P...); solve!(s; SO...); s)
+    init = [0.0, 1.0]  # The nominal drift is zero at this control.
+    function run(b; f=fun)
+        s = build_soffc(ocp, f, b; problem_name)
+        set_par!(s; P...)
+        solve!(s; init, SO...)
+        return s
+    end
     gains(s, f) = reduce(hcat, vec.(getfield(s.lqg, f)))
     ctg = run(backend)
     cov = run(ExaBackend(formulation=:covariance))
@@ -346,7 +388,9 @@ end
     @test cov_sw.cost ≈ cov.cost rtol = 1e-7
     @test relerr(cov.sol.x, ctg.sol.x) < 1e-6 && relerr(cov.sol.u, ctg.sol.u) < 1e-5
     @test iszero(cov.sol.s) && all(iszero, cov.lqg.S)   # no cost-to-go in this formulation
-    # K from the same P; L: Exa's stage gains vs R⁻¹B'S at the nodes, an O(dt) gap
+    @test cov.sol.σ ≈ reduce(hcat, vech.(cov.lqg.Σ))
+    @test iszero(cov.sol.σ[:, 1]) && any(>(0), cov.sol.σ[:, 2:end])
+    # Both solutions now store Exa's stage gains on the right endpoint nodes.
     @test relerr(gains(cov, :K), gains(ctg, :K)) < 1e-5
     @test relerr(gains(cov, :L), gains(ctg, :L)) < 2e-2
     # the stored policy is simulated like any other
@@ -357,7 +401,7 @@ end
     set_par!(cov; η=0.5);  solve!(cov; iterative=true, SO...)
     @test cov.engine.engine === e1
     cold = build_soffc(ocp, fun, ExaBackend(formulation=:covariance); problem_name)
-    set_par!(cold; P..., η=0.5);  solve!(cold; SO...)
+    set_par!(cold; P..., η=0.5);  solve!(cold; init, SO...)
     @test cov.cost ≈ cold.cost rtol = 1e-7
 
     # noise_order = 1 with additive noise and a constant H: the first-order terms vanish

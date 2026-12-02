@@ -85,58 +85,15 @@ P (`psdstates_cov`) the estimation-error covariance.
 the Riccati gain `R^-1 (B' S + N')` per stage and Σ propagated forward by implicit Euler
 on the solution's grid (the same O(h) pairing as the discretisation).
 """
-function feedback_gain_cov(s::Solution)
+feedback_gain_cov(s::Solution) = _solution_feedback(s; propagate_covariance=true)
+
+function _solution_feedback(s::Solution; propagate_covariance::Bool)
     prob = s.engine.prob
     prob isa SOFFCProblem || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))
     _covariance(prob) && return (L=s.L, Σ=s.Σ)
     M = size(s.u, 2)
-    f = _feedback_roll(prob, s.x, s.u, s.P, s.S, fill(s.tf/M, M), s.params)
+    f = _feedback_roll(prob, s.x, s.u, s.P, s.S, fill(s.tf/M, M), s.params; propagate_covariance)
     (L=.-f.L, Σ=f.Σ)   # _feedback_roll works in the NLP's sign (+L)
-end
-
-"""
-    policy_cost(prob, sol; engine = Engine(prob)) -> (objective, ok, why)
-
-The expected cost of `sol`'s policy under `prob`'s noise model.  The policy is the
-mean (x̄, ū) and the feedback gains L of `sol` (`feedback_gain_cov`, so a
-`:cost_to_go` solution works too).  Its second moments P, Σ (and W) are re-solved
-from `prob`'s rows with x̄, ū and L held fixed, and the objective is evaluated
-there.  Nothing is optimised.
-
-The intended use is pricing a `noise_order = 0` policy under `noise_order = 1`: the
-noise-0 objective evaluates the noise along the mean, so it leaves out the noise the
-feedback itself injects, and it is not comparable with a noise-1 objective;
-`policy_cost` is.  `prob` must have `formulation = :covariance` (the formulation that
-carries gains), the same grid, and the same horizon.
-
-`ok = false` (objective `NaN`) when the policy has no valid moments under `prob`:
-`why = :domain` (some stage's closed loop h (A - B L) has an eigenvalue with real part
-≥ 1/2), `:moments` (the moment Newton did not converge), or `:psd` (the moments are
-not PSD, or the closed loop left the domain).  With multiplicative noise this
-happens when the gains are too large for the noise they inject.  On a device backend
-the PSD and domain checks are skipped.
-"""
-function policy_cost(prob::SOFFCProblem, sol::Solution; engine::Union{Nothing,Engine}=nothing)
-    _covariance(prob) || throw(ArgumentError(
-        "policy_cost needs formulation = :covariance (the formulation that carries gains)"))
-    e = something(engine, Engine(prob))
-    model = try
-        build_model(e; _guess_from(e, sol)...)
-    catch err
-        err isa ArgumentError && occursin("closed-loop domain", err.msg) || rethrow()
-        return (objective=NaN, ok=false, why=:domain)
-    end
-    v = Vector{Float64}(model.meta.x0)
-    w = try
-        first(_project_flows(e, v; roll=false))
-    catch err
-        err isa InterruptException && rethrow()
-        nothing
-    end
-    w === nothing && return (objective=NaN, ok=false, why=:moments)
-    inside = _closed_loop_domain(e)
-    inside === nothing || inside(w) || return (objective=NaN, ok=false, why=:psd)
-    (objective=obj_val(w, e), ok=true, why=:ok)
 end
 
 "The mean state trajectory, `nx x N`, node-indexed; column 1 is `x0`."
@@ -162,7 +119,8 @@ times(s::Solution) = range(0.0, s.tf; length=size(s.x, 2))
 
 The propagated covariance: `vech(P)` per node, or the unpacked matrix at node `t`.
 For SOFFC this is the estimation-error covariance.
-Column 1 is `P0`.  Empty for `:det`.
+Column 1 is `P0`. For `:det`, the whole-trajectory overload returns a
+`0 × 0` matrix and the indexed overload throws `BoundsError`.
 """
 psdstates_cov(s::Solution) = s.P
 psdstates_cov(s::Solution, t::Int) = unpack_P(view(s.P, :, t), s.engine.nx)
@@ -172,8 +130,9 @@ psdstates_cov(s::Solution, t::Int) = unpack_P(view(s.P, :, t), s.engine.nx)
     psdstates_cost(sol, t) -> nx x nx
 
 The cost-to-go: `vech(S)` per node, or the unpacked matrix at node `t`.  Column
-`N` is the terminal weight.  Empty for `:det`, `:sooc`, and `:soffc` with
-`formulation = :covariance`.
+`N` is the terminal weight. For `:det`, `:sooc`, and `:soffc` with
+`formulation = :covariance`, the whole-trajectory overload returns a
+`0 × 0` matrix and the indexed overload throws `BoundsError`.
 """
 psdstates_cost(s::Solution) = s.S
 psdstates_cost(s::Solution, t::Int) = unpack_P(view(s.S, :, t), s.engine.nx)
@@ -183,6 +142,7 @@ function _psd_scan(A::AbstractMatrix, nx::Int, rtol::Float64)
     isempty(A) && return (ok=true, worst=0.0, at=0)
     worst, at = 0.0, 0
     for t in axes(A, 2)
+        all(isfinite, view(A, :, t)) || return (ok=false, worst=NaN, at=t)
         M = Symmetric(unpack_P(view(A, :, t), nx))
         issuccess(cholesky(M, check=false)) && continue    # cheap happy path
         lo = eigmin(M)

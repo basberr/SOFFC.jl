@@ -447,7 +447,7 @@ function chol_to_psd(mat_vech)
 end
 chol_to_psd(::Nothing) = nothing
 
-""" 
+"""
     mat_to_vech(mats) -> Matrix (nc × N)
 Convert a vector of (nx × nx) matrices into a (nc × N) matrix of half-vectorised elements
 """

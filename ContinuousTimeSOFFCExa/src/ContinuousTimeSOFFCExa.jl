@@ -13,10 +13,10 @@ import Serialization
 
 export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
     NodeCode, Engine, build_node_code, build_model, build_solver, solve,
-    check_derivatives, oracle_report, kind_of, pack_vech, unpack_P, residual!, residual_oop,
+    check_derivatives, kind_of, pack_vech, unpack_P, residual!, residual_oop,
     jacobian!, hessian!, jac_structure!, hess_structure!,
     Solution, states, controls, psdstates_cov, psdstates_cost, psd_report, weights_report,
-    feedback_gain_cov, policy_cost, complete_guess, lqg_guess, gn_weight, final_time, times, resolve!,
+    feedback_gain_cov, complete_guess, lqg_guess, gn_weight, final_time, times, resolve!,
     params, update_params!, update_boundary!,
     scales_P, scales_S, set_scales!, autoscale!,
     gpu_readiness, clear_cache!, DEFAULT_CACHE_DIR, sweep_stats, restoration_stats, solve_continuation,

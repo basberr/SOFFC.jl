@@ -7,6 +7,15 @@ import JuMP
 # Alias for brevity — avoids polluting Main with internal symbols
 const CT = ContinuousTimeSOFFC
 
+@testset "Deferred SOFFC setup with a restricted mass matrix" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;], [s[1] - 1e-6;;])
+    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
+    ocp = Ocp(dim, (;), Settings(dim; T=1.0, s0=[2.0], smin=[1.0]))
+    @test build_soffc(ocp, build_funcs(dyn, cost, out, ocp)).lqg === nothing
+end
+
 # ============================================================
 #  Helpers
 # ============================================================
@@ -954,17 +963,18 @@ end
 
     end
 
-    # Test fallback to Rodas5P on divergence
-    function blowup_dyn(s, u, t, ξ, xᵣ; ocp)
-        # Violently explosive dynamics that triggers Newton non-convergence
-        f = [1e15 * s[1]^3 + 1e15, 0.0]
-        G = [0.1 0.0; 0.0 0.1]
-        return f, G
-    end
-    fun_blowup = build_funcs(blowup_dyn, cost2, out2, ocp)
-    # Should catch divergence, warn, and fall back to Rodas5P without error
-    x_fall, P_fall, _, _ = CT._sooc_iniguess_from_control(ocp, fun_blowup, :trapz, nothing, [0.0]; method=:ode_exact)
-    @test size(x_fall, 1) == ocp.dim.nx && size(P_fall, 1) == ocp.dim.nc
+end
+
+@testset "SOOC control guess falls back to the continuous ODE" begin
+    # The second trapezoidal step for x' = x² has no real solution on this grid.
+    # The continuous solution x(t) = 1/(1-t) is finite over the full horizon.
+    dim = Dimensions(N=3, ns=1, nu=1, nw=1)
+    ocp = Ocp(dim, (;), Settings(dim; T=0.75, s0=[1.0]))
+    dyn(s, u, t, ξ, xr; ocp) = ([s[1]^2], [0.1;;])
+    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
+    sooc = build_sooc(ocp, build_funcs(dyn, cost, ocp), JuMPBackend(discretization=:trapz))
+    @test_logs (:warn, r"Scheme-exact mean integration diverged for trapz") match_mode=:any build_iniguess(sooc, 0.0)
+    @test sooc.ini.x[1, :] ≈ 1 ./ (1 .- sooc.ini.t) rtol=1e-5
 end
 
 @testset "Initial Guess Bounds Clamping and Rodas5P / ode_exact parity" begin

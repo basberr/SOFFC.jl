@@ -77,7 +77,6 @@ controls
 psdstates_cov
 psdstates_cost
 feedback_gain_cov
-policy_cost
 final_time
 times
 psd_report
@@ -134,7 +133,6 @@ scales_S
 
 ```@docs
 check_derivatives
-oracle_report
 gpu_readiness
 sweep_stats
 ```

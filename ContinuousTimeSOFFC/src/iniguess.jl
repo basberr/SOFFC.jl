@@ -118,23 +118,6 @@ function _integrate_x_from_u(ocp::Ocp, fun::Funcs, discretization::Symbol,
     return x_mat, u_mat, tsolver
 end
 
-"""
-    _sooc_iniguess_from_control(ocp, fun, discretization, colloc, u; method=:ode_exact)
-        -> (x_mat, P_mat, u_mat, tsolver)
-
-Mean states `x_mat` (nx × N) and open-loop covariance `P_mat` (vech(P), nc × N)
-integrated from the control guess `u`.
-"""
-function _sooc_iniguess_from_control(ocp::Ocp, fun::Funcs, discretization::Symbol,
-    colloc::Union{Nothing,OrthogonalCollocation}, uguess;
-    method::Symbol=:ode_exact)
-    x_mat, u_mat, ts = _integrate_x_from_u(ocp, fun, discretization, colloc, uguess; method=method)
-    P_mat = _integrate_P_lyapunov(ocp, fun, discretization, colloc, x_mat, u_mat, ts; method=method)
-    cov_min, cov_max = _cov_bounds(ocp)
-    P_mat .= clamp.(P_mat, cov_min, cov_max)
-    return x_mat, P_mat, u_mat, ts
-end
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Open-loop Lyapunov covariance integration helper
 # ─────────────────────────────────────────────────────────────────────────────

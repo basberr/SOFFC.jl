@@ -184,7 +184,7 @@ of SOOC solutions whose covariance cost is weighted by ``1 - \lambda``
 
 ```julia
 solve!(soffc; λ = 0.3)               # fixed λ ∈ [0, 1]
-solve!(soffc; bilevel_approx = true) # minimise closed-loop LQG expected cost over λ ∈ [0.001, 0.999] (BOBYQA); soffc.λ holds it
+solve!(soffc; bilevel_approx = true) # minimise closed-loop LQG expected cost over λ ∈ [0, 1] (BOBYQA); soffc.λ holds it
 ```
 
 The result lands in the same fields (`soffc.sol`, `soffc.lqg`, `soffc.cost`).
@@ -197,6 +197,9 @@ the SOOC layer has no closed-loop covariance to tighten its bounds
 with, so `λ` or `bilevel_approx` with a `chance_bounds` backend throws an error.
 
 ### Monte-Carlo simulation
+
+When changing the horizon `T` with `set_par!`, run `solve!` before simulating
+so the policy and simulation use the same time grid.
 
 Run closed-loop stochastic roll-outs to evaluate the controller in practice:
 
@@ -266,14 +269,16 @@ fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=true, semi_implici
 ```
 
 - **`filter_exact`**: first-order filter rows, linear in their own state with a
-  parameter-only rate, `ẋᵢ = aᵢxᵢ + bᵢ(other states, u, t)` with `aᵢ ≠ 0` (e.g.
+  parameter-only rate, `ẋᵢ = aᵢxᵢ + bᵢ(other states, u, t)` (e.g.
   `(u - e)/γ` or `(θ - z)/ρ`), take the exact exponential step with the inputs
   held over the step, `xᵢ⁺ = xᵢ + fᵢ(e^{aᵢdt} - 1)/aᵢ`. Velocities are excluded:
   a state that is the drift of a position row (`ẋⱼ = xᵢ`, as for `semi_implicit`
   below) keeps the Euler step, even with a linear damping such as
   `q̈ = (u - Bq̇ - Kq)/I`. The noise entering such a row gets
   its exact gain too, `Gᵢ√((e^{2aᵢdt} - 1)/(2aᵢ))` instead of `Gᵢ√dt`, so that
-  the stationary variance of a noise-driven filter is exact for any `dt`.
+  the stationary variance of a stable noise-driven filter is exact for any `dt`.
+  If a tunable rate reaches zero, the drift and noise factors take their
+  continuous limits `dt` and `√dt`.
   This per-row gain makes the joint noise exact only when each noise column
   (column of `G`) entering a filter row enters no other row, e.g. a diagonal
   `G`. When a column is shared (two filters with different rates driven by the

@@ -12,6 +12,43 @@ end
 _res(e, v) = (c = zeros(e.ncon); residual!(c, v, e); c)
 _nlp_x(ips) = Array(MadNLP.primal(MadNLP.get_x(ips)))
 
+"""
+    _newton_riccati(res, jhat, X0; rtol, maxit) -> (X, converged)
+
+Solve ONE implicit collocation step of a matrix Riccati flow, `X = Xref +- dt *
+flow(X)`, by Newton.  The correction solves the Sylvester equation
+`L D + D L' = -res`, `L = I/2 - Ahat`, with `Ahat = jhat(X)` the step's
+closed-loop matrix; a backtracking line search on `norm(res)` keeps it stable.
+"""
+function _newton_riccati(res, jhat, X0; rtol::Float64=1e-11, maxit::Int=60)
+    X = X0
+    tol = rtol * max(1.0, norm(X0))
+    nR = norm(res(X))
+    for _ in 1:maxit
+        nR <= tol && return (X, true)
+        L = Matrix(0.5I, size(X)) .- jhat(X)
+        D = try
+            sylvester(L, Matrix(transpose(L)), res(X))
+        catch
+            return (X, false)
+        end
+        all(isfinite, D) || return (X, false)
+        alpha, moved = 1.0, false
+        for _ in 1:25
+            Xn = X .+ alpha .* D
+            Xn = (Xn .+ transpose(Xn)) ./ 2
+            nn = norm(res(Xn))
+            if isfinite(nn) && nn < nR
+                X, nR, moved = Xn, nn, true
+                break
+            end
+            alpha /= 2
+        end
+        moved || break
+    end
+    (X, nR <= tol)
+end
+
 # the variables of the P/S blocks and the tail, and the rows that go with them
 function _flow_sets(e)
     L = CTE_.sweep_layout(e)
@@ -192,7 +229,7 @@ end
     X0 = Matrix(1.0I, n, n)
     dt = 0.05
     flow(Z) = A * Z .+ Z * A' .- Z * Mq * Z .+ Cst
-    Xref, ok = CTE_._newton_riccati(Z -> Z .- X0 .- dt .* flow(Z), Z -> dt .* (A .- Z * Mq), X0)
+    Xref, ok = _newton_riccati(Z -> Z .- X0 .- dt .* flow(Z), Z -> dt .* (A .- Z * Mq), X0)
     W = CTE_._RicWork(n)
     @test ok && CTE_._riccati_step!(W, X0, dt, A, Mq, Cst)
     @test isapprox(W.X, Xref; rtol=1e-9)             # both to the step's tolerance
@@ -207,7 +244,7 @@ end
         Bt = 30 .* randn(rng, n, 2); Mt = Bt * Bt'
         Ct = Cst + 100.0 * t * I
         fl(Z) = At * Z .+ Z * At' .- Z * Mt * Z .+ Ct
-        Xn_, okn = CTE_._newton_riccati(Z -> Z .- Xa .- dt .* fl(Z), Z -> dt .* (At .- Z * Mt), Xa)
+        Xn_, okn = _newton_riccati(Z -> Z .- Xa .- dt .* fl(Z), Z -> dt .* (At .- Z * Mt), Xa)
         @test okn && CTE_._riccati_step!(W2, Xb, dt, At, Mt, Ct)
         Xa = Xn_; Xb = copy(W2.X)
         @test isapprox(Xb, Xa; rtol=1e-8)

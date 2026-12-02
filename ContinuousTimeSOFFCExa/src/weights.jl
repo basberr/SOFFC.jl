@@ -139,9 +139,6 @@ _jac_any(r, x::AbstractVector{Num}, rest...) =
 _jac_any(r, x, rest...) =
     ForwardDiff.jacobian(z -> collect(r(z, rest...)), collect(float.(x)))
 
-"Does `S_N` have to be a variable?  Yes when there is a cost-to-go and `Qf` moves."
-_tail_needed(prob) = _hasW(prob) && !_covariance(prob) && _qf_const(prob) === nothing
-
 """
     _terminal_S(prob) -> Matrix{Float64}
 

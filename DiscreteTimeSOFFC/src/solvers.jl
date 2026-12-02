@@ -69,7 +69,7 @@ Cholesky factor), for `Sooc` `autoscale = false` (`true`: as for `Soffc` below, 
 | `autoscale` | `false` | Rescale the `P`/`S` decision variables to O(1), and divide their recursion rows and boundary pins by the same scales, so that each residual is relative to the size of its entry: `false`, `true`, `:P`, `:S` (a pure reparametrisation, exact with power-of-two scales; complete SOFFC only) |
 | `λ` | `nothing` | Bi-level approximation at a fixed `λ ∈ [0, 1]`: SOOC with covariance weight `βsooc = 1 - λ`, completed by an LQG layer; `nothing` solves the complete SOFFC problem |
 | `fix_λ` | `true` | Bi-level (`λ` or `bilevel_approx`): keep `βlqg = 1` in the LQG control Riccati for `L` (`false` scales `Q`/`Qf` by `βlqg = λ`); the closed-loop cost `lqg.cost` is always evaluated with the true unscaled `Q`/`Qf` |
-| `bilevel_approx` | `false` | Bi-level approximation: search `λ ∈ [0.001, 0.999]` (BOBYQA) over the family of `(1 - λ)`-weighted SOOC + LQG policies to minimise the closed-loop LQG expected cost; ignored when `λ` is given |
+| `bilevel_approx` | `false` | Bi-level approximation: search `λ ∈ [0, 1]` (BOBYQA) over the family of `(1 - λ)`-weighted SOOC + LQG policies to minimise the closed-loop LQG expected cost; ignored when `λ` is given |
 
 The bi-level approximation supports explicit sensory delays (`par.δ > 0`, handled
 by a delay-augmented LQG); the complete SOFFC problem requires `par.δ = 0`.
@@ -95,6 +95,7 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=false,
     λ::Union{Nothing,Real}=nothing, fix_λ::Bool=true, bilevel_approx::Bool=false,
     kwargs...)
+    isnothing(λ) || 0 <= λ <= 1 || throw(ArgumentError("λ must be in [0, 1], got $λ."))
     opts = SolveOptions(; kwargs...)
     chance_bounds = _chance_bounds(backend)
     # The SOOC layer of the bi-level approximation has no closed-loop
@@ -527,14 +528,18 @@ function _solve_soffc_bilevel!(soffc, b, opts; chol, fix_λ)
     solve_λ(λ) = _solve_soffc_lambda!(soffc, b, opts, λ; chol, fix_λ, sync_guess=false)
 
     opt = NLopt.Opt(:LN_BOBYQA, 1)
-    opt.lower_bounds = [0.001]
-    opt.upper_bounds = [0.999]
+    opt.lower_bounds = [0.0]
+    opt.upper_bounds = [1.0]
     opt.xtol_rel = 1e-6
     opt.xtol_abs = 1e-6
     opt.min_objective = (x, g) -> solve_λ(x[1])
 
     λ0 = isnan(soffc.λ) ? [0.5] : [soffc.λ]
     (minf, minλ, ret) = NLopt.optimize!(opt, λ0)
+    if !isfinite(minf) || !(0 <= minλ[] <= 1) || ret in (:FAILURE, :INVALID_ARGS, :OUT_OF_MEMORY, :FORCED_STOP)
+        soffc.solved = false
+        error("Bi-level λ search failed with status $ret after $(opt.numevals) evaluations.")
+    end
     @info "Best total cost $minf at λ=$minλ after $(opt.numevals) iterations (returned $ret)"
 
     # Re-solve at the optimal λ so that all solution fields are consistent

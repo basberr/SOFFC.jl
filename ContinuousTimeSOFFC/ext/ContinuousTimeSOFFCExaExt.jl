@@ -294,8 +294,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     c = cfg.engine
     if opts.iterative && c !== nothing && isequal(c.key, key)
         e = c.engine
-        d.params === nothing || CTE.update_params!(e; pairs(d.params)...)
-        CTE.update_boundary!(e; x0=d.x0, P0=kind === :det ? nothing : d.P0)
+        CTE._sync_engine!(e, prob)
         sol = CTE.resolve!(e; warm=true)   # counters reset per call: sol.iter is this one's
         _solved(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
         @info "ExaBackend (resolve!): $(sol.status) in $(sol.iter) iterations, " *
@@ -409,23 +408,24 @@ function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution
 end
 
 """
-    _cov_gains(soffc, sol, t, T) -> (L, K)
+    _exa_gains(soffc, sol, t, T) -> (L, K)
 
-The gains of a `:covariance` Exa solution on the nodes of `soffc`: `L` is solved by
-Exa (stage-indexed, stage k acting at node k+1; node 1 takes stage 1, as the controls,
-`_from_exa_u`). `K = P C' W` from the filter error covariance P: `W = (H Hᵀ)⁻¹` under
-`noise_order = 0` (as `_soffc_gains`), `W = E[H Hᵀ]⁻¹` under `noise_order = 1`, with
+The gains of an Exa solution on the nodes of `soffc`. Stage k's gain acts at
+node k+1, and node 1 takes stage 1 as in `_from_exa_u`. `K = P C' W` uses
+`W = (H Hᵀ)⁻¹` under `noise_order = 0` and `W = E[H Hᵀ]⁻¹` under `noise_order = 1`, with
 `E[H Hᵀ] = H Hᵀ + Σₖ Hxₖ (P + Σ) Hxₖᵀ` (`Hxₖ = ∂H[:, k]/∂x`, `Σ` the covariance of the
 estimate), as in Exa's filter rows.
 """
-function _cov_gains(soffc, sol, t, T)
+function _exa_gains(soffc, sol, t, T)
     (; ocp, fun) = soffc
     n = length(t)
-    L = [Matrix(sol.L[:, :, max(j - 1, 1)]) for j in 1:n]
+    fb = CTE._solution_feedback(sol; propagate_covariance=false)
+    L = [Matrix(fb.L[:, :, max(j - 1, 1)]) for j in 1:n]
     prob = sol.engine.prob
     if prob.noise_order == 0
-        _, K = ContinuousTimeSOFFC._soffc_gains(fun, sol.x, _from_exa_u(sol.u), t, T,
-            zeros(size(sol.P)), sol.P, get_par_array(ocp.par), ocp.dim, ocp.set.ref)
+        par_array = get_par_array(ocp.par)
+        K = [ContinuousTimeSOFFC._kalman_gain(fun, sol.x[:, j], t[j], sol.P[:, j],
+                 par_array, ocp.dim) for j in 1:n]
         return L, K
     end
     p = something(sol.params, (;))
@@ -475,11 +475,11 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     tsopt = collect(CTE.times(sol))
     T_val = CTE.final_time(sol)
     popt = sol.P
-    σopt = zeros(size(popt))
     # :covariance carries no S (stored as zero) and solves the gains themselves
     cov = _covariance(sol.engine.prob)
     sopt = cov ? zeros(size(popt)) : sol.S
-    gains = cov ? _cov_gains(soffc, sol, tsopt, T_val) : nothing
+    σopt = cov ? sol.Σ : nothing
+    gains = _exa_gains(soffc, sol, tsopt, T_val)
     _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
         save=_solved(sol) && opts.save_inifile, gains)
     _solved(sol) && opts.save_inifile && _save_warm(soffc, sol)

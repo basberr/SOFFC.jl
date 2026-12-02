@@ -623,13 +623,14 @@ whose covariance cost is weighted by `1 - λ`, always completed by an LQG layer
 to minimise the resulting closed-loop LQG expected cost over `λ`). The latter
 supports explicit sensory delays `par.δ > 0`; its open-loop problem is kept in
 `soffc.sooc` (built on the first such solve).
+The `lqg` field is `nothing` until an initial guess or a solve builds it.
 """
 mutable struct Soffc{TY<:Real}
     problem_name::String
 
     ocp::Ocp
     fun::Funcs
-    lqg::Lqg
+    lqg::Union{Nothing,Lqg}
     mod::JuMP.Model
     ini::Union{Nothing,Iniguess}   # nothing until the first solve! (or build_iniguess)
     sol::SoffcSolution

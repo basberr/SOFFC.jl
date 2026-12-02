@@ -14,7 +14,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 |---------|----------|------|
 | `Det`   | `det.sol.x`, `det.sol.u` | `∫ℓ + ϕ` |
 | `Sooc` | `sooc.sol.x`, `sooc.sol.u`, `sooc.sol.p` (open-loop covariance, vech) | `∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N)` |
-| `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance bounds); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
+| `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance bounds or Exa’s covariance formulation); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
 
 All solutions also hold the node times `t` and the horizon `T`. The first call
 builds the NLP model; later calls reuse it (warm-start update) unless a
@@ -591,7 +591,7 @@ function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
         σ_raw = Array(JuMP.value.(model[:σ])) .* soffc.scale_p
         chol ? chol_to_psd(σ_raw) : σ_raw
     else
-        zeros(size(popt))
+        nothing
     end
 
     T_val = free_time(soffc.ocp) ? JuMP.value(model[:T_var]) : soffc.ocp.T
@@ -609,24 +609,24 @@ Write a solved SOFFC trajectory into `soffc.sol` and `soffc.lqg` (backend-agnost
 and the gains `L`, `K` recovered from `sopt`, `popt` (vech-by-node matrices, like
 `σopt`) by `_soffc_gains`. With `save`, the solution is also written to the
 warm-start file (non-PSD columns of `sopt`, `popt`, `σopt` repaired first).
-`gains = (L, K)` (vectors of node matrices) stores those gains instead: a solver whose
-gains are not those of `sopt`, `popt` (ExaBackend's `:covariance` formulation).
+`gains = (L, K)` stores backend-provided node gains. Pass `nothing` for `σopt`
+when the backend has no estimate covariance to store.
 """
 function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt; save::Bool,
     gains=nothing)
-    (; ocp, fun, chance_bounds) = soffc
+    (; ocp, fun) = soffc
     Lopt, Kopt = gains !== nothing ? gains :
                  _soffc_gains(fun, xopt, uopt, tsopt, T_val, sopt, popt, get_par_array(ocp.par),
                      ocp.dim, ocp.set.ref)
     if save
         check_psd(sopt) || (sopt = fix_psd_cols(sopt))
         check_psd(popt) || (popt = fix_psd_cols(popt))
-        _chance_any(chance_bounds) && (check_psd(σopt) || (σopt = fix_psd_cols(σopt)))
-        saveload(get_filename(soffc); xopt, uopt, tsopt, Kopt, Lopt, sopt, popt, σopt, isSoffc=true)
+        σsave = isnothing(σopt) ? zeros(size(popt)) : (check_psd(σopt) ? σopt : fix_psd_cols(σopt))
+        saveload(get_filename(soffc); xopt, uopt, tsopt, Kopt, Lopt, sopt, popt, σopt=σsave, isSoffc=true)
     end
 
     soffc.sol = SoffcSolution(Matrix(xopt), Matrix(uopt), Matrix(popt), Matrix(sopt),
-        _chance_any(chance_bounds) ? Matrix(σopt) : nothing, collect(tsopt), T_val)
+        isnothing(σopt) ? nothing : Matrix(σopt), collect(tsopt), T_val)
 
     # Rebuild the whole LQG along the solution (A, B, G, C, H, Q, R, Qf and P0 at
     # the current parameters: simulate! samples the initial state from lqg.P0),
@@ -637,7 +637,7 @@ function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σo
     lqg.K = [Matrix(Kopt[j]) for j in 1:n]
     lqg.S = [Matrix(vech2symm(sopt[:, j])) for j in 1:n]
     lqg.P = [Matrix(vech2symm(popt[:, j])) for j in 1:n]
-    _chance_any(chance_bounds) && (lqg.Σ = [Matrix(vech2symm(σopt[:, j])) for j in 1:n])
+    isnothing(σopt) || (lqg.Σ = [Matrix(vech2symm(σopt[:, j])) for j in 1:n])
     soffc.lqg = lqg
     return nothing
 end
@@ -651,7 +651,7 @@ forming any inverse: `L = R \\ (B'S)` and `K = (P C') / (H Hᵀ)` at every node,
 backend (`_store_soffc_solution!`).
 """
 function _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim, ref)
-    (; nx, nu, ny, nn) = dim
+    (; nx, nu) = dim
     n = length(t)
     L = Vector{Matrix{Float64}}(undef, n)
     K = Vector{Matrix{Float64}}(undef, n)
@@ -659,12 +659,16 @@ function _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim, ref)
         xr = _xr(fun, ref, x[:, j], t[j], T)
         B = vec2mat(fun.B_fun(x[:, j], u[:, j], t[j], xr, par_arr), nx, nu, fun.i_nnzB)
         R = vec2symm(fun.R_fun(x[:, j], u[:, j], t[j], xr, par_arr), nu, fun.i_nnzR)
-        C = vec2mat(fun.C_fun(x[:, j], t[j], par_arr), ny, nx, fun.i_nnzC)
-        H = vec2mat(fun.H_fun(x[:, j], t[j], par_arr), ny, nn, fun.i_nnzH)
         S = vech2symm(sopt[:, j])
-        P = vech2symm(popt[:, j])
         L[j] = Matrix(R) \ (B' * S)
-        K[j] = (P * C') / (H * H')
+        K[j] = _kalman_gain(fun, x[:, j], t[j], popt[:, j], par_arr, dim)
     end
     return L, K
+end
+
+function _kalman_gain(fun, x, t, p, par_arr, dim)
+    (; nx, ny, nn) = dim
+    C = vec2mat(fun.C_fun(x, t, par_arr), ny, nx, fun.i_nnzC)
+    H = vec2mat(fun.H_fun(x, t, par_arr), ny, nn, fun.i_nnzH)
+    return (vech2symm(p) * C') / (H * H')
 end

@@ -150,12 +150,12 @@ soffc.sol.x   # nx × N  mean states
 soffc.sol.u   # nu × N  open-loop control
 soffc.sol.p   # nc × N  estimation error covariance vech(P)
 soffc.sol.s   # nc × N  cost-to-go vech(S)
-soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ) (chance bounds only, else nothing)
+soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), when available
 soffc.cost    # expected cost
 
 # The same as matrices, with the gains, in the LQG sub-problem
 soffc.lqg.P   # Vector of nx × nx matrices — estimation error covariance P(t)
-soffc.lqg.Σ   # Vector of nx × nx matrices — covariance of the estimate x̂(t), if computed (chance_bounds option)
+soffc.lqg.Σ   # Vector of nx × nx matrices — covariance of the estimate x̂(t), when available
 
 # Feedback gains (computed by the LQG sub-solver)
 soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
@@ -165,6 +165,9 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 `Σ(t)` is the covariance of the state estimate ``\hat x(t)`` about the mean
 trajectory; the closed-loop state covariance is ``\Sigma(t) + P(t)``, the quantity
 the state chance constraints bound.
+JuMP computes `Σ` with chance bounds. Exa computes and stores it with
+`formulation=:covariance`. In both cases it is available in `soffc.sol.σ` and
+`soffc.lqg.Σ`.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last
@@ -411,14 +414,26 @@ ExaBackend()                                      # ExaModels + MadNLP (`using C
 ExaBackend(formulation=:covariance, noise_order=1)  # free gains, noise expanded to first order (multiplicative noise)
 ```
 
+With `ExaBackend(formulation=:covariance)`, the solve can be sensitive to the
+initial trajectory, especially when observation noise depends on the state.
+If no guess has been set, `solve!` draws a constant control at random within
+each finite control interval. Use `solve!(soffc; init=det.sol)` to start from a
+solved deterministic trajectory, or pass a known constant control vector as
+`init`. For `noise_order=0`, a solved `:cost_to_go` problem with the same model
+and parameters can also seed the covariance solve with
+`solve!(soffc; init=ctg.sol, warm_start=true)`.
+
 ### Feedback-gain inverses
 
-The gains `L = R⁻¹B'S` and `K = PC'(HHᵀ)⁻¹` are always expressions, never NLP
-variables. When `R` (resp. `HHᵀ`) depends only on parameters, its inverse is formed
+With `JuMPBackend`, the gains `L = R⁻¹B'S` and `K = PC'(HHᵀ)⁻¹` are expressions
+in the NLP. When `R` (resp. `HHᵀ`) depends only on parameters, its inverse is formed
 symbolically once; when it depends on the state, control or time, its inverse is
 lifted in the NLP as a symmetric `nu×nu` (resp. `ny×ny`) block per node, stored as
 vech in `Ri` (resp. `HHi`) and tied by `R·Ri + Ri·R = 2I` (resp. `HHᵀ·HHi + HHi·HHᵀ = 2I`).
 This is automatic.
+
+`ExaBackend(formulation=:covariance)` optimizes the control feedback gains `L`
+as NLP variables. The Kalman gain `K` is determined by the filter equations.
 
 ### Time discretization (`discretization`)
 

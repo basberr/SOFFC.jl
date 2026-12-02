@@ -112,20 +112,6 @@ is nearly optimal, so it can stall a start that is not.
 The structural restoration re-solves P, Σ and W on their own first-order rows, so it
 stays on by default.
 
-The two objectives are not comparable: the noise-0 one evaluates the noise along the
-mean, and so leaves out the noise the feedback injects. To compare the policies,
-price the noise-0 policy under the noise-1 model:
-
-```julia
-c = policy_cost(prob, s0)     # s0's mean and gains, moments re-solved under prob
-c.ok && println(c.objective, " vs ", sol.objective)
-```
-
-`policy_cost` keeps x̄, ū and L, re-solves P, Σ (and W) from `prob`'s rows and
-evaluates the objective. It optimises nothing. When the policy has no valid moments
-under `prob`, it returns `ok = false`; with multiplicative noise this happens when
-the gains inject noise faster than they remove it.
-
 `linear_solver=:sweeps` works with `noise_order=1`, whether `G` depends on
 `(x, u)` or `H` on `x`. The P rows now read Σ, and the solver absorbs this
 per stage with a low-rank correction. When `H` depends on the state, the
@@ -284,9 +270,8 @@ cost an x–u cross term.
 
 ## Terminal conditions
 
-A terminal condition is not a path constraint and cannot be written as one: the
-path boxes apply at every node, so tightening them would pin the whole trajectory.
-`xf` (or `xf_lb`/`xf_ub`) is read *instead* of `x_lb`/`x_ub` at the last node.
+The path boxes apply at every node, including the fixed initial state. Use
+`xf` or `xf_lb`/`xf_ub` to constrain the last node.
 
 ```julia
 ProblemData(; ..., xf = [0.0, 0.7, NaN, 0.35])   # NaN ⇒ that component is free
@@ -493,7 +478,6 @@ generated code, which is why one trace serves many horizons.
 
 ```julia
 check_derivatives(prob)     # generated J and H against ForwardDiff on the residual
-oracle_report(e)            # time and allocations for the three oracle calls
 gpu_readiness(e)            # are the kernel arguments admissible on a device
 psd_report(sol)             # are P and S actually PSD
 weights_report(sol)         # evaluate R, Q, Qpsi with the parameters saved in sol.params

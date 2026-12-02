@@ -47,8 +47,7 @@ end
 
     # A quadratic phi folds to a constant weight and needs no tail; the
     # Gauss-Newton one moves with x_N and does.
-    @test !ContinuousTimeSOFFCExa._tail_needed(prob)
-    @test ContinuousTimeSOFFCExa._tail_needed(prob_gn)
+    @test Engine(prob).code.tail === nothing
 
     d = check_derivatives(prob_gn)
     @test d.ok

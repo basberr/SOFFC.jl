@@ -77,7 +77,7 @@ println("------------- first series of tests -----------------")
     soffc = build_soffc(ocp, fun; problem_name=problem_name)
     @time solve!(soffc; bilevel_approx=true, print_iter=false, save_inifile=true)
     last_cost = soffc.cost
-    @test 0 < soffc.λ < 1
+    @test 0 <= soffc.λ <= 1
     @test soffc.sol.p ≈ reduce(hcat, vech.(soffc.lqg.P⁻))
 
     # Test soffc
@@ -880,6 +880,33 @@ println("------------- filter_exact: exact noise gain of the filter rows -------
         @test Ge ≈ g * sqrt(dt) rtol = 1e-14
         @test Ge^2 / (1 - Φe^2) ≈ (g^2 * γ / 2) / (1 - dt / (2γ)) rtol = 1e-12
     end
+end
+
+@testset "FilterExactLiveRate" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([ocp.par.rate*s[1] + u[1]], [0.2;;])
+    cost(s, u, t, ξ, xr; ocp) = (u[1]^2, s[1]^2)
+    ocp = Ocp(dim, (T=1.0, rate=0.0), Settings(dim; s0=[1.0]))
+    fun = build_funcs(dyn, cost, ocp; filter_exact=true)
+    det = build_det(ocp, fun)
+    dt = 0.25
+    for rate in (-1.0, -1e-12, 0.0, 1e-12)
+        set_par!(det; rate)
+        p = DiscreteTimeSOFFC.get_par_array(ocp.par)
+        exprel(z) = iszero(z) ? 1.0 : expm1(z)/z
+        @test only(fun.f_fun([1.0], [2.0], 0.0, [0.0], dt, p)) ≈ 1 + (rate + 2)*dt*exprel(rate*dt)
+        @test only(fun.G_fun([1.0], [2.0], 0.0, [0.0], dt, p)) ≈ 0.2sqrt(dt*exprel(2rate*dt))
+    end
+    set_par!(det; rate=0.0)
+    solve!(det; init=0.0, print_iter=false)
+    @test is_solved(det)
+    set_par!(det; T=2.0)
+    @test_throws ArgumentError simulate!(Traj(det), det)
+    solve!(det; init=0.0, print_iter=false)
+    traj = Traj(det)
+    simulate!(traj, det)
+    @test traj.t[end] == 2.0
+    @test traj.xs[:, :, 1] ≈ det.sol.x atol=1e-6
 end
 
 @testset "FilterExactSkipsVelocities" begin

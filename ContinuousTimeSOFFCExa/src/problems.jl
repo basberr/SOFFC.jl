@@ -84,6 +84,14 @@ function _terminal_box(xf, xf_lb, xf_ub, x_lb, x_ub, nx::Int)
     (out_lb, out_ub)
 end
 
+function _check_initial_state_box(x0, x_lb, x_ub)
+    for i in eachindex(x0)
+        isfinite(x0[i]) && x_lb[i] <= x0[i] <= x_ub[i] || throw(ArgumentError(
+            "initial state component $i is $(x0[i]); expected a finite value within [$(x_lb[i]), $(x_ub[i])]."))
+    end
+    return nothing
+end
+
 function ProblemData(; problem_name="problem", nx, nu, nw, ny=0, N, T, Tmin=T, Tmax=T, x0, P0, Qf=zeros(0, 0),
     params=nothing,
     x_lb=fill(-Inf, nx), x_ub=fill(Inf, nx),
@@ -111,6 +119,7 @@ function ProblemData(; problem_name="problem", nx, nu, nw, ny=0, N, T, Tmin=T, T
         "`tf` is a reserved parameter name with a free horizon: the maps receive the " *
         "horizon variable as `p.tf`.  Rename your parameter.")
     xflb, xfub = _terminal_box(xf, xf_lb, xf_ub, x_lb, x_ub, nx)
+    _check_initial_state_box(x0, x_lb, x_ub)
     ProblemData(String(problem_name), nx, nu, nw, ny, N, float(T), float(Tmin), float(Tmax), x0, P0,
         Qf isa Function ? Qf : Matrix{Float64}(Qf), pars,
         x_lb, x_ub, xflb, xfub, u_lb, u_ub)

@@ -6,6 +6,31 @@ using LinearAlgebra
 using Random, Statistics
 using DiscreteTimeSOFFC
 
+@testset "Fixed endpoints and deferred SOFFC setup" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;], [s[1] - 1e-6;;])
+    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
+    set = Settings(dim; T=1.0, s0=[2.0], smin=[1.0], smax=[3.0], sf=[4.0])
+    ocp = Ocp(dim, (;), set)
+    fun = build_funcs(dyn, cost, out, ocp)
+    @test build_soffc(ocp, fun).lqg === nothing
+    @test_throws ArgumentError solve!(build_det(ocp, fun); init=0.0, print_iter=false)
+end
+
+@testset "Bi-level search from an endpoint" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
+    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
+    ocp = Ocp(dim, (;), Settings(dim; T=1.0, s0=[0.0]))
+    sf = build_soffc(ocp, build_funcs(dyn, cost, out, ocp))
+    @test_throws ArgumentError solve!(sf; λ=-0.1)
+    solve!(sf; λ=0.0, print_iter=false)
+    @test is_solved(sf) && sf.λ == 0.0
+    @test isfinite(solve!(sf; bilevel_approx=true, print_iter=false))
+    @test is_solved(sf) && 0.0 <= sf.λ <= 1.0
+end
 
 # ============================================================
 #  1. Settings – s0/sf boundary condition fields

@@ -340,16 +340,14 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
             # damping (q̈ = (u - Bq̇ - Kq)/I): they keep the Euler step.
             velocities = Set(values(pos))
             par_set = Set(par_array)
-            par_num = Dict(zip(par_array, get_par_array(par)))
             id_filt = Int[]
             rate_filt = Dict{Int,Any}()
             for i in 1:nx
                 i in velocities && continue
                 aᵢ = Symbolics.derivative(drift[i], x[i])
                 issubset(Symbolics.get_variables(aᵢ), par_set) || continue
-                a_num = Symbolics.value(Symbolics.substitute(aᵢ, par_num))
-                (a_num isa Number && !iszero(a_num)) || continue   # Euler is exact for a = 0
-                f_expr[i] = x[i] + drift[i] * (exp(aᵢ * dt) - 1) / aᵢ
+                iszero(Symbolics.simplify(aᵢ)) && continue
+                f_expr[i] = x[i] + drift[i] * dt * _filter_exprel(aᵢ * dt)
                 push!(id_filt, i)
                 rate_filt[i] = aᵢ
             end
@@ -388,7 +386,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
         G_dt = diffusion * sqrt(dt)
         if filter_exact
             for (i, aᵢ) in rate_filt
-                G_dt[i, :] = diffusion[i, :] * sqrt((exp(2aᵢ * dt) - 1) / (2aᵢ))
+                G_dt[i, :] = diffusion[i, :] * sqrt(dt * _filter_exprel(2aᵢ * dt))
             end
             # This row scaling makes each row's variance exact, not the covariance between a
             # filter row and another row driven by the same noise column (exact gain:
@@ -611,10 +609,7 @@ function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend(
 
     sol = SoffcSolution(ocp.dim; T=ocp.T)
     TY = eltype(sol.x)
-    # Placeholder LQG (replaced by build_iniguess / solve!)
-    lqg = build_lqg(ocp, fun, sol.x, sol.u, sol.t; δ=0.0)
-
-    return Soffc{TY}(problem_name, ocp, fun, lqg, JuMP.Model(), nothing,
+    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing,
         sol, TY(NaN), false, TY(NaN),
         backend, _chance_bounds(backend),
         false, _effective_helper_path(backend, fun), false,
@@ -714,6 +709,18 @@ end
 build_lqg(prob::Union{Det,Sooc,Soffc}) =
     build_lqg(prob.ocp, prob.fun, prob.sol.x, prob.sol.u, prob.sol.t)
 
+# (exp(z) - 1) / z, including its derivatives at zero. Keep the operation
+# intact through symbolic code generation so it can also build a JuMP expression.
+_filter_exprel_series(z) = 1 + z * (1/2 + z * (1/6 + z * (1/24 + z/120)))
+_filter_exprel(z::Real) = abs(z) <= 1e-3 ? _filter_exprel_series(z) : expm1(z) / z
+
+function _filter_exprel(z::JuMP.AbstractJuMPScalar)
+    small = JuMP.op_less_than_or_equal_to(z * z, 1e-6)
+    denominator = JuMP.op_ifelse(small, 1.0, z)
+    return JuMP.op_ifelse(small, _filter_exprel_series(z), (exp(z) - 1) / denominator)
+end
+Symbolics.@register_symbolic _filter_exprel(z)
+
 #---------------------------------------#
 #---------- JuMP Model Builders --------#
 #---------------------------------------#
@@ -785,7 +792,7 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     # ---- Boundary conditions ----
     JuMP.@constraint(model, x[x0_mask, 1] .== x0_vals[x0_mask])
     any(s0_box_mask) && JuMP.@constraint(model, s0min[s0_box_mask] .≤ x[findall(s0_box_mask), 1] .≤ s0max[s0_box_mask])
-    JuMP.fix.(x[findall(sf_eq_mask), end], sfmin[sf_eq_mask]; force=true)
+    _fix_terminal_state!(x, sf_eq_mask, sfmin, smin, smax)
     any(sf_box_mask) && JuMP.@constraint(model, sfmin[sf_box_mask] .≤ x[findall(sf_box_mask), end] .≤ sfmax[sf_box_mask])
 
     # ---- Objective ----
@@ -971,7 +978,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     JuMP.@constraint(model, x[x0_mask, 1] .== x0_vals[x0_mask])
     any(s0_box_mask) && JuMP.@constraint(model, s0min[s0_box_mask] .≤ x[findall(s0_box_mask), 1] .≤ s0max[s0_box_mask])
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(Σ0, ϵmin, nx)) : vech(Σ0), rP)
-    JuMP.fix.(x[findall(sf_eq_mask), end], sfmin[sf_eq_mask]; force=true)
+    _fix_terminal_state!(x, sf_eq_mask, sfmin, smin, smax)
     any(sf_box_mask) && JuMP.@constraint(model, sfmin[sf_box_mask] .≤ x[findall(sf_box_mask), end] .≤ sfmax[sf_box_mask])
 
     # ---- Objective ----
@@ -1300,7 +1307,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     # ---- Boundary conditions ----
     JuMP.@constraint(model, x[x0_mask, 1] .== x0_vals[x0_mask])
     any(s0_box_mask) && JuMP.@constraint(model, s0min[s0_box_mask] .≤ x[findall(s0_box_mask), 1] .≤ s0max[s0_box_mask])
-    JuMP.fix.(x[findall(sf_eq_mask), end], sfmin[sf_eq_mask]; force=true)
+    _fix_terminal_state!(x, sf_eq_mask, sfmin, smin, smax)
     any(sf_box_mask) && JuMP.@constraint(model, sfmin[sf_box_mask] .≤ x[findall(sf_box_mask), end] .≤ sfmax[sf_box_mask])
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(Σ0, ϵmin, nx)) : vech(Σ0), rP)
     _add_pin!(model, vech(S[N]), chol ? vech(_chol_pin(Qf, ϵmin, nx)) : vech(Qf), rS)
@@ -1368,6 +1375,15 @@ end
 #---------------------------------------#
 #------- Helper Constraint Functions ---#
 #---------------------------------------#
+
+function _fix_terminal_state!(x, fixed, sf, smin, smax)
+    for i in findall(fixed)
+        smin[i] <= sf[i] <= smax[i] || throw(ArgumentError(
+            "terminal state component $i is fixed to $(sf[i]), outside its path bounds [$(smin[i]), $(smax[i])]."))
+    end
+    JuMP.fix.(x[findall(fixed), end], sf[fixed]; force=true)
+    return nothing
+end
 
 # x_ref / u_ref: AD preparation reference point for the node oracle (defaults
 #   to xr at node 1 / zeros(nu) when nothing — see oracle.jl).

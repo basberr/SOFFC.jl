@@ -112,6 +112,7 @@ function Engine(prob::AbstractOptimalControlProblem;
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
     d = prob.data
+    _check_initial_state_box(d.x0, d.x_lb, d.x_ub)
     M = d.N - 1
     M >= 3 || error("need N >= 4 so the first and last stage are distinct")
     eval_on in (:auto, :device, :host) ||
@@ -319,19 +320,25 @@ read by the residual, not generated code.  The model's start values are not
 touched; see `resolve!`.
 """
 function update_boundary!(e::Engine; x0=nothing, P0=nothing)
-    if x0 !== nothing
+    x = if x0 !== nothing
         v = collect(float.(x0))
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
+        _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
         _check_observation(e.prob, v, 0.0, _pnum(e.prob.data, params(e)))
-        copyto!(e.x0c, v)
-        copyto!(e.x0, v)
+        v
     end
-    if P0 !== nothing
+    p = if P0 !== nothing
         e.hasP || error("this problem carries no covariance, so P0 means nothing")
         size(P0) == (e.nx, e.nx) || error("P0 is $(size(P0)), expected $(e.nx) x $(e.nx)")
-        v = pack_vech(Matrix(float.(P0))) ./ scales_P(e)
-        copyto!(e.p0c, v)
-        copyto!(e.p0, v)
+        pack_vech(Matrix(float.(P0))) ./ scales_P(e)
+    end
+    if x !== nothing
+        copyto!(e.x0c, x)
+        copyto!(e.x0, x)
+    end
+    if p !== nothing
+        copyto!(e.p0c, p)
+        copyto!(e.p0, p)
     end
     e
 end

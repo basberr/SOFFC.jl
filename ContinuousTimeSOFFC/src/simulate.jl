@@ -69,8 +69,8 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            `nothing` (default): plant = model.
 
 # Returns
-`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
-Monte-Carlo mean, not the across-trajectory standard deviation.
+`expected_cost_std` is the sample standard deviation over successful trials
+divided by the square root of their count. It is zero for one successful trial.
 
 A trajectory whose SDE solve fails (e.g. Newton divergence with `adaptive=false`) does
 not throw: its samples after the failure and its cost are `NaN`, a warning is issued, and
@@ -89,6 +89,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     sim_par::Union{Nothing,NamedTuple}=nothing)
 
     (; lqg, sol, fun, ocp) = soffc
+    lqg === nothing && error("simulate!(traj, soffc): solve! the SOFFC problem first.")
     (; dim, par, set) = ocp
     (; f_fun, g_fun, G_fun, H_fun, ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun,
         i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR) = fun
@@ -357,7 +358,8 @@ end
 Open-loop Monte-Carlo simulation: `traj.n` rollouts of the stochastic system
 driven by the nominal feedforward control `ū*(t)` from a solved `Sooc`.
 
-`traj.xs`, `traj.x̄`, `traj.ū` (nominal control, evaluated at the save grid), `traj.costs`,
+`traj.xs`, `traj.x̄`, `traj.ū` (nominal control, evaluated at the save grid),
+`traj.P` (empirical open-loop state covariance), `traj.costs`,
 and `traj.t` are populated. Filter/control-sample fields (`x̂s`, `x̂̄`, `us`, `ē`, `Σe`)
 retain the NaN placeholders set by `Traj(sooc)` — there is no filter or feedback in an
 SOOC rollout.
@@ -374,8 +376,7 @@ SOOC rollout.
                            rounded to T/n so that the grid ends at T.
 
 # Returns
-`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
-Monte-Carlo mean, not the across-trajectory standard deviation.
+`expected_cost_std` uses the successful trial count, as in `simulate!(traj, soffc)`.
 
 A trajectory whose SDE solve fails (e.g. Newton divergence with `adaptive=false`) does
 not throw: its samples after the failure and its cost are `NaN`, a warning is issued, and

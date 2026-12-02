@@ -42,9 +42,8 @@ from the most-delayed block.
                     use `soffc.ocp.par`. `nothing` (default): plant = model.
 
 # Returns
-`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
-Monte-Carlo mean, not the across-trajectory standard deviation (`std(traj.costs)`
-directly).
+`expected_cost_std` is the sample standard deviation over successful trials
+divided by the square root of their count. It is zero for one successful trial.
 
 A trajectory that diverges (non-finite samples, or a `DomainError` in the model
 functions) does not throw: its samples after the failure and its cost are `NaN`, a
@@ -64,6 +63,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     (; n) = traj
     (; lqg, sol, fun, ocp) = soffc
+    lqg === nothing && error("simulate!(traj, soffc): solve! the SOFFC problem first.")
     (; dim, par, set) = ocp
     (; f_fun, g_fun, G_fun, H_fun, ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun,
        i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR) = fun
@@ -71,7 +71,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
     (; P0) = lqg
 
-    T = ocp.T
+    T = _simulation_horizon(ocp, sol)
 
     # ---- Delay-augmented helper functions --------------------------------
     function f_fun_aug(x_aug, u, t, xr, dt, par_array)
@@ -316,9 +316,8 @@ set by `Traj(sooc)`. Cost is always evaluated with the true nonlinear `ℓ/ϕ`.
                  (same semantics as `simulate!(traj, soffc)`).
 
 # Returns
-`expected_cost_std` is `std(traj.costs) / sqrt(traj.n)` — the **standard error** of the
-Monte-Carlo mean, not the across-trajectory standard deviation. Diverged trajectories
-are handled as in `simulate!(traj, soffc)` (`NaN`, warning, statistics over the rest).
+`expected_cost_std` uses the successful trial count, as in `simulate!(traj, soffc)`.
+Diverged trajectories are handled in the same way.
 """
 function simulate!(traj::Traj, sooc::Sooc;
                    fix_bounds::Union{Bool,Symbol}=false,
@@ -336,7 +335,7 @@ function simulate!(traj::Traj, sooc::Sooc;
     (; N, ns, nx, nw) = dim
     (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
 
-    T = sooc.ocp.T
+    T = _simulation_horizon(sooc.ocp, sol)
 
     ū         = sol.u
     x̄_nom     = sol.x
@@ -456,7 +455,7 @@ function simulate!(traj::Traj, det::Det; fix_bounds::Union{Bool,Symbol}=false)
     (; ref, umin, umax, smin, smax, ξmin, ξmax) = ocp.set
     isnan(det.cost) && error("simulate!(traj, det): solve! the Det problem first.")
 
-    T = ocp.T
+    T = _simulation_horizon(ocp, sol)
     dt = T / (N - 1)
     par_array = get_par_array(ocp.par)
     xmin, xmax = vcat(smin, ξmin), vcat(smax, ξmax)
@@ -479,6 +478,13 @@ function simulate!(traj::Traj, det::Det; fix_bounds::Union{Bool,Symbol}=false)
     traj.ū = us
     traj.costs .= cost
     return cost, 0.0
+end
+
+# A changed horizon affects both the generated maps and the policy's grid.
+function _simulation_horizon(ocp, sol)
+    ocp.T == sol.T || throw(ArgumentError(
+        "The current horizon T = $(ocp.T) differs from the solved horizon T = $(sol.T). Run solve! before simulate!."))
+    return sol.T
 end
 
 # ---- Diverged trajectories --------------------------------------------------

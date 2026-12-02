@@ -22,6 +22,21 @@
     @test_throws ErrorException ContinuousTimeSOFFCExa._check_HHt_pd(fill(2.0, 2, 2), 2, 0.0, nothing)
 end
 
+@testset "initial state respects the state box" begin
+    data(x0) = ProblemData(; nx=1, nu=1, nw=1, N=5, T=1.0, x0,
+        P0=[0.1;;], x_lb=[-1.0])
+    f(x, u, t) = [u[1]]
+    cost(x, u, t) = x[1]^2 + u[1]^2
+    terminal(x, t) = x[1]^2
+
+    @test_throws ArgumentError data([-2.0])
+    e = Engine(DetProblem(data([0.0]), f, cost, terminal))
+    @test_throws ArgumentError update_boundary!(e; x0=[-2.0])
+    @test e.x0c == [0.0]
+    @test_throws ErrorException update_boundary!(e; x0=[1.0], P0=[0.1;;])
+    @test e.x0c == [0.0] && e.x0 == [0.0]
+end
+
 @testset "free terminal clock in weights and flow projection" begin
     CTclock = ContinuousTimeSOFFCExa
     d = ProblemData(; nx=1, nu=1, nw=1, ny=1, N=6, T=1.0, Tmin=0.5, Tmax=2.0,
