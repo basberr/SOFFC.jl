@@ -34,38 +34,44 @@ end
 @testset "x-u cross term: costed by the feedback, checked by weights_report" begin
     # N = 1/2 d2l/dxdu = [0.25; -0.15]: Q - N R^-1 N' stays positive definite
     lx = (x, u, t) -> ell_plant(x, u, t) + 0.5 * x[1] * u[1] - 0.3 * x[2] * u[1]
-    @test_logs min_level=Base.CoreLogging.Warn build_node_code(soffc_with(; l=lx); use_cache=false)
-    @test Engine(soffc_with(; l=lx)).code.cross
+    default = soffc_with(; l=lx)
+    enabled = soffc_with(; l=lx, cross_terms=true)
+    @test_logs min_level=Base.CoreLogging.Warn build_node_code(enabled; use_cache=false)
+    @test !Engine(default).code.cross
+    @test Engine(enabled).code.cross
+    @test CTC.compute_cache_key(default) != CTC.compute_cache_key(enabled)
+    wdefault = CTC._weights_scan(Engine(default), ones(2, 21), ones(1, 20), 2.0)
+    @test wdefault.ok && iszero(wdefault.cross.max)
     @test !Engine(build_soffc(11)).code.cross
     # SOOC has no feedback, so the cross weight changes nothing there
     @test !Engine(SOOCProblem(plant_data(11), f_plant, G_plant, lx, phi_plant;
         mass_matrix=M_plant)).code.cross
 
-    e = Engine(soffc_with(; l=lx))
+    e = Engine(enabled)
     w = CTC._weights_scan(e, ones(2, 21), ones(1, 20), 2.0)
     @test w.ok && w.cross.ok && w.cross.max ≈ sqrt(0.25^2 + 0.15^2)
     @test w.cross.worst ≈ eigmin([10 0; 0 1] - [0.25, -0.15] * [0.25, -0.15]' / 0.1)
     # too strong a coupling: Q - N R^-1 N' indefinite (10 - 1.5^2 / 0.1 < 0)
-    wbad = CTC._weights_scan(Engine(soffc_with(; l=(x, u, t) -> ell_plant(x, u, t) + 3.0 * x[1] * u[1])),
+    wbad = CTC._weights_scan(Engine(soffc_with(; cross_terms=true, l=(x, u, t) -> ell_plant(x, u, t) + 3.0 * x[1] * u[1])),
         ones(2, 21), ones(1, 20), 2.0)
     @test !wbad.ok && !wbad.cross.ok && wbad.cross.worst < 0
     @test weights_report(qsolve(build_soffc(21))).ok
 
     # The discrete equivalence holds with N: the Riccati gain R^-1 (B'S + N') put into
     # the covariance formulation gives the cost-to-go objective, and is its optimum.
-    ctg = qsolve(soffc_with(; l=lx))
+    ctg = qsolve(enabled)
     @test ctg.status == :SOLVE_SUCCEEDED && weights_report(ctg).ok
-    pc = soffc_with(; l=lx, formulation=:covariance)
+    pc = soffc_with(; l=lx, formulation=:covariance, cross_terms=true)
     for ls in (:mumps, :sweeps)
         c = solve(pc; linear_solver=ls, tol=1e-10, print_level=MadNLP.ERROR)
         @test c.status == :SOLVE_SUCCEEDED
         @test c.objective ≈ ctg.objective rtol=1e-10
         @test c.L ≈ feedback_gain_cov(ctg).L rtol=1e-8
-        s = solve(soffc_with(; l=lx); linear_solver=ls, tol=1e-10, print_level=MadNLP.ERROR)
+        s = solve(enabled; linear_solver=ls, tol=1e-10, print_level=MadNLP.ERROR)
         @test s.objective ≈ ctg.objective rtol=1e-10
     end
     # complete_guess satisfies the cost-to-go rows with N
-    p = soffc_with(; l=lx); ep = Engine(p)
+    p = enabled; ep = Engine(p)
     g = complete_guess(p, states(ctg), controls(ctg))
     m = build_model(ep; x_guess=g.x, u_guess=g.u, P_guess=g.P, S_guess=g.S)
     r = zeros(ep.ncon); residual!(r, m.meta.x0, ep)

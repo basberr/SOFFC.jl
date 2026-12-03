@@ -258,13 +258,11 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     Q_expr = 0.5 * Symbolics.sparsehessian(ℓ_expr, x)
     Qf_expr = 0.5 * Symbolics.sparsehessian(ϕ_expr, x)
 
-    # The feedback design and the covariance terms of the expected cost use the Q and R
-    # blocks only: a mixed curvature ∂²ℓ/∂x∂u (e.g. a term x·u) is ignored there.
-    let Nxu = Symbolics.sparsejacobian(Symbolics.gradient(ℓ_expr, u), x)
-        any(!iszero, Nxu.nzval) &&
-            @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. JuMP feedback, the LQG completion, " *
-                  "and the quadratic simulation cost omit this block. ExaBackend includes it when solving and extracting the policy."
-    end
+    # Save the mixed half-Hessian for Exa's opt-in quadratic rollout evaluation.
+    Nux = Symbolics.sparsejacobian(Symbolics.gradient(ℓ_expr, u), x)
+    has_cross = any(!iszero, Nux.nzval)
+    has_cross && @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. " *
+        "The feedback approximation excludes it by default. Use ExaBackend(cross_terms=true) to include it."
 
     # Symbolic inversion of R, only when constant (see above) and used (SOFFC
     # gains, which need outputs)
@@ -341,6 +339,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     Qf_fun = _build_rgf(Qf_tril.nzval, x, t, xᵣ, par_array; cse)
     Q_fun = _build_rgf(Q_tril.nzval, x, u, t, xᵣ, par_array; cse)
     R_fun = _build_rgf(R_tril.nzval, x, u, t, xᵣ, par_array; cse)
+    N_fun = has_cross ? _build_rgf(vec(0.5 .* Matrix(transpose(Nux))), x, u, t, xᵣ, par_array; cse) : nothing
     invR_fun = invR_tril === nothing ? nothing : _build_rgf(invR_tril.nzval, x, u, t, xᵣ, par_array; cse)
 
     @info "Finished Compiling RuntimeGeneratedFunctions..."
@@ -355,7 +354,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
         R_is_constant, HH_is_constant,
         has_mass, xref_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
-        (; dynamics, costs, outputs, xref_mean, has_cost_mean))
+        (; dynamics, costs, outputs, xref_mean, has_cost_mean, N_fun))
 end
 
 """

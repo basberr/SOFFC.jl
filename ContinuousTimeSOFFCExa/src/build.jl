@@ -315,7 +315,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     QRsym = hasP ? _auto_QR(prob, xv, uv, tphys, psym) : (nothing, nothing)
     # The cross weight N = 1/2 d2l/dxdu: only feedback sees it (the error e and the
     # estimate's deviation are uncorrelated, so E[e'N du] = 0), hence only SOFFC.
-    Nsym = hasW ? _auto_N(prob, xv, uv, tphys, psym) : nothing
+    Nsym = _cross_terms(prob) ? _auto_N(prob, xv, uv, tphys, psym) : nothing
     cross = Nsym !== nothing && _has_cross(Nsym)
     if hasP
         GGt = Gfull * transpose(Gfull)

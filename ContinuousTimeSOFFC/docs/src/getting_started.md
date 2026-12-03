@@ -263,7 +263,7 @@ Three places, one role each:
 | Where | What |
 |-------|------|
 | `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -412,6 +412,7 @@ JuMPBackend(optim=:uno)
 JuMPBackend(optim=:madnlp, linear_solver=:ma97)   # HSL: `import MadNLPHSL` (Ipopt: a licensed HSL_jll in the environment)
 ExaBackend()                                      # ExaModels + MadNLP (`using ContinuousTimeSOFFCExa`)
 ExaBackend(formulation=:covariance, noise_order=1)  # free gains, noise expanded to first order (multiplicative noise)
+ExaBackend(cross_terms=true)                       # include mixed state–control cost curvature
 ```
 
 With `ExaBackend(formulation=:covariance)`, the solve can be sensitive to the

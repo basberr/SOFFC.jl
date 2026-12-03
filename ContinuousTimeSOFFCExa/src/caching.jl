@@ -132,6 +132,7 @@ function compute_trace_key(prob::AbstractOptimalControlProblem)
         kind             = kind_of(prob),
         covariance       = _covariance(prob),
         noise_order      = _noise1(prob) ? 1 : 0,
+        cross_terms      = _cross_terms(prob),
         dims             = (d.nx, d.nu, d.nw, d.ny),
         free_time        = _free_time(d),
         param_names      = d.params === nothing ? nothing : keys(d.params),

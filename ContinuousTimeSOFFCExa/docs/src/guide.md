@@ -244,9 +244,10 @@ before trusting it — `residual!` on `build_model`'s start vector.
 ## Costs along the mean: `l_mean`, `phi_mean`
 
 The running and terminal costs `l`, `phi` are expanded to second order. That gives
-the weights `Q = ½∂²l/∂x²`, `N = ½∂²l/∂x∂u`, `R = ½∂²l/∂u²` and
-`Qpsi = ½∂²phi/∂x²`, and the variance terms `tr(QP)` and `tr(Qpsi P_N)`. The
-feedback also pays `tr((L'R L − N L − L'N') Σ)` (see
+the weights `Q = ½∂²l/∂x²`, `R = ½∂²l/∂u²` and
+`Qpsi = ½∂²phi/∂x²`, and the variance terms `tr(QP)` and `tr(Qpsi P_N)`. Set
+`cross_terms=true` on `SOFFCProblem` to include `N = ½∂²l/∂x∂u`. The
+feedback pays `tr((L'R L − N L − L'N') Σ)`, with `N = 0` by default (see
 [the cross weight](formulation.md#The-cross-weight)). The theory behind the
 expansion assumes `l` and `phi` quadratic in `(x, u)`, with `R ≻ 0`, `Q ⪰ 0`,
 `Qpsi ⪰ 0` and, with a cross term, `Q − N R⁻¹ N' ⪰ 0`.
@@ -265,8 +266,8 @@ They take the same signatures as `l` and `phi` (with a trailing `p` when paramet
 are declared). For a `DetProblem` they simply add to `l` and `phi`.
 
 `weights_report(sol)` checks the hypotheses along a solution, and `solve` warns
-when they fail (`check_weights = false` turns that off). Both formulations
-cost an x–u cross term.
+when they fail (`check_weights = false` turns that off). It checks the joint
+weight when mixed curvature is enabled in either SOFFC formulation.
 
 ## Terminal conditions
 

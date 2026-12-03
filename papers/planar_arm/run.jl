@@ -59,15 +59,15 @@ fun = build_funcs(dynamics, costs, outputs, ocp)
 soffc = build_soffc(ocp, fun, backend; problem_name)
 
 soffc_opts = (;   # solve! options (see solve!)
-    save_inifile=false,    # plot_trajectories (figures.jl) reads these iniguess files
-    nlp_scaling=true,
+    save_inifile=false,
+    nlp_scaling=false,
     autoscale=true,
     warm_start=false,
     tol=1e-8,
     iterative=false)
 
 # Compute solutions for different parameters
-list_traj = [] # to store the simulated trajectories
+results = []
 list_Apert = [0.0, 300.0] # NF or DF magnitude
 list_eta = [deg2rad(0.05), deg2rad(5.0)] # Observation noise magnitude
 
@@ -164,14 +164,22 @@ for eta in list_eta
         traj = Traj(soffc; n=100)
         simulate!(traj, soffc; ff_control=false, force_discretization=true, adaptive=true, fix_bounds=true)
 
-        push!(list_traj, traj)
+        # Replay the NF policy in the DF while its own gains and plant model are active.
+        nf_in_df = if iszero(Apert)
+            counterfactual = Traj(soffc; n=5)
+            simulate!(counterfactual, soffc; force_discretization=true, adaptive=true, fix_bounds=true,
+                sim_par=(Apert=last(list_Apert),))
+            counterfactual
+        end
+        push!(results, (; eta, Apert, sol=soffc.sol, traj, nf_in_df))
 
         filename_traj = path * "/results_continuous_traj_paper.jld2"
-        @save filename_traj list_traj
+        list_traj = [result.traj for result in results]
+        @save filename_traj list_traj results
 
     end
 
 end
 
 plot_evolution()
-plot_trajectories(par, dim; soffc)   # soffc: adds the NF policy in the DF (green)
+plot_trajectories(par, dim, results)

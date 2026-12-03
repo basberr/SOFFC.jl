@@ -56,11 +56,11 @@ end
     @test c1.objective ≈ c0.objective rtol=1e-8
     # ... also with an x-u cross weight, which the gain stationarity then carries
     lx(x, u, t) = l(x, u, t) + 0.05 * x[2] * u[1] + 0.1 * x[2]^2    # [Q N; N' R] >= 0
-    cx = solve(SOFFCProblem(data, f, Gc, g, Hc, lx, phi); linear_solver=:mumps, tol=1e-9,
+    cx = solve(SOFFCProblem(data, f, Gc, g, Hc, lx, phi; cross_terms=true); linear_solver=:mumps, tol=1e-9,
         print_level=MadNLP.ERROR)
     for ls in (:mumps, :sweeps)
         c1x = solve(SOFFCProblem(data, f, Gc, g, Hc, lx, phi; formulation=:covariance,
-            noise_order=1); linear_solver=ls, tol=1e-9, print_level=MadNLP.ERROR)
+            noise_order=1, cross_terms=true); linear_solver=ls, tol=1e-9, print_level=MadNLP.ERROR)
         @test c1x.status == :SOLVE_SUCCEEDED
         @test c1x.objective ≈ cx.objective rtol=1e-8
     end

@@ -234,7 +234,7 @@ end
 
 """
     SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=nothing, l_mean=nothing, phi_mean=nothing,
-                 formulation=:cost_to_go, noise_order=0)
+                 formulation=:cost_to_go, noise_order=0, cross_terms=false)
 
 Stochastic Optimal Feedforward-Feedback Control (SOFFC): a feedforward mean
 control plus feedback on the estimate of a Kalman filter, `u = ū - L (x̂ - x̄)`.  The default `formulation=:cost_to_go`
@@ -256,7 +256,10 @@ In the cost-to-go formulation the objective also carries the filter's innovation
 term `tr(K C P S)` with `K = P C'(H H')^-1` the Kalman gain, and the cost-to-go
 `S` is propagated by the backward Riccati with `S_N` the terminal weight.  `C` is
 never written by the caller: it is `dg/dx`.  `R = 1/2 d2l/du2` must be positive
-definite.  An x-u cross weight `N = 1/2 d2l/dxdu` in `l` enters the Riccati,
+definite. By default, the mixed state–control weight is zero in the feedback
+approximation, and the full `l` is evaluated along the mean. Set
+`cross_terms=true` to include `N = 1/2 d2l/dxdu` in both SOFFC formulations.
+In the cost-to-go formulation it enters the Riccati,
 `-Sdot = A'S + S A - (S B + N) R^-1 (B'S + N') + Q`, and the gain
 `L = R^-1 (B'S + N')`; `Q - N R^-1 N'` should be positive semidefinite.
 
@@ -276,14 +279,19 @@ struct SOFFCProblem{FR,FG,FC,FT,FGG,FH,FM,FLM,FPM} <: AbstractOptimalControlProb
     phi_mean::FPM
     formulation::Symbol
     noise_order::Int
+    cross_terms::Bool
 end
 
 _covariance(prob) = prob isa SOFFCProblem && prob.formulation === :covariance
+_cross_terms(prob) = prob isa SOFFCProblem && prob.cross_terms
 "First-order (multiplicative) noise: `noise_order = 1`, covariance formulation only."
 _noise1(prob) = prob isa SOFFCProblem && prob.noise_order == 1
 
 SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean) =
     SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean, :cost_to_go, 0)
+
+SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean, formulation, noise_order) =
+    SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean, formulation, noise_order, false)
 
 DetProblem(data, f_rhs, l, phi; mass_matrix=nothing, l_mean=nothing, phi_mean=nothing) =
     DetProblem(data, f_rhs, l, phi, mass_matrix, l_mean, phi_mean)
@@ -292,12 +300,12 @@ SOOCProblem(data, f_rhs, G_rhs, l, phi; mass_matrix=nothing, l_mean=nothing, phi
     SOOCProblem(data, f_rhs, G_rhs, l, phi, mass_matrix, l_mean, phi_mean)
 
 SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=nothing, l_mean=nothing,
-    phi_mean=nothing, formulation::Symbol=:cost_to_go, noise_order::Int=0) = begin
+    phi_mean=nothing, formulation::Symbol=:cost_to_go, noise_order::Int=0, cross_terms::Bool=false) = begin
     formulation in (:cost_to_go, :covariance) || throw(ArgumentError("unknown SOFFC formulation $formulation"))
     noise_order in (0, 1) || throw(ArgumentError("noise_order must be 0 or 1, got $noise_order"))
     noise_order == 1 && formulation !== :covariance && throw(ArgumentError(
         "noise_order = 1 (multiplicative noise in the feedback) needs formulation = :covariance"))
-    SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean, formulation, noise_order)
+    SOFFCProblem(data, f_rhs, G_rhs, l, phi, g, H, mass_matrix, l_mean, phi_mean, formulation, noise_order, cross_terms)
 end
 
 _hasP(::DetProblem) = false

@@ -147,9 +147,9 @@ function _exa_data(ocp::Ocp, problem_name::AbstractString; x0_fill=nothing)
         u_lb=set.umin, u_ub=set.umax)
 end
 
-# `formulation`, `noise_order`: the SOFFC's, from the backend (Exa's defaults otherwise)
+# SOFFC structure comes from the backend. The completion uses the cost-to-go form.
 function _exa_problem(kind::Symbol, ocp::Ocp, fun::Funcs, problem_name; x0_fill=nothing,
-    formulation::Symbol=:cost_to_go, noise_order::Int=0)
+    formulation::Symbol=:cost_to_go, noise_order::Int=0, cross_terms::Bool=false)
     data = _exa_data(ocp, problem_name; x0_fill)
     m = _exa_maps(ocp, fun)
     kw = (; mass_matrix=m.M, l_mean=m.l_mean, phi_mean=m.phi_mean)
@@ -160,7 +160,7 @@ function _exa_problem(kind::Symbol, ocp::Ocp, fun::Funcs, problem_name; x0_fill=
     else
         m.g === nothing && error("SOFFC requires an `outputs` function in build_funcs.")
         return CTE.SOFFCProblem(data, m.f_rhs, m.G_rhs, m.g, m.H, m.l, m.phi; kw...,
-            formulation, noise_order)
+            formulation, noise_order, cross_terms)
     end
 end
 
@@ -213,8 +213,8 @@ _warm_path(cfg) = get_filename(cfg) * ".warm"
 
 # The SOFFC model a warm state belongs to (a :covariance noise-0 and noise-1 NLP have the
 # same size, but not the same optimum)
-_form(prob) = prob isa CTE.SOFFCProblem ? (prob.formulation, prob.noise_order) : (:cost_to_go, 0)
-_form(b::ExaBackend) = (b.formulation, b.noise_order)
+_form(prob) = prob isa CTE.SOFFCProblem ? (prob.formulation, prob.noise_order, prob.cross_terms) : (:cost_to_go, 0, false)
+_form(b::ExaBackend) = (b.formulation, b.noise_order, b.cross_terms)
 
 function _save_warm(cfg, sol)
     isdefined(CTE, :warm_state) || return nothing
@@ -242,7 +242,13 @@ function _load_warm(cfg, b::ExaBackend, guess)
     end
     (d isa NamedTuple && haskey(d, :ws) && d.ws isa CTE.WarmState && haskey(d, :x) && haskey(d, :u)) ||
         return nothing
-    (cfg isa Soffc ? get(d, :form, (:cost_to_go, 0)) == _form(b) : true) || return nothing
+    if cfg isa Soffc
+        form = get(d, :form, (:cost_to_go, 0))
+        # Older solves always included any mixed curvature present in the cost.
+        legacy_match = form == (b.formulation, b.noise_order) &&
+            (b.cross_terms || cfg.fun.user_fun.N_fun === nothing)
+        (form == _form(b) || legacy_match) || return nothing
+    end
     xg, ug = get(guess, :x_guess, nothing), get(guess, :u_guess, nothing)
     (xg === nothing || ug === nothing) && return nothing
     same(a, c) = size(a) == size(c) && isapprox(a, c; rtol=1e-8, atol=1e-10)
@@ -288,7 +294,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     xg = get(guess, :x_guess, nothing)
     prob = _exa_problem(kind, cfg.ocp, cfg.fun, cfg.problem_name;
         x0_fill=xg === nothing ? nothing : xg[:, 1],
-        (kind === :soffc ? (; b.formulation, b.noise_order) : (;))...)
+        (kind === :soffc ? (; b.formulation, b.noise_order, b.cross_terms) : (;))...)
     d = prob.data
     key = _exa_key(kind, d, cfg.fun, b, opts, autoscale)
     c = cfg.engine
@@ -396,7 +402,8 @@ function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution
     end
     ini = ContinuousTimeSOFFC._openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
         soffc.colloc, sol.x, sol.u, sol.t; method, with_P=false)
-    prob = _exa_problem(:soffc, soffc.ocp, soffc.fun, soffc.problem_name; x0_fill=ini.x[:, 1])
+    prob = _exa_problem(:soffc, soffc.ocp, soffc.fun, soffc.problem_name;
+        x0_fill=ini.x[:, 1], b.cross_terms)
     g = CTE.complete_guess(prob, ini.x, _to_exa_u(ini.u))
     cov_min, cov_max = ContinuousTimeSOFFC._cov_bounds(soffc.ocp)
     pg = clamp.(Matrix{Float64}(g.P), cov_min, cov_max)

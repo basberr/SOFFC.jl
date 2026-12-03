@@ -179,9 +179,9 @@ end
 
 Check, along the solution, the hypotheses the stochastic expansion rests on:
 `R = 1/2 d2l/du2` positive definite (needed by the SOFFC Riccati), `Q = 1/2 d2l/dx2`
-and the terminal weight `Qpsi` positive semidefinite and, for SOFFC, which also
-costs the x-u cross weight `N = 1/2 d2l/dxdu`, the whole weight `[Q N; N' R]`
-positive semidefinite, i.e. `Q - N R^-1 N'` positive semidefinite.
+and the terminal weight `Qpsi` positive semidefinite. With `cross_terms=true`
+the whole weight `[Q N; N' R]` must be positive semidefinite, i.e.
+`Q - N R^-1 N'` positive semidefinite. The reported `N` is zero when disabled.
 
 `R`, `Q` are `(ok, worst, at)`: the smallest eigenvalue found and the node; `Qf`
 is `(ok, worst)`; `cross` is `(ok, max, worst, at)`: the largest `opnorm(N)`, and
@@ -211,7 +211,8 @@ function _weights_scan(e::Engine, X::AbstractMatrix, U::AbstractMatrix, tf::Real
         H = 0.5 .* ForwardDiff.hessian(
             z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], (t - 1) * h, p), xu)
         Qm, Rm, Nm = H[1:nx, 1:nx], H[nx+1:end, nx+1:end], H[1:nx, nx+1:end]
-        q, r, c = eigmin(Symmetric(Qm)), eigmin(Symmetric(Rm)), opnorm(Nm)
+        q, r = eigmin(Symmetric(Qm)), eigmin(Symmetric(Rm))
+        c = e.code.cross ? opnorm(Nm) : 0.0
         Qok &= q >= -small(Qm)
         Rok &= r > small(Rm)             # DEFINITE: the Riccati inverts R
         # the joint weight: Q - N R^-1 N' >= 0 (where R > 0)

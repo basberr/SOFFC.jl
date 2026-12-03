@@ -6,6 +6,7 @@ using Test
 using ContinuousTimeSOFFC
 using ContinuousTimeSOFFCExa
 using LinearAlgebra
+using Random
 import JuMP
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
@@ -332,7 +333,7 @@ end
     @test fun4.R_fun(x, u, t, xr, p) ≈ fun.R_fun(x, u, t, xr, p)
 end
 
-@testset "ExaBackend uses its Riccati gains with a mixed cost" begin
+@testset "ExaBackend mixed cost is opt-in and is scored in rollouts" begin
     ds = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
     dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
     cst(s, u, t, ξ, xr; ocp) = ((s[1] + u[1])^2 + u[1]^2, s[1]^2)
@@ -341,9 +342,23 @@ end
     sf = build_soffc(cfg, build_funcs(dyn, cst, out, cfg), ExaBackend())
     solve!(sf; init=0.0, SO...)
     @test is_solved(sf)
-    for j in eachindex(sf.lqg.L)
-        @test only(sf.lqg.L[j]) ≈ (sf.sol.s[1, max(j - 1, 1)] + 1)/2 rtol=1e-9
+    for (backend, cross) in ((sf.backend, 0), (ExaBackend(sf.backend; cross_terms=true), 1))
+        if backend.cross_terms
+            solve!(sf, backend; SO..., iterative=true)
+            @test is_solved(sf)
+        end
+        for j in eachindex(sf.lqg.L)
+            @test only(sf.lqg.L[j]) ≈ (sf.sol.s[1, max(j - 1, 1)] + cross)/2 rtol=1e-9
+        end
     end
+    Random.seed!(32)
+    approx = Traj(sf; n=60)
+    simulate!(approx, sf; force_discretization=true)
+    Random.seed!(32)
+    exact = Traj(sf; n=60)
+    simulate!(exact, sf; force_discretization=true, cost_approx=false)
+    @test all(isfinite, approx.costs)
+    @test approx.costs ≈ exact.costs atol=1e-10
 end
 
 @testset "ExaBackend updates sensor parameters and the initial state together" begin

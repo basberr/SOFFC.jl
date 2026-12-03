@@ -74,16 +74,15 @@ quadratic form is constant, so this reproduces the supplied ``Q``, ``Q_f``,
 
 The full cost ``\ell``/``\phi`` is evaluated along the mean trajectory, but
 the stochastic part (the LQ gains and the covariance terms of the expected cost)
-sees the cost only through the three blocks above, evaluated along the mean
-trajectory. Two consequences:
+uses the three blocks above by default, evaluated along the mean trajectory.
 
-- **Mixed state–control curvature is ignored.** A cross term such as
+- **Mixed state–control curvature is off by default.** A cross term such as
   ``x^\top N u`` contributes ``\partial^2\ell/\partial x\,\partial u \neq 0``,
-  which is not part of ``Q``/``R``: it shapes the mean trajectory, but the
-  gains and the covariance terms are those of the cost without it
-  (`build_funcs` warns when it detects such a term). The underlying theory
-  assumes a separable quadratic cost ``x^\top Q x + u^\top R u``; handling the
-  cross term would need the corresponding extension of the Riccati equations.
+  which lies outside the ``Q`` and ``R`` blocks. The full cost evaluated along
+  the mean includes the term.
+  The underlying theory assumes a separable quadratic cost
+  ``x^\top Q x + u^\top R u``. Set `ExaBackend(cross_terms=true)` to use the
+  mixed block in the SOFFC solve and in quadratic rollout scoring.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 

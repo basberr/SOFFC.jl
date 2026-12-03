@@ -307,7 +307,7 @@ structural restoration (restoration.jl) share.
 function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0, tN;
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false,
     Qs::Union{Nothing,Vector{Matrix{Float64}}}=nothing, lin=nothing, regulator=_hasW(prob),
-    cross::Bool=regulator)
+    cross::Bool=regulator && _cross_terms(prob))
     d = prob.data
     nx, np, N = d.nx, _np(d.nx), d.N
     M = N - 1
@@ -479,7 +479,7 @@ complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
 # Works in the NLP's sign, u = ū + L (x̂ - x̄) (closed loop A + B L): the public gain
 # (`Solution.L`, `feedback_gain_cov`, `L_guess`) is its negative.
 # lyap(D, V) solves D*Σ + Σ*D' + V = 0.
-function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=true,
+function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=_cross_terms(prob),
     propagate_covariance::Bool=true)
     nx, nu, M = prob.data.nx, prob.data.nu, length(dts)
     gain = L === nothing ? zeros(nu, nx, M) : L

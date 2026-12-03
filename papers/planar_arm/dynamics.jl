@@ -310,10 +310,12 @@ function find_a0(q0, q̇0, dim, par)
     model = JuMP.Model(Ipopt.Optimizer)
     JuMP.set_silent(model)
     JuMP.set_attribute(model, "sb", "yes")
+    JuMP.set_attribute(model, "bound_relax_factor", 0.0)
     JuMP.@variable(model, 0.0 ≤ a[1:nu] ≤ 1.0)
     JuMP.@objective(model, Min, my_obj(a))
     JuMP.@constraint(model, my_con(a) .== 0.0)
     JuMP.optimize!(model)
+    JuMP.assert_is_solved_and_feasible(model)
 
     aopt = JuMP.value.(a)
 

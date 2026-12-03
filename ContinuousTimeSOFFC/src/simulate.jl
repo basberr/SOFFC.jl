@@ -17,6 +17,8 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            and `dx_T'Qf dx_T`. The weights `Q`, `R`, and `Qf`
                            come from the half-Hessians of `ℓ` and `ϕ` alone,
                            evaluated along the nominal trajectory.
+                           With `ExaBackend(cross_terms=true)`, it also adds
+                           `2 dx'N du` using the mixed half-Hessian of `ℓ`.
                            `false` evaluates the original running and terminal
                            costs, including any optional mean-only terms, along
                            each simulated trajectory.
@@ -239,6 +241,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     # ---- Nominal cost for the quadratic approximation (computed once) ----------
     nominal_cost = 0.0
+    N_nom = nothing
     if cost_approx
 
         x̄_at_ts = [x̄_itp(ts[k]) for k in 1:Nsim]
@@ -251,6 +254,13 @@ function simulate!(traj::Traj, soffc::Soffc;
         Q_nom = Vector{Matrix{Float64}}(undef, Nsim)
         R_nom = Vector{Matrix{Float64}}(undef, Nsim)
         Qf_nom = zeros(nx, nx)
+        if soffc.backend isa ExaBackend && soffc.backend.cross_terms
+            N_fun = fun.user_fun.N_fun
+            if N_fun !== nothing
+                N_nom = [reshape(N_fun(x̄_at_ts[k], ū_at_ts[k], ts[k], view(xr, :, k), par_array), nx, nu)
+                         for k in 1:Nsim]
+            end
+        end
         for k in 1:Nsim
             x̄t = x̄_at_ts[k]
             ūt = ū_at_ts[k]
@@ -292,7 +302,8 @@ function simulate!(traj::Traj, soffc::Soffc;
                 ūt = ū_at_ts[k]
                 dx = xt .- x̄t
                 du = ut .- ūt
-                dx' * Q_nom[k] * dx + du' * R_nom[k] * du   # nominal curvature (see above)
+                cross_cost = N_nom === nothing ? 0.0 : 2 * dot(dx, N_nom[k], du)
+                dx' * Q_nom[k] * dx + du' * R_nom[k] * du + cross_cost
             else
                 ℓ_fun(xt, ut, ts[k], xrt, par_array)
             end

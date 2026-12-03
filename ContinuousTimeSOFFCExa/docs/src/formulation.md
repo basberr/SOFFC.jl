@@ -126,8 +126,8 @@ S_N = Qpsi
 L_b = R⁻¹ (B' S_b + N')
 ```
 
-`N = ½∂²l/∂x∂u` is the cross weight (zero for most costs, and then the row is
-the usual `A' S + S A − S B R⁻¹ B' S + Q`).
+`N = ½∂²l/∂x∂u` is the cross weight when `cross_terms=true`. With the default
+`cross_terms=false`, `N = 0` and the row uses `A' S + S A − S B R⁻¹ B' S + Q`.
 
 ### Estimate-covariance row
 
@@ -227,6 +227,10 @@ terminal weight `Qpsi` defaults to `½∂²phi/∂x²` and can be supplied throu
 
 ### The cross weight
 
+Both SOFFC formulations accept `cross_terms=true` on `SOFFCProblem`. By
+default the mixed Hessian block is zero in the feedback approximation. The
+nominal running cost always uses the full `l`.
+
 Only feedback sees `N`. With `δx = e + δx̂` and `δu = −L δx̂`, the error `e` and the
 estimate's deviation `δx̂` are uncorrelated, so
 
@@ -267,8 +271,8 @@ you stay inside the theory:
   out of `Q`, `N`, `R`, `Qpsi` and the variance terms. Non-quadratic or non-convex
   terms belong there, and so does a cross term you want costed along the mean only.
 - `weights_report(sol)` runs after every solve, and `solve` warns when it fails.
-  It checks `R ≻ 0`, `Q ⪰ 0` and `Qpsi ⪰ 0` along the solution. For SOFFC it also
-  checks `Q − N R⁻¹ N' ⪰ 0`.
+  It checks `R ≻ 0`, `Q ⪰ 0` and `Qpsi ⪰ 0` along the solution. With mixed
+  curvature enabled, it also checks `Q − N R⁻¹ N' ⪰ 0`.
 
 ## Positive semidefiniteness
 
