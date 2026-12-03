@@ -4,7 +4,7 @@ Continuous-time Stochastic Optimal Feedforward-Feedback Control (SOFFC), Stochas
 
 Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` uses it as its `ExaBackend`, and it can also be used directly.
 
-> **How this package is made.** It is human-guided and Claude-programmed. Its author sets the goals, the method and the design decisions, and reviews and validates the results. The code, tests and documentation are written by Claude (Anthropic's AI model). The goal of this approach is to experiment and identify an implementation that is fast and robust to solve the approximate SOFFC problem formulated in the companion paper.
+> **Notice.** This package is experimental and vibe-coded. Its author sets the goals, the method and the design decisions, and reviews and validates the results. The code, tests and documentation are mostly written by Claude (Anthropic's AI model). The goal of this package is to experiment quickly and identify an implementation that is fast and robust to solve approximate SOFFC problems by maximally exploiting their mathematical structure.
 
 ## Features
 
