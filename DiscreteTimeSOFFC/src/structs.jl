@@ -483,14 +483,14 @@ end
 #---------------------------------------#
 
 """
-    Det{TY, TParams}
+    Det{TY}
 
 Container for the deterministic optimal control problem (noise ignored): the mean
 trajectory minimising `Σℓ + ϕ`. Built by `build_det`; results in `det.sol.x`,
 `det.sol.u` and `det.cost`. Its solution is the recommended starting point of a
 SOFFC initial guess (`build_iniguess(soffc, det.sol)`).
 """
-mutable struct Det{TY<:Real,TParams<:AbstractParams}
+mutable struct Det{TY<:Real}
     problem_name::String
 
     ocp::Ocp
@@ -513,12 +513,12 @@ end
 #---------------------------------------#
 
 """
-    Sooc{TY, TParams}
+    Sooc{TY}
 
 Container for the stochastic optimal open-loop control (SOOC) problem.
 Built by `build_sooc`; results in `sooc.sol.x/u/p` and `sooc.cost`.
 """
-mutable struct Sooc{TY<:Real,TParams<:AbstractParams}
+mutable struct Sooc{TY<:Real}
     problem_name::String
 
     ocp::Ocp

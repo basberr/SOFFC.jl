@@ -520,7 +520,7 @@ function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
 
     sol = DetSolution(ocp.dim; T=ocp.T)
     TY = eltype(sol.x)
-    return Det{TY,typeof(ocp.par)}(problem_name, ocp, fun, JuMP.Model(),
+    return Det{TY}(problem_name, ocp, fun, JuMP.Model(),
         nothing, sol, TY(NaN), false,
         backend, _effective_helper_path(backend, fun))
 end
@@ -550,7 +550,7 @@ function build_sooc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend()
 
     sol = SoocSolution(ocp.dim; T=ocp.T)
     TY = eltype(sol.x)
-    return Sooc{TY,typeof(ocp.par)}(problem_name, ocp, fun, JuMP.Model(),
+    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(),
         nothing, sol, TY(NaN), false,
         backend, false, _effective_helper_path(backend, fun), false, ones(TY, ocp.dim.nc))
 end

@@ -262,7 +262,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     Nux = Symbolics.sparsejacobian(Symbolics.gradient(ℓ_expr, u), x)
     has_cross = any(!iszero, Nux.nzval)
     has_cross && @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. " *
-        "The feedback approximation excludes it by default. Use ExaBackend(cross_terms=true) to include it."
+                       "The feedback approximation excludes it by default. Use ExaBackend(cross_terms=true) to include it."
 
     # Symbolic inversion of R, only when constant (see above) and used (SOFFC
     # gains, which need outputs)
@@ -430,7 +430,7 @@ function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, DetSolution)
     TY = eltype(sol.x)
-    return Det{TY,typeof(ocp.par)}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Det{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
         backend, disc, helper_path, colloc)
 end
 
@@ -451,7 +451,7 @@ function build_sooc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend()
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoocSolution)
     TY = eltype(sol.x)
-    return Sooc{TY,typeof(ocp.par)}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
         backend, disc, false, helper_path, false, ones(TY, ocp.dim.nc), colloc)
 end
 
@@ -630,7 +630,7 @@ end
 function _add_boundary_constraints!(model, bnd)
     x = model[:x]
     (; s0_box, sf_eq, sf_box, s0min, s0max, sfmin, sfmax, x0_mask, x0_vals,
-       s0min_c, s0max_c, sfmin_c, sfmax_c) = bnd
+        s0min_c, s0max_c, sfmin_c, sfmax_c) = bnd
     JuMP.@constraint(model, x[x0_mask, 1] .== x0_vals[x0_mask])
     any(s0_box) && _add_box_constraints!(model, x[findall(s0_box), 1],
         s0min[s0_box], s0max[s0_box], s0min_c[s0_box], s0max_c[s0_box])

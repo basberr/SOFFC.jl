@@ -487,7 +487,7 @@ function _bilevel_sooc!(soffc::Soffc)
     if soffc.sooc === nothing
         (; dim, par, set) = soffc.ocp
         TY = eltype(soffc.sol.x)
-        soffc.sooc = Sooc{TY,typeof(par)}(soffc.problem_name, Ocp(dim, par, set), soffc.fun,
+        soffc.sooc = Sooc{TY}(soffc.problem_name, Ocp(dim, par, set), soffc.fun,
             JuMP.Model(), nothing, SoocSolution(dim; T=soffc.ocp.T), TY(NaN), false,
             soffc.backend, false, soffc.helper_path, false, ones(TY, dim.nc))
         _sync_bilevel_guess!(soffc)
