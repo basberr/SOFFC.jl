@@ -276,10 +276,12 @@ function _solve_colloc_mesh!(X::Vector{<:AbstractMatrix}, cols, unk, M::Abstract
         end
     end
 
+    Xp = [make_psd(Xu[i], 0.0) for i in 1:s]
     for i in 1:s
-        X[idx[i]] .= make_psd(Xu[i], 0.0)
+        X[idx[i]] .= Xp[i]
     end
-    return nF / max(1.0, maximum(norm, Xu))
+    nF_post = maximum(norm, residual(Xp))
+    return max(nF, nF_post) / max(1.0, maximum(norm, Xp))
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -628,7 +630,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
         end
     elseif is_colloc(lqg.discretization) && max_err > 1e-8
         # max_err: max over meshes of the relative collocation residual ‖F‖ / max(1, ‖X‖),
-        # before PSD projection (signals solver failure, not projection)
+        # including any residual introduced by PSD projection (signals solver failure or non-PSD stage overshoot)
         errs = join(("$(name) ≈ $(round(e, sigdigits=3))" for (name, e) in
                      (("P", max_err_P), ("S", max_err_S), ("Σ", max_err_Σ)) if e > 1e-8), ", ")
         @warn "Discrete Riccati collocation refinement (:ode_exact) did not converge on some meshes (relative collocation residual: $(errs)). " *
@@ -663,8 +665,8 @@ function solve_discrete_mean(fun::Funcs, disc::Symbol, colloc::Union{Nothing,Ort
     # A_fun (the partial ∂f/∂x at fixed xᵣ).
     fx(z, u, t) = fun.f_fun(z, u, t, _xr(fun, ref, z, t, T), par_array)
     Jx(z, u, t) = fun.xref_mean ?
-        DI.jacobian(zz -> fx(zz, u, t), DI.AutoForwardDiff(), z) :
-        vec2mat(fun.A_fun(z, u, t, ref(t, T), par_array), nx, nx, fun.i_nnzA)
+                  DI.jacobian(zz -> fx(zz, u, t), DI.AutoForwardDiff(), z) :
+                  vec2mat(fun.A_fun(z, u, t, ref(t, T), par_array), nx, nx, fun.i_nnzA)
     x_mat = zeros(eltype(x0), nx, N_pts)
     x_mat[:, 1] .= x0
 
