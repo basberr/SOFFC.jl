@@ -121,7 +121,7 @@ This work is inspired by a series of previous works using statistical linearizat
 
 ## Authorship
 
-SOFFC.jl is developed by Bastien Berret, with the help of frontier AI models (from Claude, Gemini or ChatGPT). The package `ContinuousTimeSOFFCExa` has been entirely written with the help of AI: its purpose was to explore alternative implementations for maximal speed and robustness given the  problem's structure. The author sets the goals, the method and the design decisions, and reviews and validates the results on test problems with previously known solutions.
+SOFFC.jl is developed by Bastien Berret with assistance from frontier AI models (such as Claude, Gemini, and ChatGPT). The `DiscreteTimeSOFFC` and `ContinuousTimeSOFFC` packages were initially developed manually, with AI used for code improvements. Please note that the `ContinuousTimeSOFFCExa` package was entirely vibe-coded and should be considered experimental.
 
 ## Licence
 
