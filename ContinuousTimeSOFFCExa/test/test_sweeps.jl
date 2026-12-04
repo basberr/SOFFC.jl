@@ -166,8 +166,10 @@ end
     sol = solve_with(build_det(21), :sweeps)
     @test sol.status == :SOLVE_SUCCEEDED
     @test sweep_stats(sol.engine) === nothing
-    # MadNLP's row scaling would break the Lyapunov form
-    @test_throws ErrorException solve_with(build_soffc(21), :sweeps; nlp_scaling=true)
+    # MadNLP's row scaling would break the Lyapunov form: warn and override to false
+    sol_ns = @test_logs (:warn, r"nlp_scaling = false") solve_with(build_soffc(21), :sweeps; nlp_scaling=true)
+    @test sol_ns.status == :SOLVE_SUCCEEDED
+    @test !sol_ns.engine.cache[].solver.opt.nlp_scaling
     # the layout matches the engine
     e = Engine(build_soffc(21))
     L = ContinuousTimeSOFFCExa.sweep_layout(e)

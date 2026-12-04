@@ -137,7 +137,8 @@ fallbacks.
   one tiny kernel per stage, in sequence. Start Julia with several threads: the `P`
   and `S` sweeps run in parallel, and so do the products (`sweep_threads`).
 - It needs `nlp_scaling = false`, the default: MadNLP's row scaling would break the
-  Lyapunov form. `autoscale` is fine, because it is a congruence and keeps the form.
+  Lyapunov form (passing `nlp_scaling = true` warns and overrides it to `false`).
+  `autoscale` is fine, because it is a congruence and keeps the form.
 - A `DetProblem` has nothing to sweep. There, `:sweeps` means MA97 with a licensed
   HSL, and MUMPS otherwise.
 

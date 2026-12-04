@@ -231,14 +231,18 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
         gm1 = Base.invokelatest(_gain_map, e)
         w1 = Base.invokelatest(_sigma_newton!, gm1, e, copy(model.meta.x0))
         w1 === nothing ? @warn("noise_order = 1: the start's moments could not be " *
-            "solved from their rows; starting from the guess as it is") :
-            copyto!(model.meta.x0, w1)
+              "solved from their rows; starting from the guess as it is") :
+        copyto!(model.meta.x0, w1)
     end
     ls = linear_solver isa Symbol ? _ls(linear_solver) : linear_solver
     lsym = linear_solver isa Symbol ? linear_solver : nothing
     if ls === SweepSolver
-        nlp_scaling && error("linear_solver = :sweeps needs nlp_scaling = false: " *
-                             "MadNLP's row scaling would break the Lyapunov form of the P/S blocks")
+        if nlp_scaling
+            @warn("linear_solver = :sweeps needs nlp_scaling = false: " *
+                  "MadNLP's row scaling would break the Lyapunov form of the P/S blocks; " *
+                  "overriding to nlp_scaling = false")
+            nlp_scaling = false
+        end
         # :sweeps is a CPU solver by design: its sweeps are sequential in time (stage b
         # needs stage b - 1), each stage is a few small dense operations (nx x nx Schur
         # forms and Lyapunov solves), and its inner solve and fallback are HSL (MA27,
