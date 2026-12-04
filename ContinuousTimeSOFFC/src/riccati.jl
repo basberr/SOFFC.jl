@@ -29,12 +29,12 @@
 #    measurement innovation noise P*V*P = K*(H*H')*K':
 #      dΣ/dt   = ACL*Σ + Σ*ACL' + P*C'*inv(H*H')*C*P,     Σ(0) = 0
 #
-# 5. Discrete Transcription & Newton-Sylvester Steps:
+# 4. Discrete Transcription & Newton-Sylvester Steps:
 #    Each implicit time step or collocation node requires solving:
 #      R(X) = X - Xref - h * flow(X) = 0
 #    where flow(X) = A*X + X*A' - X*V*X + W.
 #
-# 6. Collocation Stage Equations (simplified Newton, RADAU5-style):
+# 5. Collocation Stage Equations (simplified Newton, RADAU5-style):
 #    Collocation couples all Nc nodes in each mesh interval:
 #      X_j = X_boundary + ts * sum_m A_IRK[j, m] * flow(X_m)
 #    The coupled system is solved per mesh with a frozen mean Jacobian; the
@@ -187,9 +187,9 @@ contraction factor is O(ts ‖Jₘ - J̄‖), independent of the stiffness ts �
 iteration fails to contract, full Newton on the coupled system (exact Jacobians,
 Kronecker form, backtracking on ‖F‖) takes over.
 
-Returns the relative residual maxᵢ ‖Fᵢ‖ / max(1, maxᵢ ‖Xᵢ‖) of the solve. The nodes are
-then stored projected onto the PSD cone, which may perturb an indefinite discrete solution;
-this is not counted in the residual.
+Returns the relative residual maxᵢ ‖Fᵢ‖ / max(1, maxᵢ ‖Xᵢ‖), taking the maximum of the
+pre- and post-PSD-projection residuals so that any perturbation introduced by `make_psd`
+is surfaced to the caller.
 """
 function _solve_colloc_mesh!(X::Vector{<:AbstractMatrix}, cols, unk, M::AbstractMatrix{Float64},
     Xb::AbstractMatrix, ts::Float64, flow_fn, jac_fn, eig;
