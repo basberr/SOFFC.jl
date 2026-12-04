@@ -90,24 +90,9 @@ julia> include("inverted_forearm/run.jl")
    *Julia: Execute File in REPL* (the ▶ button at the top right of the editor).
    The figures appear in the plot pane and are also saved to the script's `figures/` folder.
 
-The number of threads is the `julia.NumThreads` setting of the extension.
-
-| Script folder | Package |
-|---|---|
-| `inverted_forearm` | `ContinuousTimeSOFFC` |
-| `planar_arm` | `ContinuousTimeSOFFC` |
-| `wrist_pert` | `DiscreteTimeSOFFC` |
-
 The scripts solve with MA97 when a licensed HSL is installed in this environment, and with
 MUMPS otherwise (`LINEAR_SOLVER` at their top). To install HSL here, run
 `Pkg.develop(path="<path to your licensed HSL_jll.jl>")` once in the `papers` environment.
-
-The scripts draw their figures with CairoMakie, which only this environment installs.
-
-For `planar_arm` and `wrist_pert`, pre-computed warm-start files in `iniguess/` are
-tracked by git and loaded by default (`init = :file`) to ensure reliable convergence;
-keep those folders intact when running those scripts. Other generated results (`*.jld2`),
-`inverted_forearm/iniguess/`, and `figures/` are not tracked by git.
 
 ## References
 
