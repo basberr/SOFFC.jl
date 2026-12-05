@@ -213,7 +213,7 @@ if isdefined(MadNLP, :AbstractOrdering) && isdefined(MadNLP, :ordering_permutati
     function MadNLP.ordering_permutation(o::StructuralOrdering, A::SparseMatrixCSC)
         pr = o.pairing
         size(A, 1) == pr.nvar + pr.ncon || return collect(1:size(A, 1))
-        stage_order = _builtin_hsl() && hsl_functional() ? _builtin_hsl_metis : nothing
+        stage_order = _builtin_hsl() && hsl_functional() ? _builtin_hsl_metis : (G -> collect(1:size(G, 1)))
         invperm(Int.(_structural_order(A, pr, stage_order)))
     end
 end
