@@ -67,6 +67,7 @@ backends, as the ExaModels path traces the user functions itself.
 | `linear_solver` | MadNLP linear solver symbol: `:mumps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (GPU, `using CUDA, MadNLPGPU` loaded first) |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
+| `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
 | `formulation` | SOFFC only. `:cost_to_go` (default) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Under `noise_order = 0` the two formulations have the same optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields. |
 | `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
@@ -88,15 +89,16 @@ Base.@kwdef struct ExaBackend <: AbstractBackend
     linear_solver::Symbol = :mumps
     device::Any = nothing
     eval_on::Symbol = :auto
+    eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing
     formulation::Symbol = :cost_to_go
     noise_order::Int = 0
     cross_terms::Bool = false
     kwargs::NamedTuple = (;)
 end
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
-    ExaBackend(linear_solver, device, eval_on, formulation, noise_order, false, kwargs)
+    ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
 ExaBackend(b::ExaBackend; kw...) =
-    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on,
+    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
         formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs, kw...)
 
 # Error of a solve with a backend whose package extension is not loaded (the

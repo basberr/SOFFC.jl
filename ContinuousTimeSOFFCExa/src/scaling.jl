@@ -44,7 +44,7 @@ The `sP` vector currently in force, in `vech` order; `Float64[]` if no covarianc
 function scales_P(e::Engine)
     e.hasP || return Float64[]
     o = 2 + _npar(e.prob.data)
-    [e.par[][o+k] for k in 1:e.npx]
+    Float64[e.par[][o+k] for k in 1:e.npx]
 end
 
 """
@@ -55,7 +55,7 @@ The second matrix scale in `vech` order, for `S` or `Σ` according to the formul
 function scales_S(e::Engine)
     e.hasW || return Float64[]
     o = 2 + _npar(e.prob.data) + (e.hasP ? e.npx : 0)
-    [e.par[][o+k] for k in 1:e.npx]
+    Float64[e.par[][o+k] for k in 1:e.npx]
 end
 
 """
@@ -64,7 +64,7 @@ end
 Overwrite the scaling factors for P and/or S without re-tracing.  The scaled
 boundary data (`P0`, a constant `S_N`) are rescaled to match.
 """
-function set_scales!(e::Engine; sP=nothing, sS=nothing)
+function set_scales!(e::Engine{T}; sP=nothing, sS=nothing) where {T}
     np = e.npx
     o = 2 + _npar(e.prob.data)
     for (s, has, off, name, bc, bd) in ((sP, e.hasP, o, "sP", e.p0c, e.p0),
@@ -75,12 +75,12 @@ function set_scales!(e::Engine; sP=nothing, sS=nothing)
         length(s) == np || error("$name has length $(length(s)), expected $np")
         all(x -> x > 0 && isfinite(x), s) || error("$name must be finite and positive")
         v = e.par[]
-        old = [v[off+k] for k in 1:np]
+        old = Float64[v[off+k] for k in 1:np]
         for k in 1:np
-            v = Base.setindex(v, float(s[k]), off + k)
+            v = Base.setindex(v, T(s[k]), off + k)
         end
         e.par[] = v
-        nb = bc .* (old ./ [v[off+k] for k in 1:np])
+        nb = T.(Float64.(bc) .* (old ./ Float64[v[off+k] for k in 1:np]))
         copyto!(bc, nb)
         copyto!(bd, nb)
     end

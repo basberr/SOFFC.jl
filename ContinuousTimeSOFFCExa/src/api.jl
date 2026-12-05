@@ -75,12 +75,13 @@ function solve(prob::AbstractOptimalControlProblem; code=nothing, engine=nothing
     check_psd::Bool=true, check_weights::Bool=true,
     guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
     backend=nothing, eval_on::Symbol=:auto,
-    codegen::Symbol=:auto, verbose::Bool=false,
+    codegen::Symbol=:auto, eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
+    verbose::Bool=false,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR, kwargs...)
     e = engine === nothing ?
         Engine(prob; code=code,
             verbose=verbose, backend=backend, eval_on=eval_on, codegen=codegen,
-            use_cache=use_cache, cache_dir=cache_dir) : engine
+            eltype=eltype, use_cache=use_cache, cache_dir=cache_dir) : engine
     warm === nothing ||
         return _solve_warm(prob, e, warm, guess, check_psd, check_weights; kwargs...)
     ips = build_solver(prob; engine=e, guess=guess, kwargs...)
@@ -169,8 +170,9 @@ function warm_state(e::Engine)
     ips = ca.solver
     ips.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) || error(
         "the last solve on this engine did not converge ($(ips.status)): no warm state")
-    ws = WarmState(Vector{Float64}(ca.last), Vector{Float64}(ips.y), Vector{Float64}(MadNLP.full(ips.zl)),
-        Vector{Float64}(MadNLP.full(ips.zu)), Float64(ips.mu), scales_P(e), scales_S(e))
+    ws = WarmState(Vector{Float64}(Array(ca.last)), Vector{Float64}(Array(ips.y)),
+        Vector{Float64}(Array(MadNLP.full(ips.zl))),
+        Vector{Float64}(Array(MadNLP.full(ips.zu))), Float64(ips.mu), scales_P(e), scales_S(e))
     _covariance(e.prob) && _rescale_warm_gains!(ws.x, ws.zl, ws.zu, e,
         inv.(_gain_column_scales(ws.sS, e.nx)))
     ws
@@ -214,8 +216,9 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
 end
 
 function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights)
+    T = _eltype(e)
     model = e.cache[].model
-    copyto!(model.meta.x0, x)
+    copyto!(model.meta.x0, eltype(x) === T ? x : T.(x))
     ips.opt.dual_initialized = true
     keep = ips.opt.max_iter
     ips.opt.max_iter = 0
@@ -224,12 +227,12 @@ function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights
     finally
         ips.opt.max_iter = keep
     end
-    copyto!(ips.y, y)
-    copyto!(MadNLP.full(ips.zl), zl)
-    copyto!(MadNLP.full(ips.zu), zu)
-    ips.mu = mu
+    copyto!(ips.y, eltype(y) === T ? y : T.(y))
+    copyto!(MadNLP.full(ips.zl), eltype(zl) === T ? zl : T.(zl))
+    copyto!(MadNLP.full(ips.zu), eltype(zu) === T ? zu : T.(zu))
+    ips.mu = T(mu)
     ips.status = MadNLP.SOLVE_SUCCEEDED
-    e.cache[] = (model=model, solver=ips, last=copy(x))
+    e.cache[] = (model=model, solver=ips, last=copy(model.meta.x0))
     resolve!(e; warm=true, check_psd=check_psd, check_weights=check_weights)
 end
 

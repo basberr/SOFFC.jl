@@ -209,14 +209,15 @@ function _closed_loop_domain(e::Engine)
     # G[i, k] is the entry of row (i, k) in column (k, k), halved on the diagonal
     want = Dict{Tuple{Int,Int},Tuple{Int,Int,Int}}()
     for b in 1:M, k in 1:nx, i in 1:nx
-        want[((b-1)*e.nrow + oSr + q[i, k], (b-1)*e.nnode + c.oS + q[k, k])] = (i, k, b)
+        want[((b - 1) * e.nrow + oSr + q[i, k], (b - 1) * e.nnode + c.oS + q[k, k])] = (i, k, b)
     end
     ent = [Tuple{Int,Int,Int}[] for _ in 1:M]
     for n in eachindex(I)
         hit = get(want, (I[n], J[n]), nothing)
         hit === nothing || push!(ent[hit[3]], (n, hit[1], hit[2]))
     end
-    vals = zeros(e.nnzj)
+    T = _eltype(e)
+    vals = zeros(T, e.nnzj)
     G = zeros(nx, nx)
     psd = _noise1(e.prob)
     np = e.npx
@@ -224,8 +225,8 @@ function _closed_loop_domain(e::Engine)
     buf2 = zeros(np)
     # the oracle's own arrays when it runs on a device (KA.allocate: an Array on KA.CPU)
     dev = e.backend !== nothing
-    vd = dev ? KA.allocate(e.backend, Float64, e.nvar) : nothing
-    jd = dev ? KA.allocate(e.backend, Float64, e.nnzj) : nothing
+    vd = dev ? KA.allocate(e.backend, T, e.nvar) : nothing
+    jd = dev ? KA.allocate(e.backend, T, e.nnzj) : nothing
     function psd_ok(X)
         all(isfinite, X) || return false
         eigmin(Symmetric(X)) >= -1e-8 * max(tr(X), 0.0)
@@ -235,18 +236,21 @@ function _closed_loop_domain(e::Engine)
         if psd
             sP, sS = scales_P(e), scales_S(e)     # read each time: set_scales! may move them
             for b in 1:M
-                o = (b-1)*e.nnode
+                o = (b - 1) * e.nnode
                 @inbounds for k in 1:np
-                    buf[k] = sP[k] * v[o+c.oP+k]; buf2[k] = sS[k] * v[o+c.oS+k]
+                    buf[k] = sP[k] * v[o+c.oP+k]
+                    buf2[k] = sS[k] * v[o+c.oS+k]
                 end
                 Pb = unpack_P(buf, nx)
                 (psd_ok(Pb) && psd_ok(Pb + unpack_P(buf2, nx))) || return false
             end
         end
         if dev
-            copyto!(vd, v); jacobian!(jd, vd, e); copyto!(vals, jd)
+            copyto!(vd, T.(v))
+            jacobian!(jd, vd, e)
+            copyto!(vals, jd)
         else
-            jacobian!(vals, v, e)
+            jacobian!(vals, T === Float64 ? v : T.(v), e)
         end
         for b in 1:M
             fill!(G, 0.0)
@@ -330,7 +334,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
               min(max(u_guess[k, t], d.u_lb[k]), d.u_ub[k]) for k in 1:nu]
         ps = hasP ? [P_guess === nothing ? p0[k] : P_guess[k, t+1] for k in 1:np] : Float64[]
         ss = if covform
-            Σ_guess === nothing ? zeros(np) : view(Σ_guess, :, t+1)
+            Σ_guess === nothing ? zeros(np) : view(Σ_guess, :, t + 1)
         elseif hasW
             S_guess === nothing ? sT : view(S_guess, :, t)
         end
@@ -397,11 +401,15 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
 
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
+    T = _eltype(e)
     core = e.model_backend === nothing ?
-           ExaModels.ExaCore(concrete=Val(true)) :
-           ExaModels.ExaCore(concrete=Val(true), backend=e.model_backend)
-    core, vv = ExaModels.add_var(core, e.nvar; start=sv, lvar=lv, uvar=uv)
-    core, con = ExaModels.add_con(core, e.ncon; lcon=0.0, ucon=0.0)
+           ExaModels.ExaCore(T; concrete=Val(true)) :
+           ExaModels.ExaCore(T; concrete=Val(true), backend=e.model_backend)
+    core, vv = ExaModels.add_var(core, e.nvar;
+        start=T === Float64 ? sv : T.(sv),
+        lvar=T === Float64 ? lv : T.(lv),
+        uvar=T === Float64 ? uv : T.(uv))
+    core, con = ExaModels.add_con(core, e.ncon; lcon=zero(T), ucon=zero(T))
     # `adapt = Val(true)` when a device model is evaluated on the host: ExaModels
     # then hands the callbacks host copies and copies the values back.
     host_eval = e.backend === nothing && e.model_backend !== nothing
@@ -418,16 +426,16 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     inside = covform ? _closed_loop_domain(e) : nothing
     if inside !== nothing && !inside(sv)
         throw(ArgumentError("the start is outside the closed-loop domain: some stage has an " *
-            "eigenvalue of h*(A - B*L) with real part >= 1/2.  Start from smaller gains " *
-            "(L_guess) or a finer grid."))
+                            "eigenvalue of h*(A - B*L) with real part >= 1/2.  Start from smaller gains " *
+                            "(L_guess) or a finer grid."))
     end
     has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,
-        f=inside === nothing ? (v -> obj_val(v, e)) : (v -> inside(v) ? obj_val(v, e) : Inf),
+        f=inside === nothing ? (v -> obj_val(v, e)) : (v -> inside(v) ? obj_val(v, e) : T(Inf)),
         (grad!)=(g, v) -> obj_grad!(g, v, e),
-        (hess!)=has_obj_hess ? ((vals, v) -> obj_hess!(vals, v, e, 1.0)) : nothing,
-        (hvp!)=has_obj_hess ? ((Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, 1.0)) : nothing,
+        (hess!)=has_obj_hess ? ((vals, v) -> obj_hess!(vals, v, e, one(T))) : nothing,
+        (hvp!)=has_obj_hess ? ((Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, one(T))) : nothing,
         nnzh=length(obj_rows), hess_rows=obj_rows, hess_cols=obj_cols,
         adapt=Val(host_eval))
     core = ExaModels.objective(core, obj_oracle)
