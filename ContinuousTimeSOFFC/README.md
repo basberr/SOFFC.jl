@@ -124,7 +124,7 @@ fun = build_funcs(dynamics, costs, outputs, ocp)
 soffc = build_soffc(ocp, fun, backend; problem_name)
 ```
 
-# Related references
+# References
 
 - B Berret, F Jean, Stochastic optimal open-loop control as a theory of force and impedance planning via muscle co-contraction, PLOS computational biology, 2020
 - B Berret, F Jean, Efficient computation of optimal open-loop controls for stochastic systems, Automatica, 2020
