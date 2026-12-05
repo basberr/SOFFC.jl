@@ -23,6 +23,7 @@ include("plant.jl")
     include("test_noise_order.jl")
     include("test_sweeps.jl")
     include("test_restoration.jl")
+    include("test_float32.jl")
     if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true"
         @testset "problems" begin
             for f in ("inverted_forearm.jl", "cartpole.jl", "double_cartpole.jl", "planar_arm.jl")

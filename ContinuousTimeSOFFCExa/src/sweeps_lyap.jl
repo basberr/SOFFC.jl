@@ -25,7 +25,7 @@ end
 
 # sum_{k = k0}^{k1} A[k, ca] B[k, cb]
 @inline function _cdot(A, ca, B, cb, k0, k1)
-    s = 0.0
+    s = zero(eltype(A))
     @inbounds @simd for k in k0:k1
         s += A[k, ca] * B[k, cb]
     end
@@ -36,19 +36,20 @@ end
 # (p x p) = T_JJ' or T_JJ (m, p in {1, 2}), in vec order (11, 21, 12, 22):
 # I (x) A + B' (x) I, padded to 4 x 4 with the identity.  For m = 1, p = 2 the
 # unknowns are (y11, y12).
-@inline function _small_mat(A11, A21, A12, A22, B11, B21, B12, B22, m, p)
+@inline function _small_mat(A11::T, A21::T, A12::T, A22::T, B11::T, B21::T, B12::T, B22::T, m, p) where {T}
+    z, o = zero(T), one(T)
     if m == 1 && p == 1
-        SMatrix{4,4}(A11 + B11, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        SMatrix{4,4,T}(A11 + B11, z, z, z, z, o, z, z, z, z, o, z, z, z, z, o)
     elseif m == 2 && p == 1                   # (A + b I) y = r
-        SMatrix{4,4}(A11 + B11, A21, 0, 0, A12, A22 + B11, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        SMatrix{4,4,T}(A11 + B11, A21, z, z, A12, A22 + B11, z, z, z, z, o, z, z, z, z, o)
     elseif m == 1 && p == 2                   # (B' + a I) y' = r'
-        SMatrix{4,4}(B11 + A11, B12, 0, 0, B21, B22 + A11, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        SMatrix{4,4,T}(B11 + A11, B12, z, z, B21, B22 + A11, z, z, z, z, o, z, z, z, z, o)
     else
-        SMatrix{4,4}(
-            A11 + B11, A21, B12, 0.0,
-            A12, A22 + B11, 0.0, B12,
-            B21, 0.0, A11 + B22, A21,
-            0.0, B21, A12, A22 + B22)
+        SMatrix{4,4,T}(
+            A11 + B11, A21, B12, z,
+            A12, A22 + B11, z, B12,
+            B21, z, A11 + B22, A21,
+            z, B21, A12, A22 + B22)
     end
 end
 
@@ -58,19 +59,20 @@ end
 function _small_invs!(Mi, T, transposed::Bool, st, sz)
     n = size(T, 1)
     q = _schur_blocks!(st, sz, T, n)
+    z = zero(eltype(T))
     pos, ok = 0, true
     @inbounds for Jb in (transposed ? (1:1:q) : (q:-1:1)), Ib in (transposed ? (1:1:Jb) : (q:-1:Jb))
         i0, m, j0, p = st[Ib], sz[Ib], st[Jb], sz[Jb]
         if !transposed      # A = T_II, B = T_JJ'
-            A11 = T[i0, i0]; A21 = m == 2 ? T[i0+1, i0] : 0.0
-            A12 = m == 2 ? T[i0, i0+1] : 0.0; A22 = m == 2 ? T[i0+1, i0+1] : 0.0
-            B11 = T[j0, j0]; B21 = p == 2 ? T[j0, j0+1] : 0.0
-            B12 = p == 2 ? T[j0+1, j0] : 0.0; B22 = p == 2 ? T[j0+1, j0+1] : 0.0
+            A11 = T[i0, i0]; A21 = m == 2 ? T[i0+1, i0] : z
+            A12 = m == 2 ? T[i0, i0+1] : z; A22 = m == 2 ? T[i0+1, i0+1] : z
+            B11 = T[j0, j0]; B21 = p == 2 ? T[j0, j0+1] : z
+            B12 = p == 2 ? T[j0+1, j0] : z; B22 = p == 2 ? T[j0+1, j0+1] : z
         else                # A = T_II', B = T_JJ
-            A11 = T[i0, i0]; A21 = m == 2 ? T[i0, i0+1] : 0.0
-            A12 = m == 2 ? T[i0+1, i0] : 0.0; A22 = m == 2 ? T[i0+1, i0+1] : 0.0
-            B11 = T[j0, j0]; B21 = p == 2 ? T[j0+1, j0] : 0.0
-            B12 = p == 2 ? T[j0, j0+1] : 0.0; B22 = p == 2 ? T[j0+1, j0+1] : 0.0
+            A11 = T[i0, i0]; A21 = m == 2 ? T[i0, i0+1] : z
+            A12 = m == 2 ? T[i0+1, i0] : z; A22 = m == 2 ? T[i0+1, i0+1] : z
+            B11 = T[j0, j0]; B21 = p == 2 ? T[j0+1, j0] : z
+            B12 = p == 2 ? T[j0, j0+1] : z; B22 = p == 2 ? T[j0+1, j0+1] : z
         end
         k = m * p
         Ai = inv(_small_mat(A11, A21, A12, A22, B11, B21, B12, B22, m, p))
@@ -99,6 +101,7 @@ symmetric, mirrored as it is solved).
 function _lyap_tri!(X, T, Tt, Mi, transposed::Bool, st, sz)
     n = size(T, 1)
     q = _schur_blocks!(st, sz, T, n)
+    z = zero(eltype(X))
     pos = 0
     @inbounds if !transposed
         # Y_IJ = (C_IJ - sum_{K>I} T_IK Y_KJ - sum_{K>J} Y_IK T_JK') through
@@ -106,10 +109,10 @@ function _lyap_tri!(X, T, Tt, Mi, transposed::Bool, st, sz)
         for Jb in q:-1:1, Ib in q:-1:Jb
             i0, m, j0, p = st[Ib], sz[Ib], st[Jb], sz[Jb]
             R1 = X[i0, j0] - _cdot(Tt, i0, X, j0, i0 + m, n) - _cdot(X, i0, Tt, j0, j0 + p, n)
-            R2 = m == 2 ? X[i0+1, j0] - _cdot(Tt, i0 + 1, X, j0, i0 + m, n) - _cdot(X, i0 + 1, Tt, j0, j0 + p, n) : 0.0
-            R3 = p == 2 ? X[i0, j0+1] - _cdot(Tt, i0, X, j0 + 1, i0 + m, n) - _cdot(X, i0, Tt, j0 + 1, j0 + p, n) : 0.0
+            R2 = m == 2 ? X[i0+1, j0] - _cdot(Tt, i0 + 1, X, j0, i0 + m, n) - _cdot(X, i0 + 1, Tt, j0, j0 + p, n) : z
+            R3 = p == 2 ? X[i0, j0+1] - _cdot(Tt, i0, X, j0 + 1, i0 + m, n) - _cdot(X, i0, Tt, j0 + 1, j0 + p, n) : z
             R4 = m == 2 && p == 2 ?
-                 X[i0+1, j0+1] - _cdot(Tt, i0 + 1, X, j0 + 1, i0 + m, n) - _cdot(X, i0 + 1, Tt, j0 + 1, j0 + p, n) : 0.0
+                 X[i0+1, j0+1] - _cdot(Tt, i0 + 1, X, j0 + 1, i0 + m, n) - _cdot(X, i0 + 1, Tt, j0 + 1, j0 + p, n) : z
             pos = _small_apply!(X, Mi, pos, i0, j0, m, p, R1, R2, R3, R4)
         end
     else
@@ -118,10 +121,10 @@ function _lyap_tri!(X, T, Tt, Mi, transposed::Bool, st, sz)
         for Jb in 1:q, Ib in 1:Jb
             i0, m, j0, p = st[Ib], sz[Ib], st[Jb], sz[Jb]
             R1 = X[i0, j0] - _cdot(T, i0, X, j0, 1, i0 - 1) - _cdot(X, i0, T, j0, 1, j0 - 1)
-            R2 = m == 2 ? X[i0+1, j0] - _cdot(T, i0 + 1, X, j0, 1, i0 - 1) - _cdot(X, i0 + 1, T, j0, 1, j0 - 1) : 0.0
-            R3 = p == 2 ? X[i0, j0+1] - _cdot(T, i0, X, j0 + 1, 1, i0 - 1) - _cdot(X, i0, T, j0 + 1, 1, j0 - 1) : 0.0
+            R2 = m == 2 ? X[i0+1, j0] - _cdot(T, i0 + 1, X, j0, 1, i0 - 1) - _cdot(X, i0 + 1, T, j0, 1, j0 - 1) : z
+            R3 = p == 2 ? X[i0, j0+1] - _cdot(T, i0, X, j0 + 1, 1, i0 - 1) - _cdot(X, i0, T, j0 + 1, 1, j0 - 1) : z
             R4 = m == 2 && p == 2 ?
-                 X[i0+1, j0+1] - _cdot(T, i0 + 1, X, j0 + 1, 1, i0 - 1) - _cdot(X, i0 + 1, T, j0 + 1, 1, j0 - 1) : 0.0
+                 X[i0+1, j0+1] - _cdot(T, i0 + 1, X, j0 + 1, 1, i0 - 1) - _cdot(X, i0 + 1, T, j0 + 1, 1, j0 - 1) : z
             pos = _small_apply!(X, Mi, pos, i0, j0, m, p, R1, R2, R3, R4)
         end
     end

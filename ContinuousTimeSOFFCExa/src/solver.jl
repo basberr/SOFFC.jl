@@ -158,9 +158,10 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
+function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
-    code=nothing, engine=nothing, max_iter=200, tol=1e-6,
+    eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
+    code=nothing, engine=nothing, max_iter=200, tol=nothing,
     print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=false,
     scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
     guess=nothing, verbose::Bool=false,
@@ -171,11 +172,16 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     if engine === nothing
         e = Engine(prob; code=code, verbose=verbose, backend=backend, eval_on=eval_on,
-            codegen=codegen, use_cache=use_cache, cache_dir=cache_dir)
+            codegen=codegen, eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
     else
         # `prob` is what gets solved: its x0, P0 and parameter values go into the engine
         _check_engine_problem(prob, engine)
         e = _sync_engine!(engine, prob)
+    end
+    T = _eltype(e)
+    tol = tol === nothing ? (T === Float32 ? 1e-4 : 1e-6) : float(tol)
+    if linear_solver === :auto
+        linear_solver = _is_metal(e.model_backend) ? :sds : :mumps
     end
     # Zero gains and Σ = 0 give the gains no curvature (R ⊗ Σ): start instead from
     # the moments and Riccati gains completed along the guessed (or interior) controls.
@@ -309,10 +315,11 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     end
     # `RelaxBound` rather than MadNLP's `MakeParameter`: the latter deletes fixed
     # variables (an `xf` pin), which makes `resolve!` impossible.  The tight
-    # `bound_relax_factor` keeps pins exact to ~1e-18; 0 fails (log(0) barrier).
+    # `bound_relax_factor` keeps pins exact to ~1e-18 in Float64 (scaled in Float32).
+    brf = T === Float64 ? 1e-12 : Float64(max(T(tol), 10 * eps(T)))
     opts = Dict{Symbol,Any}(:max_iter => max_iter, :tol => tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
-        :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => 1e-12)
+        :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
     ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
     use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
@@ -328,7 +335,9 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             nothing
         end
         # Leave margin for MadNLP's refinement check on the full KKT system.
-        opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), _SWEEP_RTOL)
+        rtol_cap = T === Float64 ? _SWEEP_RTOL : 1e-5
+        opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), rtol_cap)
+        T === Float64 || haskey(kwargs, :sweep_tol) || (opts[:sweep_tol] = 1e-4)
         # MadNLP's inertia-free (and inertia-ignoring) regularisation adds a dual
         # delta_c with every delta_w.  That sends :sweeps to its direct fallback at every
         # such factorisation (no null space, so no projected CG).  This Jacobian
