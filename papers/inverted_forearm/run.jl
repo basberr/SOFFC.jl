@@ -32,15 +32,12 @@ backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:t
 # Simulation parameters
 #--------------------------
 Nruns = 100
-δmin, δmax, nδ = 0.05^4, 200.0^4, 100   # H = η/√δ: same noise range as the old H = η/δ² run on [0.05, 200]
-δgrid = :log # :log (uniform in log δ) or :cheb (Chebyshev–Lobatto in log δ: dense at both ends)
+δmin, δmax, nδ = 0.05^4, 200.0^4, 100
 COEFFS_DELTA = let (la, lb) = log10.((δmin, δmax))
-    lδ = δgrid == :cheb ?
-         sort((la + lb) / 2 .+ (lb - la) / 2 .* cos.((0:nδ-1) .* π ./ (nδ - 1))) :
-         collect(range(la, lb, length=nδ))
+    lδ = collect(range(la, lb, length=nδ))
     exp10.(lδ) # δ values of the sweep (evolution figure)
 end
-DELTA_TRAJ = [2.0^4, 1.0, 0.5^4]          # 3 δ levels shown in the trajectory figure (old 2, 1, 0.5)
+DELTA_TRAJ = [2.0^4, 1.0, 0.5^4] # Three δ levels shown in the trajectory figure
 Ndisc = length(COEFFS_DELTA)
 
 #--------------------------
@@ -74,7 +71,7 @@ soffc = build_soffc(ocp, fun, backend;
     problem_name=problem_name)
 
 options = (;
-    save_inifile=true,
+    save_inifile=false,
     nlp_scaling=true,
     autoscale=false,
     tol=1e-10)
@@ -108,39 +105,16 @@ plot_trajectories(reverse(list_traj), reverse(list_soffc))
 #--------- FOR EVOLUTION OF PARAMS ------#
 #----------------------------------------#
 
-# Monte-Carlo counterpart of unorm_cl (check only)
-function unorm_cl_mc(soffc, traj; itp_type=:cubicspline)
-    (; nx, nu) = soffc.ocp.dim
-    t = soffc.sol.t
-    ts = traj.t
-    trials = findall(isfinite, traj.costs)
-    isempty(trials) && return NaN
-    # L held as the NLP scheme does, like simulate!(...; force_discretization=true)
-    Ltype, Ldata = ContinuousTimeSOFFC._input_itp(soffc.discretization, true, itp_type)
-    L_itp = ContinuousTimeSOFFC.create_interp(t, Ldata(reshape(reduce(hcat, soffc.lqg.L), nu * nx, :)); type=Ltype)
-    x_itp = ContinuousTimeSOFFC.create_interp(t, soffc.sol.x[1:nx, :]; type=itp_type)
-    xols = ContinuousTimeSOFFC.get_interp(x_itp, ts)   # nx × Ns
-    return mean(1:length(ts)) do k
-        Lk = reshape(ContinuousTimeSOFFC.get_interp(L_itp, ts[k]), nu, nx)
-        sqrt(mean(sum(abs2, Lk * (traj.x̂s[:, k, i] .- xols[:, k])) for i in trials))
-    end
-end
-
 #----- Varying δ -----#
-
-CHECK_MC = false   # also simulate: Monte-Carlo u^cl and expected cost (dotted lines in B and D)
 
 filename_δ = path * "/results_δ.jld2"
 
 list_δ = COEFFS_DELTA
 list_unorm_ol = fill(NaN, Ndisc)
 list_unorm_cl = fill(NaN, Ndisc)
-list_unorm_cl_mc = fill(NaN, Ndisc)
 list_Lnorm = fill(NaN, Ndisc)
 list_Lpos = fill(NaN, Ndisc)
 list_costs = fill(NaN, Ndisc)
-list_costs_mc = fill(NaN, Ndisc)       # Monte-Carlo expected cost
-list_costs_mc_se = fill(NaN, Ndisc)    # its standard error
 list_solved = falses(Ndisc)
 
 for (i, δ) in enumerate(list_δ)
@@ -159,22 +133,11 @@ for (i, δ) in enumerate(list_δ)
         list_Lnorm[i] = m.Lnorm
         list_Lpos[i] = m.Lpos
         list_costs[i] = m.cost
-
-        if CHECK_MC
-            try
-                @time list_costs_mc[i], list_costs_mc_se[i] =
-                    simulate!(traj, soffc; force_discretization=true, cost_approx=false)
-                list_unorm_cl_mc[i] = unorm_cl_mc(soffc, traj)
-            catch e
-                @warn "Monte-Carlo check failed at δ = $δ" exception = e
-            end
-            @show list_unorm_cl[i] list_unorm_cl_mc[i] list_costs[i] list_costs_mc[i]
-        end
     else
         @warn "Inverted forearm: SOFFC did not converge at δ = $δ. The next point starts from the SOOC solution."
     end
 
-    @save filename_δ list_δ list_unorm_ol list_unorm_cl list_unorm_cl_mc list_Lnorm list_Lpos list_costs list_costs_mc list_costs_mc_se list_solved
+    @save filename_δ list_δ list_unorm_ol list_unorm_cl list_Lnorm list_Lpos list_costs list_solved
 end
 any(list_solved) || error("Inverted forearm: no delayed-sensing sweep points converged.")
 

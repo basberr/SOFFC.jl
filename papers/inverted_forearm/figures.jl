@@ -84,7 +84,7 @@ end
 
 
 """
-    plot_evolution(; gain=:full, show_mc=true, show_limits=true, show_fullobs=true)
+    plot_evolution(; gain=:full, show_limits=true, show_fullobs=true)
 
 Metrics vs √δ from `results_δ.jld2`. `gain=:full` plots ‖L(t)‖_F in panel C,
 `gain=:pos` the position gain ‖L(t)[:, 1]‖ only. `show_limits` adds the limits
@@ -92,7 +92,7 @@ of the sweep from `results_limits.jld2` (if present): SOOC (δ → 0, dashed) an
 full information (δ → ∞, dotted). `show_fullobs` adds the same sweep with
 full observation from `results_δ_fullobs.jld2` (if present), in light grey.
 """
-function plot_evolution(; gain=:full, show_mc=true, show_limits=true, show_fullobs=true)
+function plot_evolution(; gain=:full, show_limits=true, show_fullobs=true)
 
     path = @__DIR__
 
@@ -106,9 +106,6 @@ function plot_evolution(; gain=:full, show_mc=true, show_limits=true, show_fullo
     list_Lnorm = solved_values(data, data["list_Lnorm"])
     list_Lpos = solved_values(data, data["list_Lpos"])
     list_costs = solved_values(data, data["list_costs"])
-    nanvec = fill(NaN, length(list_δ))
-    list_unorm_cl_mc = solved_values(data, get(data, "list_unorm_cl_mc", nanvec))
-    list_costs_mc = solved_values(data, get(data, "list_costs_mc", nanvec))
     sq_δ = sqrt.(list_δ)   # x axis: √δ (H = η/√δ)
 
     size_cm = (14, 12)
@@ -183,14 +180,6 @@ function plot_evolution(; gain=:full, show_mc=true, show_limits=true, show_fullo
     isempty(leg_el) || Legend(fig[3, 1:2], leg_el, leg_lab;
         orientation=:horizontal, nbanks=length(leg_el) > 2 ? 2 : 1, framevisible=false,
         labelsize=9, patchsize=(18, 10), colgap=20, rowgap=0)
-
-    # Monte Carlo: grey thin, drawn on top of the theory (z-shift); failed simulations are NaN → gaps
-    for (ax, y, pos) in ((ax12, list_unorm_cl_mc, :rb), (ax22, list_costs_mc, :rt))
-        show_mc && any(isfinite, y) || continue
-        l = lines!(ax, sq_δ, y; linewidth=1, color=:grey60, label=L"\text{Monte Carlo}")
-        translate!(l, 0, 0, 1)
-        axislegend(ax; position=pos, framecolor=:white, labelsize=8, patchsize=(10, 10), rowgap=-2)
-    end
 
     for (label, layout) in zip(["A", "B", "C", "D"], [ga, gb, gc, gd])
         Label(layout[1, 1, TopLeft()], label;
