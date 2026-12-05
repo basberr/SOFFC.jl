@@ -261,7 +261,7 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
     # default) is left to Exa, which then applies its own warm-start barrier.
     barrier = opts.mu_adaptive ?
               (barrier=MadNLP.QualityFunctionUpdate(mu_init=opts.warm_start ? 1e-8 : 1e-2),) : (;)
-    sol = CTE.solve(prob; backend=b.device, eval_on=b.eval_on,
+    sol = CTE.solve(prob; backend=b.device, eval_on=b.eval_on, eltype=b.eltype,
         linear_solver=b.linear_solver, autoscale=autoscale,
         max_iter=opts.max_iter, tol=opts.tol, nlp_scaling=opts.nlp_scaling,
         warm_start=opts.warm_start ? true : nothing,

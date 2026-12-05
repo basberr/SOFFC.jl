@@ -67,6 +67,7 @@ backends, as the ExaModels path traces the user functions itself.
 | `linear_solver` | MadNLP linear solver symbol: `:mumps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (GPU, `using CUDA, MadNLPGPU` loaded first) |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
+| `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
 | `formulation` | SOFFC only. `:cost_to_go` (default) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Under `noise_order = 0` the two formulations have the same optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields. |
 | `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
@@ -88,15 +89,16 @@ Base.@kwdef struct ExaBackend <: AbstractBackend
     linear_solver::Symbol = :mumps
     device::Any = nothing
     eval_on::Symbol = :auto
+    eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing
     formulation::Symbol = :cost_to_go
     noise_order::Int = 0
     cross_terms::Bool = false
     kwargs::NamedTuple = (;)
 end
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
-    ExaBackend(linear_solver, device, eval_on, formulation, noise_order, false, kwargs)
+    ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
 ExaBackend(b::ExaBackend; kw...) =
-    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on,
+    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
         formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs, kw...)
 
 # Error of a solve with a backend whose package extension is not loaded (the
@@ -114,9 +116,17 @@ const HSL_SOLVERS = (:ma27, :ma57, :ma77, :ma86, :ma97)
 # Implemented by ext/HSL_jllExt.jl as `_ipopt_hsllib(::Nothing)` (called with `nothing`)
 _ipopt_hsllib(::Any) = error("linear_solver = :maXX with Ipopt needs HSL: `import HSL_jll` first.")
 
-# Implemented by ext/MadNLPHSLExt.jl
+# Implemented by ext/MadNLPHSLExt.jl (MadNLP <= 0.11); in MadNLP >= 0.12 HSL is built in.
 _madnlp_hsl_solver(::Val{S}) where {S} =
     error("linear_solver = :$S with MadNLP needs HSL: `import MadNLPHSL` first.")
+
+if isdefined(MadNLP, :Ma97Solver)
+    _madnlp_hsl_solver(::Val{:ma27}) = MadNLP.Ma27Solver
+    _madnlp_hsl_solver(::Val{:ma57}) = MadNLP.Ma57Solver
+    _madnlp_hsl_solver(::Val{:ma77}) = MadNLP.Ma77Solver
+    _madnlp_hsl_solver(::Val{:ma86}) = MadNLP.Ma86Solver
+    _madnlp_hsl_solver(::Val{:ma97}) = MadNLP.Ma97Solver
+end
 
 """
     _madnlp_linear_solver(s::Symbol) -> MadNLP linear-solver type
@@ -128,8 +138,19 @@ function _madnlp_linear_solver(s::Symbol)
     error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, or one of $(HSL_SOLVERS)).")
 end
 
-# Solver-specific MadNLP options; the :ma97 method lives in ext/MadNLPHSLExt.jl.
+# Solver-specific MadNLP options; for MadNLP <= 0.11 the :ma97 method lives in ext/MadNLPHSLExt.jl.
 _madnlp_ls_options!(::Val, model) = nothing
+if isdefined(MadNLP, :Ma97Solver)
+    const MA97_NUM_THREADS = Ref{Int}(clamp(Sys.CPU_THREADS ÷ 2 + 1, 1, 8))
+    function _madnlp_ls_options!(::Val{:ma97}, model)
+        JuMP.set_attribute(model, "ma97_order", MadNLP.METIS)
+        JuMP.set_attribute(model, "ma97_scaling", MadNLP.MC64)
+        JuMP.set_attribute(model, "ma97_u", 1e-2)
+        JuMP.set_attribute(model, "ma97_umax", 1e-1)
+        JuMP.set_attribute(model, "ma97_num_threads", MA97_NUM_THREADS[])
+        @info "ma97_num_threads = " * string(MA97_NUM_THREADS[])
+    end
+end
 function _madnlp_ls_options!(::Val{:mumps}, model)
     JuMP.set_attribute(model, "mumps_mem_percent", 2000)
     JuMP.set_attribute(model, "mumps_permuting_scaling", 7)

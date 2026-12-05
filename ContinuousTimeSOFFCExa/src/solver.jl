@@ -38,19 +38,37 @@ const _MUMPS_DEFAULTS = Dict{Symbol,Any}(
     :mumps_pivtolmax => 1e-1,
 )
 
-# Hooks filled in by ext/MadNLPHSLExt.jl: HSL needs a licence, so MadNLPHSL is a
-# weak dependency.  Dispatching on a `Val` lets the extension ADD methods.
+# Hooks filled in by ext/MadNLPHSLExt.jl (MadNLP <= 0.11): HSL needs a licence,
+# so MadNLPHSL is a weak dependency.  In MadNLP >= 0.12 HSL is built into MadNLP.
 _ext_ls(::Val) = nothing
 _ext_defaults(::Val) = nothing
 _ext_hsl_functional(::Val) = false
 
+_builtin_hsl() = isdefined(MadNLP, :Ma97Solver) && isdefined(MadNLP, :HSL)
+
+function _solver_defaults(sym::Symbol)
+    ext = _ext_defaults(Val(sym))
+    ext === nothing || return ext
+    if sym === :ma97 && _builtin_hsl()
+        return Dict{Symbol,Any}(
+            :ma97_order => MadNLP.METIS,
+            :ma97_scaling => MadNLP.MC64,
+            :ma97_u => 1e-8,
+            :ma97_umax => 1e-4,
+            :ma97_num_threads => Threads.nthreads(),
+        )
+    end
+    nothing
+end
+
 """
     hsl_functional() -> Bool
 
-`false` unless MadNLPHSL is loaded AND the linked `HSL_jll` is a licensed build.
+`false` unless HSL is available (built into MadNLP >= 0.12, or via `MadNLPHSL` on
+MadNLP <= 0.11) AND the linked `HSL_jll` is a licensed build.
 The registry's stub does not always error: its `ma57` returns a wrong answer.
 """
-hsl_functional() = _ext_hsl_functional(Val(:madnlphsl))
+hsl_functional() = _builtin_hsl() ? MadNLP.HSL.LIBHSL_isfunctional() : _ext_hsl_functional(Val(:madnlphsl))
 
 function _ls(sym::Symbol)
     sym === :mumps && return MadNLP.MumpsSolver
@@ -59,12 +77,21 @@ function _ls(sym::Symbol)
     sym === :cholmod && return MadNLP.CHOLMODSolver
     sym === :lapack && return MadNLP.LapackCPUSolver
     sym === :sweeps && return SweepSolver
-    sym === :cudss && return _gpu_ls(:CUDSSSolver)
+    sym === :cudss && return (isdefined(MadNLP, :CUDSSSolver) ? MadNLP.CUDSSSolver : _gpu_ls(:CUDSSSolver))
+    sym === :accelerate && isdefined(MadNLP, :AccelerateSolver) && return MadNLP.AccelerateSolver
+    sym === :sds && isdefined(MadNLP, :SDSSolver) && return MadNLP.SDSSolver
+    if _builtin_hsl()
+        sym === :ma27 && return MadNLP.Ma27Solver
+        sym === :ma57 && return MadNLP.Ma57Solver
+        sym === :ma77 && return MadNLP.Ma77Solver
+        sym === :ma86 && return MadNLP.Ma86Solver
+        sym === :ma97 && return MadNLP.Ma97Solver
+    end
     t = _ext_ls(Val(sym))
     t === nothing || return t
     error("unknown linear_solver :$sym" *
-          (sym in (:ma27, :ma57, :ma86, :ma97) ?
-           "  -- HSL symbols need `using MadNLPHSL` and a LICENSED HSL_jll" : ""))
+          (sym in (:ma27, :ma57, :ma77, :ma86, :ma97) ?
+           "  -- HSL symbols need `using MadNLPHSL` (MadNLP <= 0.11) and a LICENSED HSL_jll" : ""))
 end
 
 "Look a GPU linear solver up in a loaded MadNLPGPU, by name, without depending on it."
@@ -131,9 +158,10 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
+function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
-    code=nothing, engine=nothing, max_iter=200, tol=1e-6,
+    eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
+    code=nothing, engine=nothing, max_iter=200, tol=nothing,
     print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=false,
     scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
     guess=nothing, verbose::Bool=false,
@@ -144,11 +172,16 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     if engine === nothing
         e = Engine(prob; code=code, verbose=verbose, backend=backend, eval_on=eval_on,
-            codegen=codegen, use_cache=use_cache, cache_dir=cache_dir)
+            codegen=codegen, eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
     else
         # `prob` is what gets solved: its x0, P0 and parameter values go into the engine
         _check_engine_problem(prob, engine)
         e = _sync_engine!(engine, prob)
+    end
+    T = _eltype(e)
+    tol = tol === nothing ? (T === Float32 ? 1e-4 : 1e-6) : float(tol)
+    if linear_solver === :auto
+        linear_solver = _is_metal(e.model_backend) ? :sds : :mumps
     end
     # Zero gains and Σ = 0 give the gains no curvature (R ⊗ Σ): start instead from
     # the moments and Riccati gains completed along the guessed (or interior) controls.
@@ -260,8 +293,11 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     end
     # MA97 on the full KKT: the structural pivot order, unless the caller chose an
     # ordering (kktorder.jl; MA97's own METIS analysis is slow on these KKTs)
+    pairing = nothing
+    use_kkt_ordering = false
     if lsym === :ma97 && structural_order && !haskey(kwargs, :ma97_order) &&
-       _structural_ma97_available()
+       !haskey(kwargs, :kkt_ordering) &&
+       (_has_kkt_ordering() && hsl_functional() || _structural_ma97_available())
         pairing = try
             _kkt_pairing(e, sweep_layout(e))
         catch err
@@ -269,16 +305,24 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             @debug "no structural pairing: $(sprint(showerror, err))"
             nothing
         end
-        pairing === nothing || (ls = StructuralMa97)
+        if pairing !== nothing
+            if _has_kkt_ordering() && _builtin_hsl()
+                use_kkt_ordering = true
+            elseif _structural_ma97_available()
+                ls = StructuralMa97
+            end
+        end
     end
     # `RelaxBound` rather than MadNLP's `MakeParameter`: the latter deletes fixed
     # variables (an `xf` pin), which makes `resolve!` impossible.  The tight
-    # `bound_relax_factor` keeps pins exact to ~1e-18; 0 fails (log(0) barrier).
+    # `bound_relax_factor` keeps pins exact to ~1e-18 in Float64 (scaled in Float32).
+    brf = T === Float64 ? 1e-12 : Float64(max(T(tol), 10 * eps(T)))
     opts = Dict{Symbol,Any}(:max_iter => max_iter, :tol => tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
-        :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => 1e-12)
+        :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
     ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
+    use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
     if ls === SweepSolver
         opts[:sweep_layout] = sweep_layout(e)
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
@@ -291,7 +335,9 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             nothing
         end
         # Leave margin for MadNLP's refinement check on the full KKT system.
-        opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), _SWEEP_RTOL)
+        rtol_cap = T === Float64 ? _SWEEP_RTOL : 1e-5
+        opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), rtol_cap)
+        T === Float64 || haskey(kwargs, :sweep_tol) || (opts[:sweep_tol] = 1e-4)
         # MadNLP's inertia-free (and inertia-ignoring) regularisation adds a dual
         # delta_c with every delta_w.  That sends :sweeps to its direct fallback at every
         # such factorisation (no null space, so no projected CG).  This Jacobian
@@ -303,7 +349,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             (opts[:jacobian_regularization_value] = 0.0)
     end
     if lsym !== nothing
-        ext = _ext_defaults(Val(lsym))
+        ext = _solver_defaults(lsym)
         ext === nothing || merge!(opts, ext)
     end
     merge!(opts, _warm_opts(warm_start, mu_init, tol))

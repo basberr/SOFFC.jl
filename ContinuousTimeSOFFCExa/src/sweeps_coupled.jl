@@ -39,7 +39,7 @@
 # order is unchanged; a factorisation costs nw more D solves each way per stage.
 # =============================================================================
 
-mutable struct _Coupled
+mutable struct _Coupled{T}
     np::Int
     # per stage, the stored entries of D_b that E can hold (P rows x P and Σ variables,
     # Σ rows x Σ variables): local row (1:2np, [P; Σ]), local column, nzval position,
@@ -48,13 +48,13 @@ mutable struct _Coupled
     ep::Vector{Vector{Int}}; ek::Vector{Vector{Int8}}
     # this factorisation's Woodbury terms, per stage
     R::Vector{Vector{Int}}                  # E's nonzero local rows
-    V::Vector{Matrix{Float64}}              # E[R, :]                (r x 2np)
-    Z::Vector{Matrix{Float64}}              # D0^-1 U                (2np x r)
-    Zt::Vector{Matrix{Float64}}             # D0^-T V'               (2np x r)
-    F::Vector{LU{Float64,Matrix{Float64},Vector{LinearAlgebra.BlasInt}}}   # LU of I + V Z
+    V::Vector{Matrix{T}}                    # E[R, :]                (r x 2np)
+    Z::Vector{Matrix{T}}                    # D0^-1 U                (2np x r)
+    Zt::Vector{Matrix{T}}                   # D0^-T V'               (2np x r)
+    F::Vector{LU{T,Matrix{T},Vector{LinearAlgebra.BlasInt}}}   # LU of I + V Z
     # per chunk of stages: Lyapunov buffers, tP, tS, a row mark, a local vector, scratch
-    fb::Vector{Tuple{_PartBuf,Vector{Float64},Vector{Float64},Vector{Int},Vector{Float64},Vector{Float64}}}
-    tP::Vector{Float64}; tS::Vector{Float64}; loc::Vector{Float64}; w::Vector{Float64}
+    fb::Vector{Tuple{_PartBuf{T},Vector{T},Vector{T},Vector{Int},Vector{T},Vector{T}}}
+    tP::Vector{T}; tS::Vector{T}; loc::Vector{T}; w::Vector{T}
     # all of J_zz, for the refinement
     rank::Int                               # sum of r over the stages, last factorisation
     rmax::Int                               # a stage with more rows than this goes direct
@@ -64,13 +64,13 @@ mutable struct _Coupled
     ue::Vector{Tuple{Vector{Int32},Vector{Int32},Vector{Int}}}
     ve::Vector{Tuple{Vector{Int32},Vector{Int32},Vector{Int}}}
     de::Vector{Tuple{Vector{Int32},Vector{Int32},Vector{Int}}}
-    Y::Vector{Matrix{Float64}}              # D^-1 U                 (2np x nw)
-    Yt::Vector{Matrix{Float64}}             # D^-T V'                (2np x nw)
-    SW::Vector{LU{Float64,Matrix{Float64},Vector{LinearAlgebra.BlasInt}}}   # LU of D_W - V Y
-    ww::Vector{Float64}                     # solve scratch, nw
+    Y::Vector{Matrix{T}}                    # D^-1 U                 (2np x nw)
+    Yt::Vector{Matrix{T}}                   # D^-T V'                (2np x nw)
+    SW::Vector{LU{T,Matrix{T},Vector{LinearAlgebra.BlasInt}}}   # LU of D_W - V Y
+    ww::Vector{T}                           # solve scratch, nw
 end
 
-function _Coupled(S::SweepSolver)
+function _Coupled(S::SweepSolver{T}) where {T}
     L, csc, np, M = S.L, S.csc, S.L.np, S.L.M
     er = [Int32[] for _ in 1:M]; ec = [Int32[] for _ in 1:M]
     ep = [Int[] for _ in 1:M]; ek = [Int8[] for _ in 1:M]
@@ -104,13 +104,13 @@ function _Coupled(S::SweepSolver)
             end
         end
     end
-    emptyLU = lu!(zeros(0, 0))
-    _Coupled(np, er, ec, ep, ek, [Int[] for _ in 1:M], [zeros(0, 2np) for _ in 1:M],
-        [zeros(2np, 0) for _ in 1:M], [zeros(2np, 0) for _ in 1:M], fill(emptyLU, M),
-        Tuple{_PartBuf,Vector{Float64},Vector{Float64},Vector{Int},Vector{Float64},Vector{Float64}}[],
-        zeros(np), zeros(np), zeros(2np), zeros(2np), 0, np,
-        nw, ue, ve, de, [zeros(2np, nw) for _ in 1:(nw > 0 ? M : 0)],
-        [zeros(2np, nw) for _ in 1:(nw > 0 ? M : 0)], fill(emptyLU, nw > 0 ? M : 0), zeros(nw))
+    emptyLU = lu!(zeros(T, 0, 0))
+    _Coupled{T}(np, er, ec, ep, ek, [Int[] for _ in 1:M], [zeros(T, 0, 2np) for _ in 1:M],
+        [zeros(T, 2np, 0) for _ in 1:M], [zeros(T, 2np, 0) for _ in 1:M], fill(emptyLU, M),
+        Tuple{_PartBuf{T},Vector{T},Vector{T},Vector{Int},Vector{T},Vector{T}}[],
+        zeros(T, np), zeros(T, np), zeros(T, 2np), zeros(T, 2np), 0, np,
+        nw, ue, ve, de, [zeros(T, 2np, nw) for _ in 1:(nw > 0 ? M : 0)],
+        [zeros(T, 2np, nw) for _ in 1:(nw > 0 ? M : 0)], fill(emptyLU, nw > 0 ? M : 0), zeros(T, nw))
 end
 
 # E's value at entry k of stage b
@@ -193,7 +193,8 @@ function _coupled_stage!(S::SweepSolver, cp::_Coupled, b, B::_PartBuf, tP, tS, m
     r > cp.rmax && return false
     x, y = B.dx, B.res                   # KKT-length scratch
     if r > 0
-        size(cp.V[b]) == (r, 2np) || (cp.V[b] = zeros(r, 2np); cp.Z[b] = zeros(2np, r); cp.Zt[b] = zeros(2np, r))
+        T = eltype(S.csc)
+        size(cp.V[b]) == (r, 2np) || (cp.V[b] = zeros(T, r, 2np); cp.Z[b] = zeros(T, 2np, r); cp.Zt[b] = zeros(T, 2np, r))
         V, Z, Zt = cp.V[b], cp.Z[b], cp.Zt[b]
         fill!(V, 0.0)
         @inbounds for k in eachindex(cp.ep[b])
@@ -228,7 +229,7 @@ function _coupled_stage!(S::SweepSolver, cp::_Coupled, b, B::_PartBuf, tP, tS, m
         _dloc!(view(Y, :, j), S, cp, b, B, x, tP, tS, w, false)
         _dloc!(view(Yt, :, j), S, cp, b, B, x, tP, tS, w, true)
     end
-    SW = zeros(nw, nw)
+    SW = zeros(eltype(S.csc), nw, nw)
     @inbounds for k in eachindex(dp); SW[dr[k], dc[k]] += nz[dp[k]]; end
     @inbounds for k in eachindex(vp), j in 1:nw
         SW[vr[k], j] -= nz[vp[k]] * Y[vc[k], j]
@@ -240,12 +241,12 @@ function _coupled_stage!(S::SweepSolver, cp::_Coupled, b, B::_PartBuf, tP, tS, m
 end
 
 "The Woodbury terms of every stage, on the factorisation's chunks of stages `bM`."
-function _coupled_factor!(S::SweepSolver, bM::Vector{Int})
-    cp, L = S.cpl::_Coupled, S.L
+function _coupled_factor!(S::SweepSolver{T}, bM::Vector{Int}) where {T}
+    cp, L = S.cpl::_Coupled{T}, S.L
     nch = length(bM) - 1
     np = cp.np
-    length(cp.fb) == nch || (cp.fb = [(_PartBuf(np, L.nx, L.n), zeros(np), zeros(np),
-                                          zeros(Int, 2np), zeros(2np), zeros(2np)) for _ in 1:nch])
+    length(cp.fb) == nch || (cp.fb = [(_PartBuf(T, np, L.nx, L.n), zeros(T, np), zeros(T, np),
+                                          zeros(Int, 2np), zeros(T, 2np), zeros(T, 2np)) for _ in 1:nch])
     ok = fill(true, L.M)
     fb = cp.fb
     # (Threads, not Polyester: once per factorisation, and @batch cannot lift this body)

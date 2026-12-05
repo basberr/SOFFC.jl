@@ -216,7 +216,8 @@ function _closed_loop_domain(e::Engine)
         hit = get(want, (I[n], J[n]), nothing)
         hit === nothing || push!(ent[hit[3]], (n, hit[1], hit[2]))
     end
-    vals = zeros(e.nnzj)
+    T = _eltype(e)
+    vals = zeros(T, e.nnzj)
     G = zeros(nx, nx)
     psd = _noise1(e.prob)
     np = e.npx
@@ -224,8 +225,8 @@ function _closed_loop_domain(e::Engine)
     buf2 = zeros(np)
     # the oracle's own arrays when it runs on a device (KA.allocate: an Array on KA.CPU)
     dev = e.backend !== nothing
-    vd = dev ? KA.allocate(e.backend, Float64, e.nvar) : nothing
-    jd = dev ? KA.allocate(e.backend, Float64, e.nnzj) : nothing
+    vd = dev ? KA.allocate(e.backend, T, e.nvar) : nothing
+    jd = dev ? KA.allocate(e.backend, T, e.nnzj) : nothing
     function psd_ok(X)
         all(isfinite, X) || return false
         eigmin(Symmetric(X)) >= -1e-8 * max(tr(X), 0.0)
@@ -244,9 +245,9 @@ function _closed_loop_domain(e::Engine)
             end
         end
         if dev
-            copyto!(vd, v); jacobian!(jd, vd, e); copyto!(vals, jd)
+            copyto!(vd, T.(v)); jacobian!(jd, vd, e); copyto!(vals, jd)
         else
-            jacobian!(vals, v, e)
+            jacobian!(vals, T === Float64 ? v : T.(v), e)
         end
         for b in 1:M
             fill!(G, 0.0)
@@ -397,11 +398,15 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
 
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
+    T = _eltype(e)
     core = e.model_backend === nothing ?
-           ExaModels.ExaCore(concrete=Val(true)) :
-           ExaModels.ExaCore(concrete=Val(true), backend=e.model_backend)
-    core, vv = ExaModels.add_var(core, e.nvar; start=sv, lvar=lv, uvar=uv)
-    core, con = ExaModels.add_con(core, e.ncon; lcon=0.0, ucon=0.0)
+           ExaModels.ExaCore(T; concrete=Val(true)) :
+           ExaModels.ExaCore(T; concrete=Val(true), backend=e.model_backend)
+    core, vv = ExaModels.add_var(core, e.nvar;
+        start=T === Float64 ? sv : T.(sv),
+        lvar=T === Float64 ? lv : T.(lv),
+        uvar=T === Float64 ? uv : T.(uv))
+    core, con = ExaModels.add_con(core, e.ncon; lcon=zero(T), ucon=zero(T))
     # `adapt = Val(true)` when a device model is evaluated on the host: ExaModels
     # then hands the callbacks host copies and copies the values back.
     host_eval = e.backend === nothing && e.model_backend !== nothing
@@ -423,10 +428,10 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     end
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,
-        f=inside === nothing ? (v -> obj_val(v, e)) : (v -> inside(v) ? obj_val(v, e) : Inf),
+        f=inside === nothing ? (v -> obj_val(v, e)) : (v -> inside(v) ? obj_val(v, e) : T(Inf)),
         (grad!)=(g, v) -> obj_grad!(g, v, e),
-        (hess!)=(vals, v) -> obj_hess!(vals, v, e, 1.0),
-        (hvp!)=(Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, 1.0),
+        (hess!)=(vals, v) -> obj_hess!(vals, v, e, one(T)),
+        (hvp!)=(Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, one(T)),
         nnzh=length(obj_rows), hess_rows=obj_rows, hess_cols=obj_cols,
         adapt=Val(host_eval))
     core = ExaModels.objective(core, obj_oracle)

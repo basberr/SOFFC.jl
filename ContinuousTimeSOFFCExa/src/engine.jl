@@ -16,7 +16,7 @@
 #     rS    vech(S  + dt*flowS)         -vech(S_{t+1})   (s_N or the constant at t = M)
 #     rtf   tf_t                        -tf_{t-1}        (the clock at t = 1)
 
-struct Engine{P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT<:AbstractVector{Float64},VI,R}
+struct Engine{T<:AbstractFloat,P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT<:AbstractVector{T},VI,R}
     prob::P
     code::C
     backend::B          # where the oracle runs (`nothing` = Polyester)
@@ -30,7 +30,7 @@ struct Engine{P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT<:AbstractVector{
     nrow::Int
     nvar::Int
     ncon::Int
-    dtau::Float64       # the kernel step: physical dt when fixed, 1/(N-1) when free
+    dtau::T             # the kernel step: physical dt when fixed, 1/(N-1) when free
     hasP::Bool
     hasW::Bool
     nnzj_sch::Int
@@ -50,9 +50,9 @@ struct Engine{P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT<:AbstractVector{
     # Kernel parameters [ dtau | tau | p... | sP... | sS... ] in a Ref, so values
     # can be overwritten without rebuilding; read by constraints AND objective.
     par::R
-    x0c::Vector{Float64}
-    p0c::Vector{Float64}
-    sTc::Vector{Float64}
+    x0c::Vector{T}
+    p0c::Vector{T}
+    sTc::Vector{T}
     model_backend::Any  # where the ExaModel (and so MadNLP) lives
     # Objective work arrays on the oracle's backend: one stage cost per lane, the
     # Hessian values for `obj_hprod!`, and the stage/terminal Hessian stencils.
@@ -63,6 +63,9 @@ struct Engine{P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT<:AbstractVector{
     opr::VI
     opc::VI
 end
+
+_eltype(::Engine{T}) where {T} = T
+_is_metal(backend) = backend !== nothing && nameof(typeof(backend)) === :MetalBackend
 
 # From KernelAbstractions 0.10, `KA.CPU()` is PoCL: its kernels go through
 # GPUCompiler like a device's, so their arguments must be isbits there too.
@@ -79,8 +82,8 @@ function _to_backend(backend, v::Vector{T}) where {T}
     d
 end
 
-Base.show(io::IO, e::Engine) = print(io,
-    "Engine(:", kind_of(e.prob), " N=", e.prob.data.N, " nvar=", e.nvar,
+Base.show(io::IO, e::Engine{T}) where {T} = print(io,
+    "Engine{", T, "}(:", kind_of(e.prob), " N=", e.prob.data.N, " nvar=", e.nvar,
     " ncon=", e.ncon, " node=", e.nnode, " flow=", e.nflow,
     e.otail == 0 ? "" : " S_N=var",
     e.oclk == 0 ? "" : " tf=var",
@@ -110,6 +113,7 @@ numerical parameter values may differ.
 function Engine(prob::AbstractOptimalControlProblem;
     code::Union{Nothing,NodeCode}=nothing,
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
+    eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
     d = prob.data
     _check_initial_state_box(d.x0, d.x_lb, d.x_ub)
@@ -118,6 +122,9 @@ function Engine(prob::AbstractOptimalControlProblem;
     eval_on in (:auto, :device, :host) ||
         error("eval_on must be :auto, :device or :host, got :$eval_on")
     model_backend = backend
+    T = eltype === nothing ? (_is_metal(model_backend) ? Float32 : Float64) : eltype
+    _is_metal(model_backend) && T === Float64 &&
+        error("Apple Metal does not support Float64; pass `eltype = Float32` (or omit `eltype` to default to Float32 on Metal).")
     eval_on === :host && (backend = nothing)
     ondevice = _compiles_kernels(backend)
     # A RuntimeGeneratedFunction is not isbits, so a device forces `:eval`.
@@ -129,7 +136,7 @@ function Engine(prob::AbstractOptimalControlProblem;
         error("ExaModels' KernelAbstractions extension is not loaded, so the device " *
               "Hessian methods that carry the objective were not defined.")
     cd = code === nothing ?
-         build_node_code(prob; verbose=verbose, codegen=cg, use_cache=use_cache,
+         build_node_code(prob; verbose=verbose, codegen=cg, eltype=T, use_cache=use_cache,
              cache_dir=cache_dir) : code
     if ondevice
         strat = get(cd.times, :strategy, :rgf)
@@ -182,26 +189,26 @@ function Engine(prob::AbstractOptimalControlProblem;
     oclk = cd.ntf > 0 ? M * cd.nnode + ntv : 0
     nclk = cd.ntf > 0 ? 1 : 0
 
-    x0c = collect(float(d.x0))
-    p0c = hasP ? pack_vech(float.(d.P0)) : Float64[]
-    sTc = _covariance(prob) ? zeros(np) : hasW ? pack_vech(qc === nothing ? _qf_at(prob, d.x0) : qc) : Float64[]
+    x0c = Vector{T}(d.x0)
+    p0c = hasP ? Vector{T}(pack_vech(float.(d.P0))) : T[]
+    sTc = _covariance(prob) ? zeros(T, np) : hasW ? Vector{T}(pack_vech(qc === nothing ? _qf_at(prob, d.x0) : qc)) : T[]
     x0d, p0d, sTd = _to_backend(backend, x0c), _to_backend(backend, p0c),
                     _to_backend(backend, sTc)
     nsc = (hasP ? np : 0) + (hasW ? np : 0)       # the scales, initialised to 1
-    par = Ref(SVector{2 + _npar(d) + nsc,Float64}(
-        _kernel_step(d), 0.0, (_npar(d) == 0 ? () : Tuple(values(d.params)))...,
-        ntuple(_ -> 1.0, nsc)...))
+    par = Ref(SVector{2 + _npar(d) + nsc,T}(
+        T(_kernel_step(d)), zero(T), (_npar(d) == 0 ? () : map(T, Tuple(values(d.params))))...,
+        ntuple(_ -> one(T), nsc)...))
     ob = cd.obj
     olr, olc, opr, opc = (_to_backend(backend, collect(a))
                           for a in (ob.l_hrow, ob.l_hcol, ob.phi_hrow, ob.phi_hcol))
     onnzh = (M - 1) * length(ob.l_hrow) + length(ob.phi_hrow)
-    Engine{typeof(prob),typeof(cd),typeof(backend),typeof(x0d),typeof(olr),typeof(par)}(
+    Engine{T,typeof(prob),typeof(cd),typeof(backend),typeof(x0d),typeof(olr),typeof(par)}(
         prob, cd, backend, M, nx, nu, np, cd.nnode, cd.nflow, cd.nPS, nrow,
-        M * cd.nnode + ntv + nclk, M * nrow + ntr, _kernel_step(d), hasP, hasW,
+        M * cd.nnode + ntv + nclk, M * nrow + ntr, T(_kernel_step(d)), hasP, hasW,
         nzs, length(cd.jrow), nzs + M * length(cd.jrow) + ntj,
         M * length(cd.hrow) + nth, otail, rtail, oclk, Ref{Any}(nothing),
         x0d, p0d, sTd, par, x0c, p0c, sTc, model_backend,
-        _to_backend(backend, zeros(M)), _to_backend(backend, zeros(onnzh)),
+        _to_backend(backend, zeros(T, M)), _to_backend(backend, zeros(T, onnzh)),
         olr, olc, opr, opc)
 end
 
@@ -258,7 +265,7 @@ end
 The parameter vector as stage `t` sees it: slot 2 set to the time of node `t+1`,
 `t*dtau`.  A new SVector on the stack, still isbits.
 """
-@inline _at(par, t) = Base.setindex(par, t * par[1], 2)
+@inline _at(par::SVector{N,T}, t) where {N,T} = Base.setindex(par, T(t) * par[1], 2)
 
 """
     params(engine) -> NamedTuple
@@ -294,7 +301,7 @@ See also [`params`](@ref), [`resolve!`](@ref).
 """
 update_params!(e::Engine; kw...) = _update_params!(e, e.x0c, kw)
 
-function _update_params!(e::Engine, x0, kw)
+function _update_params!(e::Engine{T}, x0, kw) where {T}
     d = e.prob.data
     _npar(d) == 0 && error(
         "this problem declares no parameters; add `params = (...)` to ProblemData " *
@@ -304,10 +311,10 @@ function _update_params!(e::Engine, x0, kw)
     for (k, val) in kw
         i = findfirst(==(k), ks)
         i === nothing && error("unknown parameter :$k; declared: $(ks)")
-        v = Base.setindex(v, float(val), 2 + i)
+        v = Base.setindex(v, T(val), 2 + i)
     end
-    p = NamedTuple{ks}(ntuple(i -> v[2+i], length(ks)))
-    _check_observation(e.prob, x0, 0.0, _pnum(d, p))
+    p = NamedTuple{ks}(ntuple(i -> Float64(v[2+i]), length(ks)))
+    _check_observation(e.prob, Float64.(x0), 0.0, _pnum(d, p))
     e.par[] = v
     e
 end
@@ -319,18 +326,18 @@ Overwrite the initial condition, with nothing rebuilt: `x0` and `P0` are data
 read by the residual, not generated code.  The model's start values are not
 touched; see `resolve!`.
 """
-function update_boundary!(e::Engine; x0=nothing, P0=nothing)
+function update_boundary!(e::Engine{T}; x0=nothing, P0=nothing) where {T}
     x = if x0 !== nothing
         v = collect(float.(x0))
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
         _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
         _check_observation(e.prob, v, 0.0, _pnum(e.prob.data, params(e)))
-        v
+        Vector{T}(v)
     end
     p = if P0 !== nothing
         e.hasP || error("this problem carries no covariance, so P0 means nothing")
         size(P0) == (e.nx, e.nx) || error("P0 is $(size(P0)), expected $(e.nx) x $(e.nx)")
-        pack_vech(Matrix(float.(P0))) ./ scales_P(e)
+        Vector{T}(pack_vech(Matrix(float.(P0))) ./ scales_P(e))
     end
     if x !== nothing
         copyto!(e.x0c, x)
@@ -461,10 +468,12 @@ end
 function _reset_counters!(cnt::MadNLP.MadNLPCounters)
     for f in fieldnames(MadNLP.MadNLPCounters)
         T = fieldtype(MadNLP.MadNLPCounters, f)
-        T <: Integer && setfield!(cnt, f, zero(T))
+        T === Bool && setfield!(cnt, f, false)
+        T <: Integer && T !== Bool && setfield!(cnt, f, zero(T))
         T <: AbstractFloat && setfield!(cnt, f, zero(T))
     end
-    cnt.start_time = time()
+    hasfield(MadNLP.MadNLPCounters, :phases) && empty!(cnt.phases)
+    cnt.start_time = isdefined(MadNLP, :_now) ? MadNLP._now() : time()
     cnt
 end
 

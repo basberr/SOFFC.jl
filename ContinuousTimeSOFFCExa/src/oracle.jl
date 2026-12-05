@@ -115,11 +115,13 @@ end
 # -----------------------------------------------------------------------------
 
 # Evaluate a host vector through the serial oracle when the kernels require device arrays.
-function _host_residual(w::Vector{Float64}, e::Engine)
-    e.backend === nothing || return residual_oop(w, e)
-    r = Vector{Float64}(undef, e.ncon)
-    residual!(r, w, e)
-    r
+function _host_residual(w::AbstractVector, e::Engine{T}) where {T}
+    if e.backend === nothing && eltype(w) === T
+        r = Vector{T}(undef, e.ncon)
+        residual!(r, w, e)
+        return r
+    end
+    residual_oop(w, e)
 end
 
 """
@@ -164,7 +166,7 @@ function jacobian!(vals, v, e::Engine)
     M, nnode = e.M, e.nnode
     nsj, njf = e.nnzj_sch, e.nnzj_flow
     j!, par = c.jac!, e.par[]
-    nsj > 0 && fill!(view(vals, 1:nsj), -1.0)
+    nsj > 0 && fill!(view(vals, 1:nsj), -one(eltype(vals)))
     bt = nsj + M * njf
     if e.backend === nothing
         @batch for t in 1:M
