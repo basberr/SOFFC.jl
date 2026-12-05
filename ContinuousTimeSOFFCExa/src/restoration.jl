@@ -376,7 +376,8 @@ function _structural_restore!(solver, r::_Restorer)
             continue
         end
         all(i -> xl[i] < w[i] < xu[i], eachindex(w)) || continue
-        copyto!(v, w)
+        Tv = eltype(v)
+        copyto!(v, Tv === Float64 ? w : Tv.(w))
         MadNLP.eval_cons_wrapper!(solver, c, x)
         MadNLP.set_obj_val!(solver, MadNLP.eval_f_wrapper(solver, x))
         theta = MadNLP.get_theta(c)

@@ -134,9 +134,10 @@ is exact.  `b` holds `[c; d]` and receives `[x; y]`.  Returns `:converged`,
 definite), `:maxit` or `:breakdown` (the preconditioner is not positive definite
 on the null space).
 """
-function _ppcg!(S::SweepSolver, b::Vector{Float64})
+function _ppcg!(S::SweepSolver{T}, b::Vector{T}) where {T}
     nv, n = S.L.nvar, S.L.n
     tol, maxit = S.opt.sweep_tol, S.opt.sweep_maxit
+    ppcg_floor = T === Float64 ? _PPCG_FLOOR : 1e-5
     pr, out, x, r, p, Wp, ysum, _ = S.pw
     target = S.opt.sweep_rtol
     nb = target === nothing ? 0.0 : _maxabs(b, n)
@@ -195,7 +196,7 @@ function _ppcg!(S::SweepSolver, b::Vector{Float64})
                         status = :converged
                         break
                     end
-                elseif ρn <= _PPCG_FLOOR^2 * ρ0 || _ppcg_accepts!(S, b, x, r, ysum, nb, target)
+                elseif ρn <= ppcg_floor^2 * ρ0 || _ppcg_accepts!(S, b, x, r, ysum, nb, target)
                     status = :converged
                     break
                 end

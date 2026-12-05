@@ -21,17 +21,27 @@ function _emit_expr(which::Symbol, args...)
     which === :scalar ? r : (which === :iip ? r[2] : r[1])
 end
 
+# Convert Float64 literals in a generated AST to `T` so Float32 / Metal kernels
+# contain no Float64 constants (Metal rejects any Float64 literal).
+_cast_literals(x::Float64, ::Type{T}) where {T<:AbstractFloat} = T(x)
+_cast_literals(x::QuoteNode, ::Type{T}) where {T<:AbstractFloat} =
+    x.value isa Float64 ? QuoteNode(T(x.value)) : x
+_cast_literals(x::Expr, ::Type{T}) where {T<:AbstractFloat} =
+    Expr(x.head, map(a -> _cast_literals(a, T), x.args)...)
+_cast_literals(x, ::Type{<:AbstractFloat}) = x
+
 """
-    _compile_expr(expr, codegen::Symbol)
+    _compile_expr(expr, codegen::Symbol, ::Type{T}=Float64)
 
 `:eval` gives a singleton function (isbits, so usable in a GPU kernel); `:rgf` a
 RuntimeGeneratedFunction (callable across world ages, CPU only).
 """
-function _compile_expr(expr, codegen::Symbol)
+function _compile_expr(expr, codegen::Symbol, ::Type{T}=Float64) where {T<:AbstractFloat}
     expr === nothing && return nothing
-    codegen === :eval && return Base.eval(_Gen, expr)
+    ex = T === Float64 ? expr : _cast_literals(expr, T)
+    codegen === :eval && return Base.eval(_Gen, ex)
     codegen === :rgf &&
-        return Symbolics.RuntimeGeneratedFunctions.RuntimeGeneratedFunction(_Gen, _Gen, expr)
+        return Symbolics.RuntimeGeneratedFunctions.RuntimeGeneratedFunction(_Gen, _Gen, ex)
     error("codegen must be :rgf or :eval, got :$codegen")
 end
 
@@ -145,36 +155,40 @@ end
 # vectors and a work array on every call, and query the work size each time, for the
 # 2M blocks of every sweep factorisation and the Newton steps of every flow
 # projection.  The same LAPACK routine (dgees), on a work space made once.
-struct _SchurWork
+struct _SchurWork{T<:LinearAlgebra.BlasReal}
     n::Int
-    wr::Vector{Float64}; wi::Vector{Float64}
-    vs::Matrix{Float64}                       # the Schur vectors Z of the last call
-    work::Vector{Float64}
+    wr::Vector{T}; wi::Vector{T}
+    vs::Matrix{T}                             # the Schur vectors Z of the last call
+    work::Vector{T}
     sdim::Vector{LinearAlgebra.BlasInt}; info::Base.RefValue{LinearAlgebra.BlasInt}
-    F::Matrix{Float64}                        # a matrix to decompose in place
+    F::Matrix{T}                              # a matrix to decompose in place
     st::Vector{Int}; sz::Vector{Int}          # block starts and sizes, for the callers
 end
-function _SchurWork(n::Int)
-    ws = _SchurWork(n, zeros(n), zeros(n), zeros(n, n), zeros(1), zeros(LinearAlgebra.BlasInt, 1),
-        Ref{LinearAlgebra.BlasInt}(0), zeros(n, n), zeros(Int, n), zeros(Int, n))
-    _dgees!(ws, ws.F, LinearAlgebra.BlasInt(-1))                 # the work size
+function _SchurWork(::Type{T}, n::Int) where {T<:LinearAlgebra.BlasReal}
+    ws = _SchurWork{T}(n, zeros(T, n), zeros(T, n), zeros(T, n, n), zeros(T, 1),
+        zeros(LinearAlgebra.BlasInt, 1), Ref{LinearAlgebra.BlasInt}(0),
+        zeros(T, n, n), zeros(Int, n), zeros(Int, n))
+    _gees!(ws, ws.F, LinearAlgebra.BlasInt(-1))                 # the work size
     resize!(ws.work, max(Int(ws.work[1]), 3n, 1))
     ws
 end
-function _dgees!(ws::_SchurWork, A::Matrix{Float64}, lwork::LinearAlgebra.BlasInt)
-    n = ws.n
-    ccall((LinearAlgebra.BLAS.@blasfunc(dgees_), LinearAlgebra.libblastrampoline), Cvoid,
-        (Ref{UInt8}, Ref{UInt8}, Ptr{Cvoid}, Ref{LinearAlgebra.BlasInt},
-            Ptr{Float64}, Ref{LinearAlgebra.BlasInt}, Ptr{LinearAlgebra.BlasInt}, Ptr{Float64},
-            Ptr{Float64}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt}, Ptr{Float64},
-            Ref{LinearAlgebra.BlasInt}, Ptr{Cvoid}, Ref{LinearAlgebra.BlasInt}, Clong, Clong),
-        'V', 'N', C_NULL, n, A, max(1, n), ws.sdim, ws.wr, ws.wi, ws.vs, max(1, n), ws.work,
-        lwork, C_NULL, ws.info, 1, 1)
-    ws.info[] == 0
+_SchurWork(n::Int) = _SchurWork(Float64, n)
+for (fn, T) in ((:dgees_, Float64), (:sgees_, Float32))
+    @eval function _gees!(ws::_SchurWork{$T}, A::Matrix{$T}, lwork::LinearAlgebra.BlasInt)
+        n = ws.n
+        ccall((LinearAlgebra.BLAS.@blasfunc($fn), LinearAlgebra.libblastrampoline), Cvoid,
+            (Ref{UInt8}, Ref{UInt8}, Ptr{Cvoid}, Ref{LinearAlgebra.BlasInt},
+                Ptr{$T}, Ref{LinearAlgebra.BlasInt}, Ptr{LinearAlgebra.BlasInt}, Ptr{$T},
+                Ptr{$T}, Ptr{$T}, Ref{LinearAlgebra.BlasInt}, Ptr{$T},
+                Ref{LinearAlgebra.BlasInt}, Ptr{Cvoid}, Ref{LinearAlgebra.BlasInt}, Clong, Clong),
+            'V', 'N', C_NULL, n, A, max(1, n), ws.sdim, ws.wr, ws.wi, ws.vs, max(1, n), ws.work,
+            lwork, C_NULL, ws.info, 1, 1)
+        ws.info[] == 0
+    end
 end
 "`A` (n x n, dense) becomes its real Schur form `T`, the vectors `Z` go to `ws.vs`: `A = Z T Z'`.  `false` if LAPACK failed."
-function _schur!(ws::_SchurWork, A::Matrix{Float64})
+function _schur!(ws::_SchurWork{T}, A::Matrix{T}) where {T<:LinearAlgebra.BlasReal}
     size(A) == (ws.n, ws.n) || throw(DimensionMismatch("Schur work space for n = $(ws.n), matrix $(size(A))"))
     ws.n == 0 && return true
-    _dgees!(ws, A, LinearAlgebra.BlasInt(length(ws.work)))
+    _gees!(ws, A, LinearAlgebra.BlasInt(length(ws.work)))
 end

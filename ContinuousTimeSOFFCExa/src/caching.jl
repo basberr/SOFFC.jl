@@ -223,14 +223,16 @@ function save_cached_node_ast(prob::AbstractOptimalControlProblem, ast::NodeAST;
 end
 
 """
-    materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval) -> NodeCode
+    materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval, eltype::Type{<:AbstractFloat}=Float64) -> NodeCode
 
 Compile the stored `Expr` trees: `:eval` gives isbits functions (GPU and CPU),
-`:rgf` RuntimeGeneratedFunctions (CPU only).
+`:rgf` RuntimeGeneratedFunctions (CPU only).  `Float64` literals in the AST are
+converted to `eltype` so `Float32` / Metal kernels contain no `Float64` constants.
 """
-function materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval)
+function materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval,
+    eltype::Type{<:AbstractFloat}=Float64)
     t0 = time()
-    cc(ex) = _compile_expr(ex, codegen)
+    cc(ex) = _compile_expr(ex, codegen, eltype)
     t = ast.tail_ast
     tail = t === nothing ? nothing :
            TailCode(t.nv, t.nr, t.nin, cc(t.res_expr), cc(t.jac_expr), cc(t.hes_expr),
@@ -240,7 +242,7 @@ function materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval)
         o.l_hrow, o.l_hcol, cc(o.phi_val_expr), cc(o.phi_grad_expr), cc(o.phi_hexpr),
         o.phi_hrow, o.phi_hcol)
     res!, jac!, hess! = cc(ast.res_expr), cc(ast.jac_expr), cc(ast.hes_expr)
-    times = merge(ast.times, (materialize=time() - t0, strategy=codegen))
+    times = merge(ast.times, (materialize=time() - t0, strategy=codegen, eltype=eltype))
     NodeCode(ast.layout, res!, jac!, hess!, tail, obj, times, trace_key)
 end
 
