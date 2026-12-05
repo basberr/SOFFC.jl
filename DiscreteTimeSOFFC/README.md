@@ -1,14 +1,6 @@
 # Discrete-Time Stochastic Optimal Feedforward-Feedback Control
 
-This toolbox finds approximate solutions to stochastic optimal control problems described in the following papers.
-
-- B Berret, F Jean, Stochastic optimal open-loop control as a theory of force and impedance planning via muscle co-contraction, PLOS computational biology, 2020
-- B Berret, F Jean, Efficient computation of optimal open-loop controls for stochastic systems, Automatica, 2020
-- B Berret, A Conessa, N Schweighofer, E Burdet, Stochastic optimal feedforward-feedback control determines timing and variability of arm movements with or without vision, PLOS Computational Biology, 2021
-- B Berret, D Verdel, E Burdet, F Jean, Co-contraction embodies uncertainty: An optimal feedforward strategy for robust motor control, PLOS Computational Biology, 2024
-- B Berret, F Jean, Stochastic Optimal Feedforward-Feedback Control for Partially Observable Sensorimotor Systems, arXiv preprint arXiv:2603.04994, 2026
-
-In particular, this package considers discrete time formulations, built from
+This package considers discrete time formulations, built from
 **continuous-time** dynamics, cost-rate, and observation-rate functions that the user
 supplies and that the package discretises internally (Euler–Maruyama by default; see
 `build_funcs` for the exact scaling):
@@ -19,7 +11,7 @@ $$\mathbf{y}_{t} = \mathbf{g}_{t}(\mathbf{x}_{t})\,dt + \mathbf{H}_{t}(\mathbf{x
 
 $$\mathbb{J}(\mathbf{u}_{0:N-1}) = \mathbb{E}\!\left[ \phi_{N}(\mathbf{x}_{N}) + \sum_{t=0}^{N-1} \ell_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})\,dt \right] \rightarrow \min $$
 
-where the controller is restricted to an affine feedback form. **The `dynamics`, `costs`
+where the controller is restricted to an affine estimate-basedfeedback form. **The `dynamics`, `costs`
 and `outputs` functions you implement return $\mathbf{f}$, $\mathbf{G}$, $\ell$, $\phi$,
 $\mathbf{g}$, $\mathbf{H}$ — the continuous-time rates above, not the discrete-time map
 itself** — the `dt`/`√dt` factors shown here are applied internally, not by you.
@@ -133,3 +125,11 @@ Besides the complete SOFFC problem, the bi-level approximation searches over the
 closed-loop LQG expected cost over `λ ∈ [0, 1]` (BOBYQA). This path
 supports explicit sensory delays (`par.δ > 0`, delay-augmented LQG); the
 complete SOFFC problem requires `par.δ = 0`.
+
+# References 
+
+- B Berret, F Jean, Stochastic optimal open-loop control as a theory of force and impedance planning via muscle co-contraction, PLOS computational biology, 2020
+- B Berret, F Jean, Efficient computation of optimal open-loop controls for stochastic systems, Automatica, 2020
+- B Berret, A Conessa, N Schweighofer, E Burdet, Stochastic optimal feedforward-feedback control determines timing and variability of arm movements with or without vision, PLOS Computational Biology, 2021
+- B Berret, D Verdel, E Burdet, F Jean, Co-contraction embodies uncertainty: An optimal feedforward strategy for robust motor control, PLOS Computational Biology, 2024
+- B Berret, F Jean, Stochastic Optimal Feedforward-Feedback Control for Partially Observable Sensorimotor Systems, arXiv preprint arXiv:2603.04994, 2026

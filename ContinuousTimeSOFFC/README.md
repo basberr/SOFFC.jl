@@ -1,14 +1,6 @@
 # Continuous-Time Stochastic Optimal Feedforward-Feedback Control
 
-This toolbox finds approximate solutions to stochastic optimal control problems described in the following papers
-
-- B Berret, F Jean, Stochastic optimal open-loop control as a theory of force and impedance planning via muscle co-contraction, PLOS computational biology, 2020
-- B Berret, F Jean, Efficient computation of optimal open-loop controls for stochastic systems, Automatica, 2020
-- B Berret, A Conessa, N Schweighofer, E Burdet, Stochastic optimal feedforward-feedback control determines timing and variability of arm movements with or without vision, PLOS Computational Biology, 2021
-- B Berret, D Verdel, E Burdet, F Jean, Co-contraction embodies uncertainty: An optimal feedforward strategy for robust motor control, PLOS Computational Biology, 2024
-- B Berret, F Jean, Stochastic Optimal Feedforward-Feedback Control for Partially Observable Sensorimotor Systems, arXiv preprint arXiv:2603.04994, 2026
-
-The most complex problem that can be solved, referred to as SOFFC, is: 
+The class of problems that can be solved, referred to as SOFFC, is: 
 
 ```math
 dx_t = f(t,x_t,u_t)\,dt + G(t,x_t,u_t)\,dw_t, \qquad x_0 = \chi
@@ -22,7 +14,9 @@ dy_t = g(t,x_t)\,dt + H(t,x_t)\,dv_t, \qquad y_0 = 0
 \mathbb{J}(u) = \mathbb{E}\!\left[\phi(x_T) + \int_0^{T} \ell(t,x_t,u_t)\,dt\right] \rightarrow \min
 ```
 
-where the controller is restricted to an affine feedback form.
+where the $u_t$ is restricted to affine estimate-based feedback control policies.
+
+Deterministic and stochastic open-loop control (SOOC) optimal control problems can also be solved.
 
 ---
 
@@ -43,6 +37,7 @@ par = (mp = 0.01,
         η = 0.01)
 
 # Dynamics, costs, outputs
+# s=physical state, ξ=uncertain parameters, xᵣ=reference state is any
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
     _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
@@ -128,3 +123,11 @@ backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
 fun = build_funcs(dynamics, costs, outputs, ocp)
 soffc = build_soffc(ocp, fun, backend; problem_name)
 ```
+
+# Related references
+
+- B Berret, F Jean, Stochastic optimal open-loop control as a theory of force and impedance planning via muscle co-contraction, PLOS computational biology, 2020
+- B Berret, F Jean, Efficient computation of optimal open-loop controls for stochastic systems, Automatica, 2020
+- B Berret, A Conessa, N Schweighofer, E Burdet, Stochastic optimal feedforward-feedback control determines timing and variability of arm movements with or without vision, PLOS Computational Biology, 2021
+- B Berret, D Verdel, E Burdet, F Jean, Co-contraction embodies uncertainty: An optimal feedforward strategy for robust motor control, PLOS Computational Biology, 2024
+- B Berret, F Jean, Stochastic Optimal Feedforward-Feedback Control for Partially Observable Sensorimotor Systems, arXiv preprint arXiv:2603.04994, 2026
