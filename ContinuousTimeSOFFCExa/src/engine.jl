@@ -461,10 +461,12 @@ end
 function _reset_counters!(cnt::MadNLP.MadNLPCounters)
     for f in fieldnames(MadNLP.MadNLPCounters)
         T = fieldtype(MadNLP.MadNLPCounters, f)
-        T <: Integer && setfield!(cnt, f, zero(T))
+        T === Bool && setfield!(cnt, f, false)
+        T <: Integer && T !== Bool && setfield!(cnt, f, zero(T))
         T <: AbstractFloat && setfield!(cnt, f, zero(T))
     end
-    cnt.start_time = time()
+    hasfield(MadNLP.MadNLPCounters, :phases) && empty!(cnt.phases)
+    cnt.start_time = isdefined(MadNLP, :_now) ? MadNLP._now() : time()
     cnt
 end
 

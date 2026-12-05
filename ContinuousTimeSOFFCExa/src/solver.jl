@@ -38,19 +38,37 @@ const _MUMPS_DEFAULTS = Dict{Symbol,Any}(
     :mumps_pivtolmax => 1e-1,
 )
 
-# Hooks filled in by ext/MadNLPHSLExt.jl: HSL needs a licence, so MadNLPHSL is a
-# weak dependency.  Dispatching on a `Val` lets the extension ADD methods.
+# Hooks filled in by ext/MadNLPHSLExt.jl (MadNLP <= 0.11): HSL needs a licence,
+# so MadNLPHSL is a weak dependency.  In MadNLP >= 0.12 HSL is built into MadNLP.
 _ext_ls(::Val) = nothing
 _ext_defaults(::Val) = nothing
 _ext_hsl_functional(::Val) = false
 
+_builtin_hsl() = isdefined(MadNLP, :Ma97Solver) && isdefined(MadNLP, :HSL)
+
+function _solver_defaults(sym::Symbol)
+    ext = _ext_defaults(Val(sym))
+    ext === nothing || return ext
+    if sym === :ma97 && _builtin_hsl()
+        return Dict{Symbol,Any}(
+            :ma97_order => MadNLP.METIS,
+            :ma97_scaling => MadNLP.MC64,
+            :ma97_u => 1e-8,
+            :ma97_umax => 1e-4,
+            :ma97_num_threads => Threads.nthreads(),
+        )
+    end
+    nothing
+end
+
 """
     hsl_functional() -> Bool
 
-`false` unless MadNLPHSL is loaded AND the linked `HSL_jll` is a licensed build.
+`false` unless HSL is available (built into MadNLP >= 0.12, or via `MadNLPHSL` on
+MadNLP <= 0.11) AND the linked `HSL_jll` is a licensed build.
 The registry's stub does not always error: its `ma57` returns a wrong answer.
 """
-hsl_functional() = _ext_hsl_functional(Val(:madnlphsl))
+hsl_functional() = _builtin_hsl() ? MadNLP.HSL.LIBHSL_isfunctional() : _ext_hsl_functional(Val(:madnlphsl))
 
 function _ls(sym::Symbol)
     sym === :mumps && return MadNLP.MumpsSolver
@@ -59,12 +77,21 @@ function _ls(sym::Symbol)
     sym === :cholmod && return MadNLP.CHOLMODSolver
     sym === :lapack && return MadNLP.LapackCPUSolver
     sym === :sweeps && return SweepSolver
-    sym === :cudss && return _gpu_ls(:CUDSSSolver)
+    sym === :cudss && return (isdefined(MadNLP, :CUDSSSolver) ? MadNLP.CUDSSSolver : _gpu_ls(:CUDSSSolver))
+    sym === :accelerate && isdefined(MadNLP, :AccelerateSolver) && return MadNLP.AccelerateSolver
+    sym === :sds && isdefined(MadNLP, :SDSSolver) && return MadNLP.SDSSolver
+    if _builtin_hsl()
+        sym === :ma27 && return MadNLP.Ma27Solver
+        sym === :ma57 && return MadNLP.Ma57Solver
+        sym === :ma77 && return MadNLP.Ma77Solver
+        sym === :ma86 && return MadNLP.Ma86Solver
+        sym === :ma97 && return MadNLP.Ma97Solver
+    end
     t = _ext_ls(Val(sym))
     t === nothing || return t
     error("unknown linear_solver :$sym" *
-          (sym in (:ma27, :ma57, :ma86, :ma97) ?
-           "  -- HSL symbols need `using MadNLPHSL` and a LICENSED HSL_jll" : ""))
+          (sym in (:ma27, :ma57, :ma77, :ma86, :ma97) ?
+           "  -- HSL symbols need `using MadNLPHSL` (MadNLP <= 0.11) and a LICENSED HSL_jll" : ""))
 end
 
 "Look a GPU linear solver up in a loaded MadNLPGPU, by name, without depending on it."
@@ -260,8 +287,11 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     end
     # MA97 on the full KKT: the structural pivot order, unless the caller chose an
     # ordering (kktorder.jl; MA97's own METIS analysis is slow on these KKTs)
+    pairing = nothing
+    use_kkt_ordering = false
     if lsym === :ma97 && structural_order && !haskey(kwargs, :ma97_order) &&
-       _structural_ma97_available()
+       !haskey(kwargs, :kkt_ordering) &&
+       (_has_kkt_ordering() && hsl_functional() || _structural_ma97_available())
         pairing = try
             _kkt_pairing(e, sweep_layout(e))
         catch err
@@ -269,7 +299,13 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             @debug "no structural pairing: $(sprint(showerror, err))"
             nothing
         end
-        pairing === nothing || (ls = StructuralMa97)
+        if pairing !== nothing
+            if _has_kkt_ordering() && _builtin_hsl()
+                use_kkt_ordering = true
+            elseif _structural_ma97_available()
+                ls = StructuralMa97
+            end
+        end
     end
     # `RelaxBound` rather than MadNLP's `MakeParameter`: the latter deletes fixed
     # variables (an `xf` pin), which makes `resolve!` impossible.  The tight
@@ -279,6 +315,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
         :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => 1e-12)
     ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
+    use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
     if ls === SweepSolver
         opts[:sweep_layout] = sweep_layout(e)
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
@@ -303,7 +340,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             (opts[:jacobian_regularization_value] = 0.0)
     end
     if lsym !== nothing
-        ext = _ext_defaults(Val(lsym))
+        ext = _solver_defaults(lsym)
         ext === nothing || merge!(opts, ext)
     end
     merge!(opts, _warm_opts(warm_start, mu_init, tol))
