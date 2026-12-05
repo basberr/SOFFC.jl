@@ -146,14 +146,77 @@ function _structural_order(K::SparseMatrixCSC, pr::KKTPairing, stage_order)
     order
 end
 
+# Construct a MadNLP linear solver across both MadNLP <= 0.11 (`T(csc; ...)`)
+# and MadNLP >= 0.12 (`MadNLP.create_linear_solver(T, csc; ...)` where `T` is a marker).
+_make_linear_solver(T, csc; opt, logger) =
+    isdefined(MadNLP, :create_linear_solver) ?
+        MadNLP.create_linear_solver(T, csc; opt=opt, logger=logger) :
+        T(csc; opt=opt, logger=logger)
+
+# A small pattern's METIS order through MadNLP >= 0.12's built-in HSL (no Metis.jl needed).
+function _builtin_hsl_metis(G::SparseMatrixCSC)
+    HSL = MadNLP.HSL
+    n = Int32(size(G, 1))
+    Gi = SparseMatrixCSC{Float64,Int32}(G)
+    control = HSL.Ma97Control{Float64,Int32}()
+    HSL.ma97_default_control(Float64, Int32, control)
+    control.print_level = -1
+    control.f_arrays = 1
+    control.ordering = 3
+    info = HSL.Ma97Info{Float64,Int32}()
+    akeep, fkeep = [C_NULL], [C_NULL]
+    order = zeros(Int32, n)
+    HSL.ma97_analyse(Float64, Int32, Int32(1), n, Gi.colptr, Gi.rowval, C_NULL, akeep,
+        control, info, order)
+    HSL.ma97_finalise(Float64, Int32, akeep, fkeep)
+    info.flag < 0 && error("MA97 analyse of a stage graph: flag $(info.flag)")
+    sortperm(order)
+end
+
 """
     _direct_solver(T, csc, opt, logger, pairing) -> solver
 
 A direct solver of type `T` on the full KKT.  With a `pairing` and a solver that
-takes a user order (MA97, ext/MadNLPHSLExt.jl), the structural order; otherwise
-the solver's own.
+takes a user order (MA97, via built-in HSL on MadNLP >= 0.12 or ext/MadNLPHSLExt.jl
+on MadNLP <= 0.11), the structural order; otherwise the solver's own.
 """
-_direct_solver(T, csc, opt, logger, pairing) = T(csc; opt=opt, logger=logger)
+function _direct_solver(T, csc, opt, logger, pairing)
+    if _builtin_hsl() && T === MadNLP.Ma97Solver && pairing isa KKTPairing &&
+       size(csc, 1) == pairing.nvar + pairing.ncon && hasproperty(opt, :ma97_user_perm)
+        perm = try
+            invperm(Int.(_structural_order(csc, pairing, _builtin_hsl_metis)))
+        catch err
+            err isa InterruptException && rethrow()
+            MadNLP.@debug(logger, "structural order failed ($(sprint(showerror, err))): MA97's own")
+            nothing
+        end
+        if perm !== nothing
+            o = deepcopy(opt)
+            o.ma97_user_perm = perm
+            try
+                return _make_linear_solver(T, csc; opt=o, logger=logger)
+            catch err
+                err isa InterruptException && rethrow()
+                MadNLP.@debug(logger, "MA97 analyse with structural order failed ($(sprint(showerror, err))): MA97's own")
+            end
+        end
+    end
+    _make_linear_solver(T, csc; opt=opt, logger=logger)
+end
+
+_has_kkt_ordering() = isdefined(MadNLP, :AbstractOrdering) && isdefined(MadNLP, :ordering_permutation)
+
+if isdefined(MadNLP, :AbstractOrdering) && isdefined(MadNLP, :ordering_permutation)
+    struct StructuralOrdering <: MadNLP.AbstractOrdering
+        pairing::KKTPairing
+    end
+    function MadNLP.ordering_permutation(o::StructuralOrdering, A::SparseMatrixCSC)
+        pr = o.pairing
+        size(A, 1) == pr.nvar + pr.ncon || return collect(1:size(A, 1))
+        stage_order = _builtin_hsl() && hsl_functional() ? _builtin_hsl_metis : (G -> collect(1:size(G, 1)))
+        invperm(Int.(_structural_order(A, pr, stage_order)))
+    end
+end
 
 """
     StructuralMa97

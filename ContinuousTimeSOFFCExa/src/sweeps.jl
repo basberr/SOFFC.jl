@@ -458,7 +458,7 @@ function _solver_and_options(sel, hsl::Symbol, extra::Dict{Symbol,Any})
     (sel === :auto || sel === nothing) && (sel = hsl_functional() ? hsl : :mumps)
     T = sel isa Symbol ? _ls(sel) : sel
     base = T === MadNLP.MumpsSolver ? copy(_MUMPS_DEFAULTS) :
-           sel isa Symbol ? something(_ext_defaults(Val(sel)), Dict{Symbol,Any}()) : Dict{Symbol,Any}()
+           sel isa Symbol ? something(_solver_defaults(sel), Dict{Symbol,Any}()) : Dict{Symbol,Any}()
     o = MadNLP.default_options(T)
     MadNLP.set_options!(o, merge(base, extra))
     T, o
@@ -561,6 +561,10 @@ MadNLP.introduce(S::SweepSolver) = "sweeps (P/S by Lyapunov sweeps, projected PC
 MadNLP.input_type(::Type{SweepSolver}) = :csc
 MadNLP.default_options(::Type{SweepSolver}) = SweepOptions()
 MadNLP.is_supported(::Type{SweepSolver}, ::Type{Float64}) = true
+if isdefined(MadNLP, :create_linear_solver)
+    MadNLP.create_linear_solver(::Type{SweepSolver}, csc::SparseMatrixCSC; kwargs...) =
+        SweepSolver(csc; kwargs...)
+end
 
 """
     sweep_stats(engine_or_solver) -> NamedTuple
@@ -582,6 +586,7 @@ function sweep_stats(S::SweepSolver)
         m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk))
 end
+_unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
 sweep_stats(e::Engine) = (c = e.cache[];
-    c === nothing || c.solver === nothing ? nothing : sweep_stats(c.solver.kkt.linear_solver))
+    c === nothing || c.solver === nothing ? nothing : sweep_stats(_unwrap_ls(c.solver.kkt.linear_solver)))
 sweep_stats(::Any) = nothing          # another linear solver

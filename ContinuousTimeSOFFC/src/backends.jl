@@ -114,9 +114,17 @@ const HSL_SOLVERS = (:ma27, :ma57, :ma77, :ma86, :ma97)
 # Implemented by ext/HSL_jllExt.jl as `_ipopt_hsllib(::Nothing)` (called with `nothing`)
 _ipopt_hsllib(::Any) = error("linear_solver = :maXX with Ipopt needs HSL: `import HSL_jll` first.")
 
-# Implemented by ext/MadNLPHSLExt.jl
+# Implemented by ext/MadNLPHSLExt.jl (MadNLP <= 0.11); in MadNLP >= 0.12 HSL is built in.
 _madnlp_hsl_solver(::Val{S}) where {S} =
     error("linear_solver = :$S with MadNLP needs HSL: `import MadNLPHSL` first.")
+
+if isdefined(MadNLP, :Ma97Solver)
+    _madnlp_hsl_solver(::Val{:ma27}) = MadNLP.Ma27Solver
+    _madnlp_hsl_solver(::Val{:ma57}) = MadNLP.Ma57Solver
+    _madnlp_hsl_solver(::Val{:ma77}) = MadNLP.Ma77Solver
+    _madnlp_hsl_solver(::Val{:ma86}) = MadNLP.Ma86Solver
+    _madnlp_hsl_solver(::Val{:ma97}) = MadNLP.Ma97Solver
+end
 
 """
     _madnlp_linear_solver(s::Symbol) -> MadNLP linear-solver type
@@ -128,8 +136,19 @@ function _madnlp_linear_solver(s::Symbol)
     error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, or one of $(HSL_SOLVERS)).")
 end
 
-# Solver-specific MadNLP options; the :ma97 method lives in ext/MadNLPHSLExt.jl.
+# Solver-specific MadNLP options; for MadNLP <= 0.11 the :ma97 method lives in ext/MadNLPHSLExt.jl.
 _madnlp_ls_options!(::Val, model) = nothing
+if isdefined(MadNLP, :Ma97Solver)
+    const MA97_NUM_THREADS = Ref{Int}(clamp(Sys.CPU_THREADS ÷ 2 + 1, 1, 8))
+    function _madnlp_ls_options!(::Val{:ma97}, model)
+        JuMP.set_attribute(model, "ma97_order", MadNLP.METIS)
+        JuMP.set_attribute(model, "ma97_scaling", MadNLP.MC64)
+        JuMP.set_attribute(model, "ma97_u", 1e-2)
+        JuMP.set_attribute(model, "ma97_umax", 1e-1)
+        JuMP.set_attribute(model, "ma97_num_threads", MA97_NUM_THREADS[])
+        @info "ma97_num_threads = " * string(MA97_NUM_THREADS[])
+    end
+end
 function _madnlp_ls_options!(::Val{:mumps}, model)
     JuMP.set_attribute(model, "mumps_mem_percent", 2000)
     JuMP.set_attribute(model, "mumps_permuting_scaling", 7)

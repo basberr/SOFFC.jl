@@ -164,7 +164,7 @@ function MadNLP.factorize!(S::SweepSolver)
         Tm = [p == 0 ? 0.0 : nz[p] for p in S.tail_p]
         S.tail_lu = lu(Tm)
     end
-    S.inner === nothing && (S.inner = S.inner_type(S.Ky; opt=S.inner_opt, logger=S.logger))
+    S.inner === nothing && (S.inner = _make_linear_solver(S.inner_type, S.Ky; opt=S.inner_opt, logger=S.logger))
     try
         _factorize_inner!(S)
     catch err
