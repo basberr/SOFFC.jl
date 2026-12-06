@@ -421,12 +421,13 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
             "eigenvalue of h*(A - B*L) with real part >= 1/2.  Start from smaller gains " *
             "(L_guess) or a finer grid."))
     end
+    has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,
         f=inside === nothing ? (v -> obj_val(v, e)) : (v -> inside(v) ? obj_val(v, e) : Inf),
         (grad!)=(g, v) -> obj_grad!(g, v, e),
-        (hess!)=(vals, v) -> obj_hess!(vals, v, e, 1.0),
-        (hvp!)=(Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, 1.0),
+        (hess!)=has_obj_hess ? ((vals, v) -> obj_hess!(vals, v, e, 1.0)) : nothing,
+        (hvp!)=has_obj_hess ? ((Hv, v, u) -> obj_hprod!(fill!(Hv, zero(eltype(Hv))), v, u, e, 1.0)) : nothing,
         nnzh=length(obj_rows), hess_rows=obj_rows, hess_cols=obj_cols,
         adapt=Val(host_eval))
     core = ExaModels.objective(core, obj_oracle)
