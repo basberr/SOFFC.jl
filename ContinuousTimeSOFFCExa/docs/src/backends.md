@@ -95,7 +95,8 @@ errors rather than letting it happen.
 | `:lapack` | `MadNLP.LapackCPUSolver` |
 | `:cudss` | `MadNLPGPU.CUDSSSolver` |
 | `:ma27`, `:ma57`, `:ma86`, `:ma97` | `MadNLPHSL.Ma*Solver`, only once `using MadNLPHSL` has loaded `ext/MadNLPHSLExt.jl` and `hsl_functional()` is `true` (the registry's `HSL_jll` is an unlicensed stub that can return WRONG answers rather than erroring) |
-| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref) |
+| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref); on `DetProblem`, routes to MA97 (with HSL) or `:blocktridiag` |
+| `:blocktridiag` | pure-Julia 2-level block-tridiagonal Bunch–Kaufman (`LBLᵀ`) direct solver for `DetProblem` and the inner `K_y` block of `:sweeps` (requires 1-to-1 diagonal coupling between adjacent stages, as produced by implicit Euler and `free_tf`; throws at construction on unsupported inter-stage patterns) |
 
 MUMPS runs with Ipopt's defaults (`mumps_permuting_scaling = 7`, `mumps_pivot_order =
 7`, `mumps_scaling = 77`, `mumps_mem_percent = 1000`, `mumps_pivtol = 1e-6`,
@@ -140,7 +141,7 @@ fallbacks.
   Lyapunov form (passing `nlp_scaling = true` warns and overrides it to `false`).
   `autoscale` is fine, because it is a congruence and keeps the form.
 - A `DetProblem` has nothing to sweep. There, `:sweeps` means MA97 with a licensed
-  HSL, and MUMPS otherwise.
+  HSL, and `:blocktridiag` otherwise.
 
 Pass sweep options alongside the MadNLP options. For example,
 `solve(prob; linear_solver = :sweeps, sweep_rtol = 1e-13)` sets the target
@@ -150,7 +151,7 @@ for the linear residual ratio.
 |---|---|---|
 | `sweep_rtol` | `min(richardson_tol, 1e-12)` | target for the reduced KKT residual ratio. If omitted, `richardson_tol` defaults to `tol^(5/4)`. Set `sweep_rtol = nothing` to use `sweep_tol`. |
 | `sweep_tol` | `1e-8` | relative preconditioned residual tolerance when `sweep_rtol = nothing` |
-| `sweep_inner` | `:auto` | the direct solver of the deterministic-size KKT: `:mumps`, `:ma27`, `:ma57`, `:ma97` or a solver type. `:auto` is MA27 with a licensed HSL, MUMPS otherwise |
+| `sweep_inner` | `:auto` | the direct solver of the deterministic-size KKT: `:blocktridiag`, `:mumps`, `:ma27`, `:ma57`, `:ma97` or a solver type. `:auto` is MA27 with a licensed HSL, `:blocktridiag` otherwise |
 | `sweep_inner_opts` | `Dict()` | its options, over the package's defaults |
 | `sweep_maxit` | `500` | Krylov iterations per solve before the direct fallback |
 | `sweep_fallback` | `true` | factorise the full KKT with a direct solver when the Krylov solve fails |

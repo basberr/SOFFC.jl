@@ -20,6 +20,9 @@ struct SweepLayout
     nx::Int
     np::Int
     M::Int
+    nnode::Int
+    nrow::Int
+    ox::Int
     vP::Vector{UnitRange{Int}}    # P variables of block b (empty without P)
     rP::Vector{UnitRange{Int}}    # P rows of stage b
     vS::Vector{UnitRange{Int}}    # S variables of block b (empty without S)
@@ -55,8 +58,8 @@ function sweep_layout(e::Engine)
     oWr = c.nflow - c.nr2 - c.nw2
     vW = nw > 0 ? [(b-1)*nnode+c.ow .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     rW = nw > 0 ? [nvar + (b-1)*nrow + oWr .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
-    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, vP, rP, vS, rS, vT, rT,
-        _noise1(e.prob), vW, rW)
+    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, c.ox,
+        vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW)
 end
 
 # M's trial shifts of H_yy (`_factorize_inner!`): Ipopt's inertia-correction ladder
@@ -385,6 +388,7 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     kyd = [_findpos(Ky, j, j) for j in eachindex(Yv)]
     all(>(0), kyd) || error("sweeps: a y variable has no diagonal entry in the KKT")
     itype, iopt = _inner_solver(opt)
+    _fallback_solver(opt)   # validate sweep_fallback_solver eagerly at setup
 
     # the products' row indexes: W's strictly lower entries, and J_zy by z row
     cp, rv = csc.colptr, csc.rowval
@@ -449,8 +453,18 @@ end
 # The deterministic-size KKT's solver: its type and options (the package's defaults
 # for that solver, then sweep_inner_opts).
 const _SWEEP_INNER_HSL = :ma27
-_inner_solver(opt::SweepOptions) = _solver_and_options(opt.sweep_inner, _SWEEP_INNER_HSL, opt.sweep_inner_opts)
-_fallback_solver(opt::SweepOptions) = _solver_and_options(opt.sweep_fallback_solver, :ma97, Dict{Symbol,Any}())
+function _inner_solver(opt::SweepOptions)
+    sel = opt.sweep_inner
+    (sel === :auto || sel === nothing) && (sel = hsl_functional() ? _SWEEP_INNER_HSL : :blocktridiag)
+    _solver_and_options(sel, _SWEEP_INNER_HSL, opt.sweep_inner_opts)
+end
+function _fallback_solver(opt::SweepOptions)
+    sel = opt.sweep_fallback_solver
+    (sel === :blocktridiag || sel === BlockTridiagSolver) && throw(ArgumentError(
+        "sweep_fallback_solver = :blocktridiag is not supported on the full SOOC/SOFFC KKT " *
+        "(use :auto, :mumps, or an HSL solver such as :ma97)"))
+    _solver_and_options(sel, :ma97, Dict{Symbol,Any}())
+end
 
 # A direct solver's type and options: `sel` a linear_solver symbol, a type, or :auto (`hsl`
 # with a licensed HSL, MUMPS otherwise); the package's defaults for it, then `extra`.
