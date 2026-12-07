@@ -40,6 +40,26 @@ function _KMul(H::SparseMatrixCSC, J::SparseMatrixCSC, nch::Int)
     _KMul(hp, hc, hq, jp, jc, jq, chP, chD)
 end
 
+const _kktmul_fn = isdefined(MadNLP, :kktmul!) ? MadNLP.kktmul! : MadNLP._kktmul!
+
+# In MadNLP >= 0.12, `create_kkt_system` wraps the linear solver in `LinearSolverBarrier`
+# so `SparseKKTSystem` does not specialize on the solver type.  Unwrapping `SweepSolver`
+# keeps `kkt::SparseKKTSystem{..., SweepSolver}` concrete so `mul!` and
+# `regularize_diagonal!` dispatch without type piracy.
+if isdefined(MadNLP, :LinearSolverBarrier)
+    function MadNLP.create_kkt_system(::Type{MadNLP.SparseKKTSystem}, cb::MadNLP.SparseCallback,
+        ::Type{SweepSolver}; kwargs...)
+        kkt = invoke(MadNLP.create_kkt_system,
+            Tuple{Type{MadNLP.SparseKKTSystem},MadNLP.SparseCallback,Type},
+            MadNLP.SparseKKTSystem, cb, SweepSolver; kwargs...)
+        ls = kkt.linear_solver
+        ls isa MadNLP.LinearSolverBarrier || return kkt
+        S = ls.wrapped
+        S isa SweepSolver || return kkt
+        MadNLP.SparseKKTSystem((f === :linear_solver ? S : getfield(kkt, f) for f in fieldnames(typeof(kkt)))...)
+    end
+end
+
 function MadNLP.mul!(w::MadNLP.AbstractKKTVector{T},
     kkt::MadNLP.SparseKKTSystem{T,VT,MT,QN,<:SweepSolver}, x::MadNLP.AbstractKKTVector,
     alpha=one(T), beta=zero(T)) where {T,VT,MT,QN<:MadNLP.ExactHessian}
@@ -79,7 +99,7 @@ function MadNLP.mul!(w::MadNLP.AbstractKKTVector{T},
             wd[k] = b0 ? alpha * acc : beta * wd[k] + alpha * acc
         end
     end
-    MadNLP._kktmul!(w, x, kkt.reg, kkt.du_diag, kkt.l_lower, kkt.u_lower, kkt.l_diag,
+    _kktmul_fn(w, x, kkt.reg, kkt.du_diag, kkt.l_lower, kkt.u_lower, kkt.l_diag,
         kkt.u_diag, alpha, beta)
     w
 end
