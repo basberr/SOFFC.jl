@@ -361,6 +361,13 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()))
         gm1 === nothing || (opts[:intermediate_callback].gmap = gm1)
     end
+    if T !== Float64
+        # MadNLP <= 0.11 does not auto-convert Float64 option values to T in MadNLPOptions{T}.
+        for (k, v) in opts
+            v isa AbstractFloat && hasfield(MadNLP.MadNLPOptions{T}, k) &&
+                fieldtype(MadNLP.MadNLPOptions{T}, k) === T && (opts[k] = T(v))
+        end
+    end
     ips = Base.invokelatest(MadNLP.MadNLPSolver, model; opts...)
     # A parameter change alters no dimension, sparsity or bound: `resolve!`
     # reuses this model and solver.
