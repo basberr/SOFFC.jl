@@ -54,6 +54,9 @@ The keyword arguments are all optional:
 for SOOC and SOFFC (P and S eliminated by Lyapunov sweeps; docs/src/backends.md).
 `engine` must be built for `prob` (up to `update_boundary!`/`update_params!`).
 `warm_start = true` claims the guess is essentially optimal; see `_warm_opts`.
+For a covariance problem on the same fixed grid, a converged cost-to-go guess can
+also supply the mean and bound multipliers. The covariance multipliers come from
+the target's moment adjoint. This works with either noise order.
 `warm = ws` (a [`WarmState`](@ref), from `warm_state(sol)`, possibly saved to disk)
 starts from a previous solve's point WITH its multipliers and barrier, as a warm
 [`resolve!`](@ref) does: the fast start from a saved or neighbouring solution of the
@@ -81,9 +84,75 @@ function solve(prob::AbstractOptimalControlProblem; code=nothing, engine=nothing
     warm === nothing ||
         return _solve_warm(prob, e, warm, guess, check_psd, check_weights; kwargs...)
     ips = build_solver(prob; engine=e, guess=guess, kwargs...)
+    if _can_seed_covariance_duals(e, guess, kwargs)
+        w = Base.invokelatest(_covariance_dual_seed, e, ips, guess)
+        w === nothing || return _restart_with_duals!(e, ips, w...;
+            check_psd, check_weights)
+    end
     t = @elapsed st = Base.invokelatest(MadNLP.solve!, ips)
     _remember!(e, st)
     _finish(e, st, t, check_psd, check_weights)
+end
+
+function _can_seed_covariance_duals(e, guess, kw)
+    _covariance(e.prob) && guess isa Solution && get(kw, :warm_start, false) === true ||
+        return false
+    src = guess.engine
+    src.prob isa SOFFCProblem && !_covariance(src.prob) && !_free_time(e.prob) &&
+        e.backend === nothing && src.backend === nothing &&
+        guess.status === :SOLVE_SUCCEEDED || return false
+    e.nrow - e.code.njg == src.nrow - src.code.nr2 || return false
+    get(kw, :nlp_scaling, false) && return false
+    get(kw, :fixed_variable_treatment, MadNLP.RelaxBound) === MadNLP.RelaxBound || return false
+    any(k -> get(kw, k, nothing) !== nothing,
+        (:x_guess, :u_guess, :P_guess, :Σ_guess, :L_guess, :L_lb, :L_ub, :dual_initialized)) &&
+        return false
+    ca = src.cache[]
+    (ca !== nothing && ca.last == guess.stats.solution && !ca.solver.opt.nlp_scaling) ||
+        return false
+    prob = e.prob
+    ref = SOFFCProblem(prob.data, prob.f_rhs, prob.G_rhs, prob.g, prob.H, prob.l, prob.phi;
+        mass_matrix=prob.mass_matrix, l_mean=prob.l_mean, phi_mean=prob.phi_mean,
+        cross_terms=prob.cross_terms)
+    _engine_fits(ref, src) && isequal(guess.params, params(e)) &&
+        guess.x[:, 1] == e.x0c && guess.P[:, 1] ≈ e.p0c .* scales_P(e)
+end
+
+function _covariance_dual_seed(e, ips, guess)
+    ips.nlp.meta.x0 isa Vector{Float64} || return nothing
+    source = warm_state(guess)
+    src = guess.engine
+    length(source.zl) == src.nvar || return nothing
+    x = copy(ips.nlp.meta.x0)
+    restorer = ips.intermediate_callback
+    gm = restorer isa _Restorer ? _restorer_gmap(restorer) : nothing
+    gm === nothing && (gm = _gain_map(e))
+    y = _moment_adjoint(gm, e, x)
+    y === nothing && return nothing
+    nx, np, nu = e.nx, e.npx, e.nu
+    zl, zu = zeros(e.nvar), zeros(e.nvar)
+    source_zl, source_zu = source.zl, source.zu
+    ratio = scales_P(e) ./ source.sP
+    prefix = e.ndiff + e.code.ojg - e.code.oxd
+    for b in 1:e.M
+        r, sr = (b-1) * e.nrow, (b-1) * src.nrow
+        v, s = (b-1) * e.nnode, (b-1) * src.nnode
+        # The common rows surround the target's noise-derivative definitions.
+        # The source ends with the regulator inverse rows, when lifted.
+        moment_y = y[gm.srows[b]]
+        y[r+1:r+prefix] .= view(source.y, sr+1:sr+prefix)
+        y[r+prefix+e.code.njg+1:r+e.nrow] .= view(source.y, sr+prefix+1:sr+src.nrow-src.code.nr2)
+        y[gm.srows[b]] .= moment_y
+        if !_noise1(e.prob)
+            y[r+nx+1:r+nx+np] .*= ratio
+        end
+        for (z, zsrc) in ((zl, source_zl), (zu, source_zu))
+            z[v+1:v+nx] .= view(zsrc, s+1:s+nx)
+            z[v+nx+1:v+nx+np] .= ratio .* view(zsrc, s+nx+1:s+nx+np)
+            z[v+e.code.ou+1:v+e.code.ou+nu] .= view(zsrc, s+src.code.ou+1:s+src.code.ou+nu)
+        end
+    end
+    (; x, y, zl, zu, mu=source.mu)
 end
 
 """
@@ -140,7 +209,13 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
         x, zl, zu = copy(x), copy(zl), copy(zu)
         _rescale_warm_gains!(x, zl, zu, e, _gain_column_scales(scales_S(e), e.nx))
     end
-    copyto!(ca.model.meta.x0, x)
+    _restart_with_duals!(e, ips, x, ws.y, zl, zu, ws.mu; check_psd, check_weights)
+end
+
+function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights)
+    model = e.cache[].model
+    copyto!(model.meta.x0, x)
+    ips.opt.dual_initialized = true
     keep = ips.opt.max_iter
     ips.opt.max_iter = 0
     try
@@ -148,12 +223,12 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
     finally
         ips.opt.max_iter = keep
     end
-    copyto!(ips.y, ws.y)
+    copyto!(ips.y, y)
     copyto!(MadNLP.full(ips.zl), zl)
     copyto!(MadNLP.full(ips.zu), zu)
-    ips.mu = ws.mu
+    ips.mu = mu
     ips.status = MadNLP.SOLVE_SUCCEEDED
-    e.cache[] = (model=ca.model, solver=ips, last=copy(x))
+    e.cache[] = (model=model, solver=ips, last=copy(x))
     resolve!(e; warm=true, check_psd=check_psd, check_weights=check_weights)
 end
 

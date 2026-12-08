@@ -23,6 +23,7 @@ struct SweepLayout
     nnode::Int
     nrow::Int
     ox::Int
+    gains::UnitRange{Int}         # gain variables relative to the stage's first column
     vP::Vector{UnitRange{Int}}    # P variables of block b (empty without P)
     rP::Vector{UnitRange{Int}}    # P rows of stage b
     vS::Vector{UnitRange{Int}}    # S variables of block b (empty without S)
@@ -58,7 +59,8 @@ function sweep_layout(e::Engine)
     oWr = c.nflow - c.nr2 - c.nw2
     vW = nw > 0 ? [(b-1)*nnode+c.ow .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     rW = nw > 0 ? [nvar + (b-1)*nrow + oWr .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
-    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, c.ox,
+    gains = c.ou+e.nu+1:c.oxd
+    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, c.ox, gains,
         vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW)
 end
 
@@ -94,6 +96,7 @@ Base.@kwdef mutable struct SweepOptions <: MadNLP.AbstractOptions
     sweep_verbose::Bool = false          # diagnostic: one line per factorisation and per solve
     sweep_mreg::Bool = true              # M shifts H_yy itself when it is not definite on the
                                          # null space of J_yy, instead of reporting it to MadNLP
+    sweep_gain_regularization::Float64 = 0.0    # Newton diagonal shift on the scaled gain columns
     sweep_reduced_regularization::Bool = true    # MadNLP's delta_w on the y variables only (the
                                          # reduced Hessian in y gets delta_w I), not on P/S;
                                          # false: MadNLP's own rule, on every variable
@@ -285,6 +288,8 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     L === nothing && error("linear_solver = :sweeps needs the KKT layout, which " *
                            "build_solver / solve set from the Engine; it cannot be " *
                            "passed to MadNLP directly.")
+    isfinite(opt.sweep_gain_regularization) && opt.sweep_gain_regularization >= 0 ||
+        throw(ArgumentError("sweep_gain_regularization must be finite and nonnegative"))
     size(csc, 1) == L.n || error("sweeps: the KKT matrix is $(size(csc, 1)) but the " *
         "layout expects nvar + ncon = $(L.n) (inequality slacks, or fixed variables " *
         "removed by MakeParameter?)")

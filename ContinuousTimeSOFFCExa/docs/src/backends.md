@@ -158,6 +158,7 @@ for the linear residual ratio.
 | `sweep_fallback_solver` | `:auto` | that solver: a `linear_solver` symbol, a solver type, or `:auto` (MA97 with a licensed HSL, MUMPS otherwise) |
 | `sweep_fallback_order` | `:structural` | its pivot order, with MA97: `:structural` (each row with its own variable, the stages by nested dissection in time) or `:solver` (MA97's own METIS) |
 | `sweep_reduced_regularization` | `true` | apply the inertia-correction shift `δ_w` to the `y` variables only. With `false`, apply MadNLP's default shift to every primal variable. |
+| `sweep_gain_regularization` | `0.0` | add a nonnegative diagonal shift to the scaled covariance gain variables in each Newton system. The solver evaluates convergence with the original objective and constraints. |
 | `sweep_mreg` | `true` | the preconditioner shifts `H_yy` itself when it is not definite on the null space of `J_yy`, instead of reporting a wrong inertia to MadNLP (see below) |
 | `sweep_threads` | `0` | threads of the solver's parallel loops; `0` = all of Julia's |
 | `sweep_pipeline` | `true` | `:covariance`: the P and Σ sweeps of each `J_zz` solve run pipelined on two threads, the Σ sweep one stage behind (bit-identical) |

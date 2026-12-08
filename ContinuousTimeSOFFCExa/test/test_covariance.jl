@@ -125,3 +125,33 @@
     @test all(>(0), signed.L)
     @test signed.L ≈ Lctg rtol=1e-5
 end
+
+@testset "Riccati primal-dual start for covariance solves" begin
+    data = plant_data(21)
+    G(x, u, t) = reshape([0.0, 1.0 + 0.01 * u[1]], 2, 1)
+    problem(; kw...) = SOFFCProblem(data, f_plant, G, g_plant, H_plant,
+        ell_plant, phi_plant; mass_matrix=M_plant, kw...)
+    ref = qsolve(problem())
+    @test ref.status === :SOLVE_SUCCEEDED
+    for noise_order in (0, 1)
+        p = problem(; formulation=:covariance, noise_order)
+        e = Engine(p)
+        # Multipliers must be transferred between the two P scales.
+        set_scales!(e; sP=fill(0.25, e.npx))
+        shift = 1e-5
+        sol = solve(p; engine=e, guess=ref, warm_start=true, linear_solver=:sweeps,
+            sweep_gain_regularization=shift, tol=1e-8)
+        @test sol.status === :SOLVE_SUCCEEDED
+        ips = e.cache[].solver
+        @test ips.opt.dual_initialized
+        MadNLP.set_aug_diagonal!(ips.kkt, ips)
+        gain_columns = [((b-1) * e.nnode + j)
+                        for b in 1:e.M for j in e.code.ou+e.nu+1:e.code.oxd]
+        @test all(==(shift), ips.kkt.reg[gain_columns])
+        @test count(!iszero, ips.kkt.reg) == length(gain_columns)
+        @test psd_report(sol).ok
+        @test !isempty(sol.L) && !isempty(sol.Σ)
+        @test noise_order == 0 ? isapprox(sol.objective, ref.objective; rtol=1e-8) :
+            sol.objective > ref.objective
+    end
+end
