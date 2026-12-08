@@ -13,7 +13,7 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
-#using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 import MadNLPHSL   # HSL solvers for MadNLP: MA97 when a licensed HSL is installed (see the README), MUMPS otherwise
 const LINEAR_SOLVER = MadNLPHSL.HSL.LIBHSL_isfunctional() ? :ma97 : :mumps
 
