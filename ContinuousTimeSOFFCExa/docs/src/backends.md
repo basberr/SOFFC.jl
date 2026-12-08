@@ -95,8 +95,8 @@ errors rather than letting it happen.
 | `:lapack` | `MadNLP.LapackCPUSolver` |
 | `:cudss` | `MadNLPGPU.CUDSSSolver` |
 | `:ma27`, `:ma57`, `:ma86`, `:ma97` | `MadNLPHSL.Ma*Solver`, only once `using MadNLPHSL` has loaded `ext/MadNLPHSLExt.jl` and `hsl_functional()` is `true` (the registry's `HSL_jll` is an unlicensed stub that can return WRONG answers rather than erroring) |
-| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref); on `DetProblem`, routes to MA97 (with HSL) or `:blocktridiag` |
-| `:blocktridiag` | pure-Julia 2-level block-tridiagonal Bunch–Kaufman (`LBLᵀ`) direct solver for `DetProblem` and the inner `K_y` block of `:sweeps` (requires 1-to-1 diagonal coupling between adjacent stages, as produced by implicit Euler and `free_tf`; throws at construction on unsupported inter-stage patterns) |
+| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref); on `DetProblem`, routes to MA97 (with HSL), `:blocktridiag` (default `SparseKKTSystem` + `RelaxBound` + `EnforceEquality`), or `:mumps` |
+| `:blocktridiag` | pure-Julia 2-level block-tridiagonal Bunch–Kaufman (`LBLᵀ`) direct solver for `DetProblem` and the inner `K_y` block of `:sweeps` (requires `SparseKKTSystem`, `RelaxBound`, `EnforceEquality`, and 1-to-1 diagonal coupling between adjacent stages as produced by implicit Euler and `free_tf`; includes a componentwise residual check `residual_tol = 1e-9` with automatic sparse fallback) |
 
 MUMPS runs with Ipopt's defaults (`mumps_permuting_scaling = 7`, `mumps_pivot_order =
 7`, `mumps_scaling = 77`, `mumps_mem_percent = 1000`, `mumps_pivtol = 1e-6`,
@@ -140,8 +140,9 @@ fallbacks.
 - It needs `nlp_scaling = false`, the default: MadNLP's row scaling would break the
   Lyapunov form (passing `nlp_scaling = true` warns and overrides it to `false`).
   `autoscale` is fine, because it is a congruence and keeps the form.
-- A `DetProblem` has nothing to sweep. There, `:sweeps` means MA97 with a licensed
-  HSL, and `:blocktridiag` otherwise.
+- A `DetProblem` has nothing to sweep. There, `:sweeps` routes to MA97 with a licensed
+  HSL, `:blocktridiag` on the default `SparseKKTSystem` + `RelaxBound` +
+  `EnforceEquality` layout, and `:mumps` otherwise.
 
 Pass sweep options alongside the MadNLP options. For example,
 `solve(prob; linear_solver = :sweeps, sweep_rtol = 1e-13)` sets the target
