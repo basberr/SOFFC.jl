@@ -527,14 +527,19 @@ function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
             if !ok
                 ok_I[b] = false; continue
             end
-            # 3. Solve J_ww * S_b = -J_wC and guard Frobenius-norm amplification in S_b' H_ww S_b
+            # 3. Solve J_ww * S_b = -J_wC and guard relative Frobenius amplification ||S_b||_F^2 / ||J_wC||_F^2
             Sb = view(def.S, :, :, b)
             fill!(Sb, 0.0)
-            @inbounds for (q, rw, cC) in def.posJwC[b]; Sb[rw, cC] -= nz[q]; end
+            norm2_JwC = 0.0
+            @inbounds for (q, rw, cC) in def.posJwC[b]
+                v = nz[q]
+                Sb[rw, cC] -= v
+                norm2_JwC += v * v
+            end
             _jww_solve_N_mat!(def, b, nz, Sb)
             norm2_S = 0.0
             @inbounds for idx in eachindex(Sb); v = Sb[idx]; norm2_S += v * v; end
-            if !isfinite(norm2_S) || norm2_S > 1e6
+            if !isfinite(norm2_S) || norm2_S > 1e6 * max(1.0, norm2_JwC)
                 ok_I[b] = false; continue
             end
             # 4. Form V = 0.5 * H_ww * S_b + K_Cw'
