@@ -281,11 +281,16 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             "MadNLP live on $(e.model_backend).  On a GPU use linear_solver = :cudss; " *
             "for :sweeps, solve on the CPU (no `backend`)."))
         # nothing to sweep without P: MA97 with HSL, else pure-Julia BlockTridiagSolver
-        # (only on the default SparseKKTSystem layout; alternate KKT systems keep MUMPS)
+        # (only on the default SparseKKTSystem + RelaxBound + EnforceEquality layout;
+        # alternate KKT systems or reformulations that alter variable/row counts keep MUMPS)
         if !e.hasP
             kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
-            lsym = hsl_functional() ? :ma97 :
-                   (kkt_sys === MadNLP.SparseKKTSystem ? :blocktridiag : :mumps)
+            fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
+            eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
+            bt_ok = kkt_sys === MadNLP.SparseKKTSystem &&
+                    fvt === MadNLP.RelaxBound &&
+                    eqt === MadNLP.EnforceEquality
+            lsym = hsl_functional() ? :ma97 : (bt_ok ? :blocktridiag : :mumps)
             ls = _ls(lsym)
         end
     end
@@ -294,6 +299,14 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
         kkt_sys === MadNLP.SparseKKTSystem || throw(ArgumentError(
             "linear_solver = :blocktridiag requires the default SparseKKTSystem " *
             "(got kkt_system = $kkt_sys); use :mumps or an HSL solver instead."))
+        fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
+        fvt === MadNLP.RelaxBound || throw(ArgumentError(
+            "linear_solver = :blocktridiag requires fixed_variable_treatment = MadNLP.RelaxBound " *
+            "(got $fvt); use :mumps or an HSL solver instead."))
+        eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
+        eqt === MadNLP.EnforceEquality || throw(ArgumentError(
+            "linear_solver = :blocktridiag requires equality_treatment = MadNLP.EnforceEquality " *
+            "(got $eqt); use :mumps or an HSL solver instead."))
     end
     # MA97 on the full KKT: the structural pivot order, unless the caller chose an
     # ordering (kktorder.jl; MA97's own METIS analysis is slow on these KKTs)

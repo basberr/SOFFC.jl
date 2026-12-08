@@ -126,6 +126,7 @@ end
 Base.@kwdef mutable struct BlockTridiagOptions <: MadNLP.AbstractOptions
     sweep_layout::Union{Nothing,SweepLayout} = nothing
     sweep_threads::Int = 0
+    residual_tol::Float64 = 1e-9
 end
 
 # Static index maps and CSC gather positions for BlockTridiagSolver
@@ -209,6 +210,9 @@ mutable struct BlockTridiagSolver <: MadNLP.AbstractLinearSolver{Float64}
     border::_BTBorder
     ev::Matrix{Float64}                         # (nc, M-1) actual inter-stage coupling values
     tmp_x::Vector{Float64}                      # (nc,) backward-sweep scratch
+    rhs_buf::Vector{Float64}                    # (nKy,) RHS copy for residual check / fallback retry
+    res_buf::Vector{Float64}                    # (nKy,) residual scratch
+    abs_buf::Vector{Float64}                    # (nKy,) componentwise scale scratch
     condensed::Bool
     use_def::Bool
     use_fallback::Bool
@@ -402,6 +406,7 @@ function BlockTridiagSolver(Ky::SparseMatrixCSC{Float64,Int32}, S_Yv::Vector{Int
         Ky, opt, M, nc, nI, nB, nIB, nb, nG, nchunks, ch,
         btmap, l1, swB, nothing, def, border,
         zeros(nc, max(M - 1, 0)), zeros(nc),
+        zeros(nKy), zeros(nKy), zeros(nKy),
         true, false, false, nothing,
         0, 0, 0,
     )
@@ -434,6 +439,7 @@ function _sweep_factor!(sw::_BTSweep, ev::Matrix{Float64}, M::Int, nc::Int)
                 Yb[off+j, j] = ev[j, b]
             end
             LinearAlgebra.LAPACK.sytrs!('L', Mb, view(ipiv, :, b), Yb)
+            all(isfinite, Yb) || return nothing
         end
     end
     return (np, n0, nn)
@@ -945,25 +951,86 @@ function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector{Float64})
     return x
 end
 
-function MadNLP.solve_linear_system!(B::BlockTridiagSolver, x::AbstractVector{Float64})
-    if B.use_fallback
-        if x isa Vector{Float64}
-            return MadNLP.solve_linear_system!(B.fallback, x)
-        end
-        v = Vector{Float64}(x)
-        MadNLP.solve_linear_system!(B.fallback, v)
-        copyto!(x, v)
-        return x
+# Componentwise mixed backward error for a symmetric lower-triangular CSC matrix K:
+#   max_i |b_i - (K x)_i| / max(|b_i| + (|K| |x|)_i, 1e-6 * ||b||_inf).
+# Zero allocations; scale-invariant across active barrier diagonals (~1e12) and nlp_scaling.
+function _sym_csc_berr(K::SparseMatrixCSC{Float64,Int32},
+    x::AbstractVector{Float64}, rhs::Vector{Float64},
+    res::Vector{Float64}, scl::Vector{Float64})
+    n = size(K, 1)
+    colptr = K.colptr
+    rowval = K.rowval
+    nzval = K.nzval
+    bnorm = 0.0
+    @inbounds for i in 1:n
+        bi = rhs[i]
+        res[i] = bi
+        abi = abs(bi)
+        scl[i] = abi
+        bnorm = max(bnorm, abi)
     end
-    B.nG == 0 && return _solve_tridiag!(B, x)
-    bd = B.border
-    tg = bd.tmp_g
-    @inbounds for g in 1:B.nG; tg[g] = x[B.map.idxG[g]]; end
-    _solve_tridiag!(B, x)
-    BLAS.gemv!('T', -1.0, bd.CG, x, 1.0, tg)
-    LinearAlgebra.LAPACK.sytrs!('L', bd.SG, bd.ipivG, tg)
-    BLAS.gemv!('N', -1.0, bd.VG, tg, 1.0, x)
-    @inbounds for g in 1:B.nG; x[B.map.idxG[g]] = tg[g]; end
+    @inbounds for j in 1:n
+        xj = x[j]
+        axj = abs(xj)
+        for p in colptr[j]:colptr[j+1]-1
+            i = rowval[p]
+            v = nzval[p]
+            av = abs(v)
+            res[i] -= v * xj
+            scl[i] += av * axj
+            if i != j
+                res[j] -= v * x[i]
+                scl[j] += av * abs(x[i])
+            end
+        end
+    end
+    floor_s = 1e-6 * bnorm
+    berr = 0.0
+    @inbounds for i in 1:n
+        r = abs(res[i])
+        s = max(scl[i], floor_s)
+        if !isfinite(r) || !isfinite(s)
+            return Inf
+        elseif s > 0.0
+            berr = max(berr, r / s)
+        elseif r > 0.0
+            return Inf
+        end
+    end
+    return berr
+end
+
+function _solve_fallback!(B::BlockTridiagSolver, x::AbstractVector{Float64})
+    if x isa Vector{Float64}
+        return MadNLP.solve_linear_system!(B.fallback, x)
+    end
+    v = Vector{Float64}(x)
+    MadNLP.solve_linear_system!(B.fallback, v)
+    copyto!(x, v)
+    return x
+end
+
+function MadNLP.solve_linear_system!(B::BlockTridiagSolver, x::AbstractVector{Float64})
+    B.use_fallback && return _solve_fallback!(B, x)
+    check_res = isfinite(B.opt.residual_tol) && B.opt.residual_tol > 0.0
+    check_res && copyto!(B.rhs_buf, x)
+    if B.nG == 0
+        _solve_tridiag!(B, x)
+    else
+        bd = B.border
+        tg = bd.tmp_g
+        @inbounds for g in 1:B.nG; tg[g] = x[B.map.idxG[g]]; end
+        _solve_tridiag!(B, x)
+        BLAS.gemv!('T', -1.0, bd.CG, x, 1.0, tg)
+        LinearAlgebra.LAPACK.sytrs!('L', bd.SG, bd.ipivG, tg)
+        BLAS.gemv!('N', -1.0, bd.VG, tg, 1.0, x)
+        @inbounds for g in 1:B.nG; x[B.map.idxG[g]] = tg[g]; end
+    end
+    if check_res && _sym_csc_berr(B.csc, x, B.rhs_buf, B.res_buf, B.abs_buf) > B.opt.residual_tol
+        _activate_fallback!(B)
+        copyto!(x, B.rhs_buf)
+        return _solve_fallback!(B, x)
+    end
     return x
 end
 

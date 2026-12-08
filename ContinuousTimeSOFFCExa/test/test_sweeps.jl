@@ -5,6 +5,8 @@
 # default regularises in the reduced space, a different (valid) regularisation, so
 # there only the optimum is compared.
 
+using SparseArrays
+
 const MADNLP_RULE = (; sweep_reduced_regularization=false)
 
 solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e-8,
@@ -393,4 +395,37 @@ end
     # sweep_fallback_solver = :blocktridiag is rejected at setup
     @test_throws ArgumentError build_solver(build_soffc(21);
         linear_solver=:sweeps, sweep_fallback_solver=:blocktridiag)
+    # fixed_variable_treatment = MakeParameter on :det + :sweeps routes to sparse solver;
+    # explicit :blocktridiag rejects MakeParameter and RelaxEquality
+    let d = ProblemData(nx=1, nu=1, nw=0, N=5, T=1.0, x0=[1.0], P0=zeros(1, 1), xf=[0.0]),
+        p = DetProblem(d, (x, u, t) -> [u[1]], (x, u, t) -> u[1]^2, (x, t) -> x[1]^2)
+        sm = solve(p; linear_solver=:mumps, fixed_variable_treatment=MadNLP.MakeParameter,
+            tol=1e-8, use_cache=false)
+        ss = solve(p; linear_solver=:sweeps, fixed_variable_treatment=MadNLP.MakeParameter,
+            tol=1e-8, use_cache=false)
+        @test ss.status == :SOLVE_SUCCEEDED
+        @test isapprox(ss.objective, sm.objective; rtol=1e-8)
+        @test_throws ArgumentError build_solver(p; linear_solver=:blocktridiag,
+            fixed_variable_treatment=MadNLP.MakeParameter, use_cache=false)
+        @test_throws ArgumentError build_solver(p; linear_solver=:blocktridiag,
+            equality_treatment=MadNLP.RelaxEquality, use_cache=false)
+    end
+    # Nearly singular stage pivot on well-conditioned global KKT triggers residual-based sparse fallback
+    let R = UnitRange{Int}[],
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 0, 1:0,
+            R, R, R, R, 1:0, 1:0, false, R, R),
+        rhs = [1.0, -2.0, 3.0, 0.5, 1.2, 0.91]
+        for δ in (1e-10, 1e-12, 1e-14, 0.0)
+            A = Matrix(Diagonal([δ, 0.0, 1.0, 1.0, 0.0, 0.0]))
+            A[5, 1] = 1.0; A[5, 2] = 1.0; A[6, 1] = -1.0; A[6, 3] = 1.0; A[6, 4] = 1.0
+            csc = SparseMatrixCSC{Float64,Int32}(sparse(A))
+            exact = Symmetric(A, :L)
+            bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:4), collect(5:6), L, 1)
+            MadNLP.factorize!(bt)
+            x = MadNLP.solve_linear_system!(bt, copy(rhs))
+            @test bt.use_fallback
+            @test norm(exact * x - rhs, Inf) < 1e-14
+            @test MadNLP.inertia(bt) == (4, 0, 2)
+        end
+    end
 end
