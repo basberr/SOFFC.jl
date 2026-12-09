@@ -217,6 +217,7 @@ mutable struct BlockTridiagSolver <: MadNLP.AbstractLinearSolver{Float64}
     use_def::Bool
     use_fallback::Bool
     fallback::Any                               # lazy sparse direct solver on stage pivot failure
+    nfallback::Int                              # count of inner sparse fallbacks (`sweep_stats`)
     in_pos::Int
     in_zero::Int
     in_neg::Int
@@ -409,7 +410,7 @@ function BlockTridiagSolver(Ky::SparseMatrixCSC{Float64,Int32}, S_Yv::Vector{Int
         btmap, l1, swB, nothing, def, border,
         zeros(nc, max(M - 1, 0)), zeros(nc),
         zeros(nKy), zeros(nKy), zeros(nKy),
-        true, false, false, nothing,
+        true, false, false, nothing, 0,
         0, 0, 0,
     )
 end
@@ -477,6 +478,7 @@ function _activate_fallback!(B::BlockTridiagSolver)
     MadNLP.factorize!(B.fallback)
     B.in_pos, B.in_zero, B.in_neg = MadNLP.inertia(B.fallback)
     B.use_fallback = true
+    B.nfallback += 1
     return B
 end
 

@@ -868,6 +868,21 @@ end
     end
     traj = Traj(us; n=10);  simulate!(traj, us; fix_bounds=true, adaptive=true)
     @test all(≥(0.4 - 1e-12), traj.xs[1, :, :])
+
+    # With inactive bounds and adaptive=true, fix_bounds=false and fix_bounds=true must step on
+    # the exact same grid (no coarse-step linear-interpolation smoothing when fix_bounds=false).
+    set_wide = Settings(dim; s0=[0.5], smin=[-100.0], smax=[100.0], umin=[-100, -100], umax=[100, 100],
+                        Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
+    ocp_w = Ocp(dim, par, set_wide)
+    fun_w = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp_w)
+    so_w  = build_soffc(ocp_w, fun_w, bk; problem_name="fixb_wide_ct")
+    solve!(so_w; print_iter=false)
+    tr_f = Traj(so_w; n=1)
+    tr_t = Traj(so_w; n=1)
+    Random.seed!(1234); simulate!(tr_f, so_w; adaptive=true, fix_bounds=false)
+    Random.seed!(1234); simulate!(tr_t, so_w; adaptive=true, fix_bounds=true)
+    @test tr_f.xs ≈ tr_t.xs atol = 1e-12
+    @test tr_f.us ≈ tr_t.us atol = 1e-12
 end
 
 

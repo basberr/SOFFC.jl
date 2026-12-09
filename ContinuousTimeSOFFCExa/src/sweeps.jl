@@ -589,8 +589,9 @@ end
 
 Krylov work of a `:sweeps` solve: the number of KKT solves, the iterations (total,
 per solve, maximum), the solves that did not reach `sweep_tol`, the fallbacks to the
-direct solver (`maxit_fallbacks` of them after `sweep_maxit` iterations) and the
-factorisations it made, the negative-curvature detections (each one a wrong inertia,
+full-KKT direct solver (`maxit_fallbacks` of them after `sweep_maxit` iterations) and
+the factorisations it made, the inner `:blocktridiag` sparse fallbacks
+(`inner_fallbacks`), the negative-curvature detections (each one a wrong inertia,
 sent back to MadNLP), the factorisations where the preconditioner shifted `H_yy` and
 its last shift, and, under `sweep_check_inertia = true`, how the inertia verdicts
 compared with MUMPS's.  `nothing` for any other linear solver, and for an engine
@@ -598,10 +599,11 @@ that has not been solved yet.
 """
 function sweep_stats(S::SweepSolver)
     c = S.cnt
+    n_inner_fb = S.inner isa BlockTridiagSolver ? S.inner.nfallback : 0
     (; solves=c.nsolve, iterations=c.nit, per_solve=c.nsolve == 0 ? 0.0 : round(c.nit / c.nsolve; digits=1),
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
-        direct_factorizations=c.ndirect, negative_curvature=c.nnegcurv,
-        m_shifts=c.nmreg, m_shift_last=S.dM_last,
+        direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,
+        negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk))
 end
 _unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s

@@ -108,7 +108,8 @@ function _can_seed_covariance_duals(e, guess, kw)
         (:x_guess, :u_guess, :P_guess, :Σ_guess, :L_guess, :L_lb, :L_ub, :dual_initialized)) &&
         return false
     ca = src.cache[]
-    (ca !== nothing && ca.last == guess.stats.solution && !ca.solver.opt.nlp_scaling) ||
+    (ca !== nothing && ca.last == guess.stats.solution && !ca.solver.opt.nlp_scaling &&
+     ca.solver.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL)) ||
         return false
     prob = e.prob
     ref = SOFFCProblem(prob.data, prob.f_rhs, prob.G_rhs, prob.g, prob.H, prob.l, prob.phi;

@@ -212,6 +212,29 @@ than starting cold.
 
 `project = true` projects each step onto the PSD cone.
 
+### Warm-start a covariance problem from cost-to-go
+
+For a fixed-horizon problem, solve the cost-to-go formulation first and pass
+its `Solution` with status `:SOLVE_SUCCEEDED` to the matching covariance
+problem. Both problems should use the same grid, model, parameters, and
+initial conditions.
+
+```julia
+ref = solve(cost_to_go_prob; linear_solver = :sweeps)
+sol = solve(covariance_prob; linear_solver = :sweeps,
+    guess = ref, warm_start = true)
+```
+
+On the CPU with MadNLP's NLP scaling off and the default bound and equality
+treatments, `solve` can also seed the covariance problem's multipliers. It
+reuses the compatible cost-to-go multipliers and computes the covariance
+adjoint along the starting trajectory. This works with either noise order.
+Keep `ref` as the latest solve on its engine so its multipliers are available.
+
+If the gain directions are weakly curved, `sweep_gain_regularization` adds a
+diagonal shift to the scaled gain variables in the Newton system. The default
+is zero, and MadNLP checks convergence against the original problem.
+
 ### Continuation: start from a neighbouring solution
 
 On hard problems the interior-point path, not the linear solver, sets the time, and

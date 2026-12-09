@@ -458,8 +458,15 @@ end
             MadNLP.factorize!(bt)
             x = MadNLP.solve_linear_system!(bt, copy(rhs))
             @test bt.use_fallback
+            @test bt.nfallback == 1
             @test norm(exact * x - rhs, Inf) < 1e-14
             @test MadNLP.inertia(bt) == (4, 0, 2)
         end
+    end
+    # sweep_stats reports inner_fallbacks for :sweeps with :blocktridiag
+    let sol = solve(build_soffc(21); linear_solver=:sweeps, sweep_inner=:blocktridiag, tol=1e-8)
+        st = sweep_stats(sol.engine)
+        @test haskey(st, :inner_fallbacks)
+        @test st.inner_fallbacks == 0
     end
 end

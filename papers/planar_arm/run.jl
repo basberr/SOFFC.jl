@@ -162,12 +162,12 @@ for eta in list_eta
         push!(list_fbgain_vel, fbgain_vel)
 
         traj = Traj(soffc; n=100)
-        simulate!(traj, soffc; ff_control=false, force_discretization=true, adaptive=true, fix_bounds=true)
+        simulate!(traj, soffc; force_discretization=true, fix_bounds=true)
 
         # Replay the NF policy in the DF while its own gains and plant model are active.
         nf_in_df = if iszero(Apert)
             counterfactual = Traj(soffc; n=5)
-            simulate!(counterfactual, soffc; force_discretization=true, adaptive=true, fix_bounds=true,
+            simulate!(counterfactual, soffc; force_discretization=true, fix_bounds=true,
                 sim_par=(Apert=last(list_Apert),))
             counterfactual
         end

@@ -154,4 +154,12 @@ end
         @test noise_order == 0 ? isapprox(sol.objective, ref.objective; rtol=1e-8) :
             sol.objective > ref.objective
     end
+    # If a later retry on `ref.engine` fails (e.g. hits max_iter=0) while leaving `ca.last`
+    # equal to `ref.stats.solution`, dual seeding must fall back cleanly to primal start
+    # rather than throwing inside `warm_state`.
+    retry = solve(problem(); engine=ref.engine, guess=ref, max_iter=0, print_level=MadNLP.ERROR)
+    @test retry.status !== :SOLVE_SUCCEEDED
+    sol_fb = solve(problem(; formulation=:covariance); guess=ref, warm_start=true,
+        linear_solver=:sweeps, sweep_gain_regularization=1e-5, tol=1e-8, print_level=MadNLP.ERROR)
+    @test sol_fb.status === :SOLVE_SUCCEEDED
 end
