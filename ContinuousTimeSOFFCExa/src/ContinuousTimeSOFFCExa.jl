@@ -38,6 +38,8 @@ include("sweeps.jl")         # linear_solver = :sweeps: layout, options, the sol
 include("sweeps_factor.jl")  # ... its factorisation
 include("sweeps_lyap.jl")    # ... one Lyapunov block on its Schur form
 include("sweeps_solve.jl")   # ... the sweeps, M^-1 and the solve
+include("sweeps_inner_def.jl") # ... block-triangular defining-row elimination for Level 1
+include("sweeps_inner.jl")   # ... pure-Julia 2-level block-tridiagonal LBL' solver for K_yy
 include("sweeps_pcg.jl")     # ... projected PCG
 include("sweeps_madnlp.jl")  # ... MadNLP's K x (threaded) and delta_w (reduced space)
 include("stageblocks.jl")    # ... the stage-block algebra of noise_order = 1 (Lyapunov + Woodbury)

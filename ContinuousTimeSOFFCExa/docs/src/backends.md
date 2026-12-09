@@ -94,8 +94,9 @@ errors rather than letting it happen.
 | `:cholmod` | `MadNLP.CHOLMODSolver` — **Cholesky, needs a POSITIVE-DEFINITE matrix; the default `SparseKKTSystem` is indefinite, so this is only usable with a `kkt_system` that condenses to one** |
 | `:lapack` | `MadNLP.LapackCPUSolver` |
 | `:cudss` | `MadNLPGPU.CUDSSSolver` |
-| `:ma27`, `:ma57`, `:ma86`, `:ma97` | `MadNLPHSL.Ma*Solver`, only once `using MadNLPHSL` has loaded `ext/MadNLPHSLExt.jl` and `hsl_functional()` is `true` (the registry's `HSL_jll` is an unlicensed stub that can return WRONG answers rather than erroring) |
-| `:sweeps` | this package's structured solver for SOOC and SOFFC, CPU only — see [The structured solver](@ref) |
+| `:ma27`, `:ma57`, `:ma86`, `:ma97` | Licensed HSL solvers. MadNLP 0.12 provides them directly. With MadNLP 0.10 or 0.11, load `MadNLPHSL` first. Use `ContinuousTimeSOFFCExa.hsl_functional()` to check availability. |
+| `:sweeps` | CPU solver for SOOC and SOFFC. See [The structured solver](@ref). |
+| `:blocktridiag` | CPU `Float64` direct solver for `DetProblem` and the inner block of `:sweeps`. See [The block-tridiagonal solver](@ref). |
 
 MUMPS runs with Ipopt's defaults (`mumps_permuting_scaling = 7`, `mumps_pivot_order =
 7`, `mumps_scaling = 77`, `mumps_mem_percent = 1000`, `mumps_pivtol = 1e-6`,
@@ -113,20 +114,39 @@ somewhat slower factorisations. For a solve with many factorisations, pass
 
 `nlp_scaling` defaults to off (CPU and device alike); pass `nlp_scaling = true` to enable MadNLP's gradient-based scaling.
 
+## The block-tridiagonal solver
+
+Select `linear_solver = :blocktridiag` for a `DetProblem` with the default
+MadNLP options `SparseKKTSystem`, `RelaxBound`, and `EnforceEquality`. The
+solver uses the one-to-one coupling between adjacent stages of implicit Euler
+and supports fixed and free final times. It eliminates stage-local variables
+in parallel and then factors the remaining block-tridiagonal system in time
+order, using dense Bunch–Kaufman pivots. On a deterministic problem,
+`linear_solver = :sweeps` selects `:blocktridiag` on the default layout. For
+alternate layouts it selects MA97 when licensed HSL is available and MUMPS
+otherwise.
+
+A failed stage factorisation or a linear solve that exceeds the componentwise
+backward-error tolerance triggers a sparse direct solve of the same matrix
+with MA97 when licensed HSL is available, or MUMPS otherwise. The tolerance
+defaults to `residual_tol = 1e-9`. For `DetProblem`, pass `residual_tol` and
+`sweep_threads` directly to `solve`. For the inner solver in SOOC and SOFFC,
+pass the inner tolerance in `sweep_inner_opts`.
+
 ## The structured solver
 
 `linear_solver = :sweeps` uses projected conjugate gradients (Gould, Hribar and
 Nocedal, 2001) on the KKT system. A constraint preconditioner combines Lyapunov
-sweeps for the moment variables and rows (`P` and `S` or `Σ`) with a sparse
-factorisation for the remaining variables and rows. The option `sweep_inner`
-selects the sparse solver. The coupled `noise_order = 1` stage solves are
+sweeps for the moment variables and rows (`P` and `S` or `Σ`) with a direct
+factorisation of the remaining KKT block. The option `sweep_inner` selects
+that direct solver. The coupled `noise_order = 1` stage solves are
 described in the [formulation](@ref multiplicative-noise).
 
 For a standard Lyapunov block `X ↦ F X + X Fᵀ`, a real Schur decomposition
 and solve cost O(nx³) per stage. Treating the same block as a dense matrix on
 the O(nx²) symmetric unknowns gives O(nx⁶) dense factorisation cost. These
 estimates concern the moment blocks. The cost of the full solve also depends
-on the sparse factorisation, the Krylov iteration count and any direct
+on the inner factorisation, the Krylov iteration count and any direct
 fallbacks.
 
 **Restrictions.**
@@ -139,8 +159,6 @@ fallbacks.
 - It needs `nlp_scaling = false`, the default: MadNLP's row scaling would break the
   Lyapunov form (passing `nlp_scaling = true` warns and overrides it to `false`).
   `autoscale` is fine, because it is a congruence and keeps the form.
-- A `DetProblem` has nothing to sweep. There, `:sweeps` means MA97 with a licensed
-  HSL, and MUMPS otherwise.
 
 Pass sweep options alongside the MadNLP options. For example,
 `solve(prob; linear_solver = :sweeps, sweep_rtol = 1e-13)` sets the target
@@ -150,13 +168,14 @@ for the linear residual ratio.
 |---|---|---|
 | `sweep_rtol` | `min(richardson_tol, 1e-12)` | target for the reduced KKT residual ratio. If omitted, `richardson_tol` defaults to `tol^(5/4)`. Set `sweep_rtol = nothing` to use `sweep_tol`. |
 | `sweep_tol` | `1e-8` | relative preconditioned residual tolerance when `sweep_rtol = nothing` |
-| `sweep_inner` | `:auto` | the direct solver of the deterministic-size KKT: `:mumps`, `:ma27`, `:ma57`, `:ma97` or a solver type. `:auto` is MA27 with a licensed HSL, MUMPS otherwise |
-| `sweep_inner_opts` | `Dict()` | its options, over the package's defaults |
+| `sweep_inner` | `:auto` | direct solver for the deterministic-size KKT. `:auto` selects `:blocktridiag`. Pass a solver symbol such as `:mumps` or `:ma27`, or a solver type, to override it. |
+| `sweep_inner_opts` | `Dict()` | overrides for the inner solver. With `:blocktridiag`, `Dict(:residual_tol => 1e-10)` sets its backward-error tolerance. A positive `:sweep_threads` overrides the outer thread count for stage-local work. |
 | `sweep_maxit` | `500` | Krylov iterations per solve before the direct fallback |
 | `sweep_fallback` | `true` | factorise the full KKT with a direct solver when the Krylov solve fails |
-| `sweep_fallback_solver` | `:auto` | that solver: a `linear_solver` symbol, a solver type, or `:auto` (MA97 with a licensed HSL, MUMPS otherwise) |
+| `sweep_fallback_solver` | `:auto` | direct solver for the full KKT, e.g. `:mumps` or `:ma97`. `:auto` selects MA97 with licensed HSL and MUMPS otherwise. |
 | `sweep_fallback_order` | `:structural` | its pivot order, with MA97: `:structural` (each row with its own variable, the stages by nested dissection in time) or `:solver` (MA97's own METIS) |
 | `sweep_reduced_regularization` | `true` | apply the inertia-correction shift `δ_w` to the `y` variables only. With `false`, apply MadNLP's default shift to every primal variable. |
+| `sweep_gain_regularization` | `0.0` | add a nonnegative diagonal shift to the scaled covariance gain variables in each Newton system. The solver evaluates convergence with the original objective and constraints. |
 | `sweep_mreg` | `true` | the preconditioner shifts `H_yy` itself when it is not definite on the null space of `J_yy`, instead of reporting a wrong inertia to MadNLP (see below) |
 | `sweep_threads` | `0` | threads of the solver's parallel loops; `0` = all of Julia's |
 | `sweep_pipeline` | `true` | `:covariance`: the P and Σ sweeps of each `J_zz` solve run pipelined on two threads, the Σ sweep one stage behind (bit-identical) |
@@ -169,6 +188,10 @@ After a solve, [`sweep_stats`](@ref) reports the Krylov work:
 sol = solve(prob; linear_solver = :sweeps)
 sweep_stats(sol.engine)    # solves, iterations, per_solve, max, unconverged, fallbacks, ...
 ```
+
+`fallbacks` and `direct_factorizations` in `sweep_stats` cover the full KKT,
+while `inner_fallbacks` counts how often `:blocktridiag` fell back to MA97 or
+MUMPS on the inner `K_y` block (allowing projected CG to continue).
 
 **Fallback.** With `sweep_fallback = true`, Krylov breakdown or exhaustion of
 `sweep_maxit` triggers a direct factorisation of the full KKT matrix. That

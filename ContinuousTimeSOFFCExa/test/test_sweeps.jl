@@ -5,6 +5,8 @@
 # default regularises in the reduced space, a different (valid) regularisation, so
 # there only the optimum is compared.
 
+using SparseArrays
+
 const MADNLP_RULE = (; sweep_reduced_regularization=false)
 
 solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e-8,
@@ -91,7 +93,7 @@ end
     sat() = SOFFCProblem(plant_data(21; u_lb=[0.0], u_ub=[1.0]), fs, Gs, g_plant, H_plant,
         ell_plant, phi_plant; mass_matrix=M_plant)
     for (name, mk) in ("soffc" => () -> build_soffc(21), "sooc" => () -> build_sooc(21),
-                       "saturated control" => sat)
+        "saturated control" => sat)
         @testset "$name" begin
             ref = solve_with(mk(), :mumps; max_iter=300)
             sol = solve_with(mk(), :sweeps; max_iter=300, sweep_check_inertia=true)
@@ -130,7 +132,9 @@ end
     sol = solve_with(build_soffc(21), :sweeps)
     Sv = sol.engine.cache[].solver.kkt.linear_solver
     K, n = Sv.csc, Sv.L.n
-    for q in Sv.cdp; K.nzval[q] = -1e-3; end
+    for q in Sv.cdp
+        K.nzval[q] = -1e-3
+    end
     MadNLP.factorize!(Sv)
     @test Sv.dualreg && Sv.mode_direct
     Kf = Matrix(Symmetric(Matrix(K), :L))
@@ -161,14 +165,16 @@ end
 end
 
 @testset "sweeps: det and guards" begin
-    # nothing to sweep without P: the deterministic KKT goes to a direct solver
-    # (MA97 when HSL is licensed, MUMPS otherwise)
+    # The default deterministic layout goes straight to the block-tridiagonal solver.
     sol = solve_with(build_det(21), :sweeps)
     @test sol.status == :SOLVE_SUCCEEDED
+    det_solver = ContinuousTimeSOFFCExa._unwrap_ls(sol.engine.cache[].solver.kkt.linear_solver)
+    @test det_solver isa ContinuousTimeSOFFCExa.BlockTridiagSolver
     @test sweep_stats(sol.engine) === nothing
     # MadNLP's row scaling would break the Lyapunov form: warn and override to false
     sol_ns = @test_logs (:warn, r"nlp_scaling = false") solve_with(build_soffc(21), :sweeps; nlp_scaling=true)
     @test sol_ns.status == :SOLVE_SUCCEEDED
+    @test sol_ns.engine.cache[].solver.kkt.linear_solver.inner isa ContinuousTimeSOFFCExa.BlockTridiagSolver
     @test !sol_ns.engine.cache[].solver.opt.nlp_scaling
     # the layout matches the engine
     e = Engine(build_soffc(21))
@@ -218,19 +224,251 @@ end
             MadNLP.solve!(ips)                      # real Hessian, Jacobian and diagonals
             kkt = ips.kkt
             rng = Random.MersenneTwister(7)
-            x = deepcopy(ips.d); MadNLP.full(x) .= randn(rng, length(MadNLP.full(x)))
+            x = deepcopy(ips.d)
+            MadNLP.full(x) .= randn(rng, length(MadNLP.full(x)))
             w0 = randn(rng, length(MadNLP.full(x)))
             # the KKT type with its linear solver left free: MadNLP's method only
             Tg = Tuple{typeof(x),MadNLP.SparseKKTSystem{typeof(kkt).parameters[1:4]...},
                 typeof(x),Float64,Float64}
             for (a, b) in ((1.0, 0.0), (-1.0, 1.0), (0.5, 2.0))
-                w1 = deepcopy(x); MadNLP.full(w1) .= w0
-                w2 = deepcopy(x); MadNLP.full(w2) .= w0
+                w1 = deepcopy(x)
+                MadNLP.full(w1) .= w0
+                w2 = deepcopy(x)
+                MadNLP.full(w2) .= w0
                 MadNLP.mul!(w1, kkt, x, a, b)                     # threaded
                 invoke(MadNLP.mul!, Tg, w2, kkt, x, a, b)         # MadNLP's generic
                 @test isapprox(MadNLP.full(w1), MadNLP.full(w2); rtol=1e-13)
             end
             @test kkt.linear_solver.kmul isa ContinuousTimeSOFFCExa._KMul
         end
+    end
+end
+
+@testset "sweeps: pure-Julia BlockTridiagSolver inner and :det direct" begin
+    # :blocktridiag inner solver matches :mumps inner solver across all problem shapes
+    for prob in (
+        build_sooc(21),
+        build_soffc(21),
+        SOFFCProblem(plant_data(21; Tmin=0.3, Tmax=3.0), f_plant, G_plant, g_plant, H_plant,
+            ell_plant, phi_plant; mass_matrix=M_plant),
+        SOFFCProblem(plant_data(21; Qf=(x, t) -> [1.0+0.1*x[1]^2 0.0; 0.0 1.0]), f_plant,
+            G_plant, g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant),
+        SOFFCProblem(plant_data(15), f_plant, G_plant, g_plant, H_plant, ell_plant, phi_plant;
+            mass_matrix=M_plant, formulation=:covariance),
+    )
+        s_mp = solve(prob; linear_solver=:sweeps, sweep_inner=:mumps, tol=1e-8)
+        s_bt = solve(prob; linear_solver=:sweeps, sweep_inner=:blocktridiag, tol=1e-8)
+        @test s_bt.status == :SOLVE_SUCCEEDED
+        @test isapprox(s_bt.objective, s_mp.objective; rtol=1e-7)
+        @test s_bt.iter == s_mp.iter
+    end
+    # Standalone :blocktridiag on :det (fixed and free horizon) matches :mumps
+    for prob in (
+        build_det(21),
+        DetProblem(plant_data(21; Tmin=0.3, Tmax=3.0), f_plant, ell_plant, phi_plant; mass_matrix=M_plant),
+    )
+        s_mp = solve(prob; linear_solver=:mumps, tol=1e-8)
+        s_bt = solve(prob; linear_solver=:blocktridiag, tol=1e-8)
+        @test s_bt.status == :SOLVE_SUCCEEDED
+        @test isapprox(s_bt.objective, s_mp.objective; rtol=1e-7)
+        @test s_bt.iter == s_mp.iter
+    end
+    # Standalone :blocktridiag with nlp_scaling = true (non-unit inter-stage couplings)
+    let prob = build_det(21)
+        s_mp = solve(prob; linear_solver=:mumps, nlp_scaling=true,
+            nlp_scaling_max_gradient=0.1, tol=1e-8)
+        s_bt = solve(prob; linear_solver=:blocktridiag, nlp_scaling=true,
+            nlp_scaling_max_gradient=0.1, tol=1e-8)
+        @test s_bt.status == :SOLVE_SUCCEEDED
+        @test isapprox(s_bt.objective, s_mp.objective; rtol=1e-7)
+        @test s_bt.iter == s_mp.iter
+    end
+    # Invertible 2-stage KKT with a singular stage-1 pivot triggers sparse fallback cleanly
+    let
+        # Order: [x_1, x_2, lam_1, lam_2]; M_1 = [1 1; 1 1] (singular), full KKT det = -1
+        I_idx = Int32[1, 3, 4, 2, 4, 3]
+        J_idx = Int32[1, 1, 1, 2, 2, 3]
+        V_val = Float64[1.0, 1.0, -1.0, 1.0, 1.0, 1.0]
+        csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 4, 4))
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 4, 2, 1, 0, 2, 1, 1, 1:0,
+            UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, [1, 2], [3, 4], L, 1)
+        MadNLP.factorize!(bt)
+        @test bt.use_fallback
+        A_full = Symmetric(Matrix(csc), :L)
+        eigs = eigvals(A_full)
+        @test MadNLP.inertia(bt) == (count(>(1e-12), eigs), count(x -> abs(x) <= 1e-12, eigs), count(<(-1e-12), eigs))
+        rhs = [1.0, -2.0, 3.0, 0.5]
+        x = MadNLP.solve_linear_system!(bt, copy(rhs))
+        @test all(isfinite, x)
+        @test isapprox(x, A_full \ rhs; rtol=1e-12)
+        # Also verify AbstractVector view works when sparse fallback is active
+        buf = vcat(0.0, rhs, 0.0)
+        xv = MadNLP.solve_linear_system!(bt, view(buf, 2:5))
+        @test isapprox(xv, A_full \ rhs; rtol=1e-12)
+    end
+    # Tiny J_ww pivot (1e-8) in defining-row elimination must fall back to dense K_II
+    # rather than amplifying S_b' H_ww S_b
+    let
+        # 2 stages, nc=1 (x), nu=1 (u), nw=1 (w, c_def); nnode=3, nrow=2, nvar=6, n=10
+        I_idx = Int32[]
+        J_idx = Int32[]
+        V_val = Float64[]
+        add_sym!(r, c, v) = (r >= c ? (push!(I_idx, r); push!(J_idx, c); push!(V_val, v)) :
+                             (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
+        for b in 1:2
+            vo = (b - 1) * 3
+            ro = 6 + (b - 1) * 2
+            add_sym!(vo + 1, vo + 1, 2.0)   # H_xx
+            add_sym!(vo + 2, vo + 2, 1.5)   # H_uu
+            add_sym!(vo + 3, vo + 3, 1.0)   # H_ww
+            add_sym!(ro + 1, vo + 1, 1.0)   # c_x: x_b
+            b > 1 && add_sym!(ro + 1, vo - 2, -1.0) # -x_{b-1}
+            add_sym!(ro + 1, vo + 3, -0.5)  # -0.5 w_b
+            # c_def: 1e-8 * w_b + 1.0 * u_b + 1.0 * x_b = 0 (tiny J_ww pivot!)
+            add_sym!(ro + 2, vo + 3, b == 1 ? 1e-8 : 1.0)
+            add_sym!(ro + 2, vo + 2, 1.0)
+            add_sym!(ro + 2, vo + 1, 1.0)
+        end
+        csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 10, 10))
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 10, 6, 1, 0, 2, 3, 2, 1:0,
+            UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:6), collect(7:10), L, 1)
+        @test bt.def !== nothing
+        MadNLP.factorize!(bt)
+        @test !bt.use_def          # growth guard fell back to dense K_II
+        @test bt.condensed
+        @test !bt.use_fallback
+        A_full = Symmetric(Matrix(csc), :L)
+        rhs = collect(1.0:10.0)
+        x = MadNLP.solve_linear_system!(bt, copy(rhs))
+        @test norm(A_full * x - rhs) / norm(rhs) < 1e-13
+    end
+    # 64 defining variables per stage with cumulative growth across columns:
+    # Frobenius-norm guard ||S_b||_F^2 <= 1e6 must keep direct-solve accuracy tight
+    let
+        M, nc, nu, nw = 2, 2, 2, 64
+        nnode = nc + nu + nw
+        nrow = nc + nw
+        nvar = M * nnode
+        n = nvar + M * nrow
+        I_idx = Int32[]
+        J_idx = Int32[]
+        V_val = Float64[]
+        add_sym!(r, c, v) = (r >= c ? (push!(I_idx, r); push!(J_idx, c); push!(V_val, v)) :
+                             (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
+        for b in 1:M
+            vo = (b - 1) * nnode
+            ro = nvar + (b - 1) * nrow
+            for i in 1:nc
+                add_sym!(vo + i, vo + i, 2.0)
+            end
+            for i in 1:nu
+                add_sym!(vo + nc + i, vo + nc + i, 1.5)
+            end
+            for i in 1:nw
+                add_sym!(vo + nc + nu + i, vo + nc + nu + i, 1.0)
+            end
+            for i in 1:nc
+                add_sym!(ro + i, vo + i, 1.0)
+                b > 1 && add_sym!(ro + i, (b - 2) * nnode + i, -1.0)
+            end
+            # Chain J_ww with mild amplification per row so entries stay < 1e4 but ||S||_F^2 > 1e6
+            for i in 1:nw
+                add_sym!(ro + nc + i, vo + nc + nu + i, 1.0)
+                i > 1 && add_sym!(ro + nc + i, vo + nc + nu + i - 1, -1.15)
+                i == 1 && add_sym!(ro + nc + 1, vo + nc + 1, 1.0)
+            end
+        end
+        csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, n, n))
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 1:0,
+            UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, 1)
+        MadNLP.factorize!(bt)
+        A_full = Symmetric(Matrix(csc), :L)
+        rng = MersenneTwister(123)
+        worst = 0.0
+        for _ in 1:20
+            rhs = randn(rng, n)
+            x = MadNLP.solve_linear_system!(bt, copy(rhs))
+            worst = max(worst, norm(A_full * x - rhs) / norm(rhs))
+        end
+        @test worst < 1e-11
+    end
+    # Alternate kkt_system on :det + :sweeps routes to sparse solver; explicit :blocktridiag rejects it
+    let prob = build_det(21)
+        su = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseUnreducedKKTSystem, tol=1e-8)
+        @test su.status == :SOLVE_SUCCEEDED
+        sc = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseCondensedKKTSystem,
+            equality_treatment=MadNLP.RelaxEquality, bound_relax_factor=1e-8,
+            inertia_correction_method=MadNLP.InertiaFree, tol=1e-6)
+        @test sc.status == :SOLVE_SUCCEEDED
+        for ks in (MadNLP.SparseCondensedKKTSystem, MadNLP.SparseUnreducedKKTSystem)
+            @test_throws ArgumentError build_solver(prob; linear_solver=:blocktridiag, kkt_system=ks)
+        end
+    end
+    # sweep_inner_opts = Dict(:sweep_threads => 1) is honored by :blocktridiag
+    let prob = build_soffc(21)
+        ips = build_solver(prob; linear_solver=:sweeps, sweep_inner=:blocktridiag,
+            sweep_inner_opts=Dict{Symbol,Any}(:sweep_threads => 1),
+            max_iter=2, print_level=MadNLP.ERROR)
+        MadNLP.solve!(ips)
+        @test ips.kkt.linear_solver.inner.nch == 1
+    end
+    # sweep_fallback_solver = :blocktridiag is rejected at setup
+    @test_throws ArgumentError build_solver(build_soffc(21);
+        linear_solver=:sweeps, sweep_fallback_solver=:blocktridiag)
+    # fixed_variable_treatment = MakeParameter on :det + :sweeps routes to sparse solver;
+    # explicit :blocktridiag rejects MakeParameter and RelaxEquality
+    let d = ProblemData(nx=1, nu=1, nw=0, N=5, T=1.0, x0=[1.0], P0=zeros(1, 1), xf=[0.0]),
+        p = DetProblem(d, (x, u, t) -> [u[1]], (x, u, t) -> u[1]^2, (x, t) -> x[1]^2)
+
+        sm = solve(p; linear_solver=:mumps, fixed_variable_treatment=MadNLP.MakeParameter,
+            tol=1e-8, use_cache=false)
+        ss = solve(p; linear_solver=:sweeps, fixed_variable_treatment=MadNLP.MakeParameter,
+            tol=1e-8, use_cache=false)
+        @test ss.status == :SOLVE_SUCCEEDED
+        @test isapprox(ss.objective, sm.objective; rtol=1e-8)
+        @test_throws ArgumentError build_solver(p; linear_solver=:blocktridiag,
+            fixed_variable_treatment=MadNLP.MakeParameter, use_cache=false)
+        @test_throws ArgumentError build_solver(p; linear_solver=:blocktridiag,
+            equality_treatment=MadNLP.RelaxEquality, use_cache=false)
+    end
+    # Nearly singular stage pivot on well-conditioned global KKT triggers residual-based sparse fallback
+    let R = UnitRange{Int}[],
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 1:0,
+            R, R, R, R, 1:0, 1:0, false, R, R),
+        rhs = [1.0, -2.0, 3.0, 0.5, 1.2, 0.91]
+
+        @test_throws ErrorException ContinuousTimeSOFFCExa.BlockTridiagSolver(
+            SparseMatrixCSC{Float64,Int32}(sparse(I, 5, 5));
+            opt=ContinuousTimeSOFFCExa.BlockTridiagOptions(sweep_layout=L))
+
+        for δ in (1e-10, 1e-12, 1e-14, 0.0)
+            A = Matrix(Diagonal([δ, 0.0, 1.0, 1.0, 0.0, 0.0]))
+            A[5, 1] = 1.0
+            A[5, 2] = 1.0
+            A[6, 1] = -1.0
+            A[6, 3] = 1.0
+            A[6, 4] = 1.0
+            csc = SparseMatrixCSC{Float64,Int32}(sparse(A))
+            exact = Symmetric(A, :L)
+            bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:4), collect(5:6), L, 1)
+            MadNLP.factorize!(bt)
+            x = MadNLP.solve_linear_system!(bt, copy(rhs))
+            @test bt.use_fallback
+            @test bt.nfallback == 1
+            @test norm(exact * x - rhs, Inf) < 1e-14
+            @test MadNLP.inertia(bt) == (4, 0, 2)
+        end
+    end
+    # sweep_stats reports inner_fallbacks for :sweeps with :blocktridiag
+    let sol = solve(build_soffc(21); linear_solver=:sweeps, sweep_inner=:blocktridiag, tol=1e-8)
+        st = sweep_stats(sol.engine)
+        @test haskey(st, :inner_fallbacks)
+        @test st.inner_fallbacks == 0
     end
 end

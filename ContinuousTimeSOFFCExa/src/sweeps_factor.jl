@@ -164,8 +164,17 @@ function MadNLP.factorize!(S::SweepSolver)
         Tm = [p == 0 ? 0.0 : nz[p] for p in S.tail_p]
         S.tail_lu = lu(Tm)
     end
-    S.inner === nothing && (S.inner = _make_linear_solver(S.inner_type, S.Ky; opt=S.inner_opt, logger=S.logger))
     try
+        if S.inner === nothing
+            if S.inner_type === BlockTridiagSolver
+                opt_bt = S.inner_opt::BlockTridiagOptions
+                nch = opt_bt.sweep_threads > 0 ?
+                    clamp(opt_bt.sweep_threads, 1, Threads.nthreads()) : length(S.chW) - 1
+                S.inner = BlockTridiagSolver(S.Ky, S.Yv, S.Yc, S.L, nch; opt=opt_bt)
+            else
+                S.inner = _make_linear_solver(S.inner_type, S.Ky; opt=S.inner_opt, logger=S.logger)
+            end
+        end
         _factorize_inner!(S)
     catch err
         err isa InterruptException && rethrow()

@@ -22,8 +22,8 @@ set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
 # Build compiled user-defined functions
-#backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
-backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
+backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
+#backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
 
 #--------------------------
 # User-defined parameters 
@@ -60,7 +60,7 @@ soffc = build_soffc(ocp, fun, backend; problem_name)
 
 soffc_opts = (;   # solve! options (see solve!)
     save_inifile=false,
-    nlp_scaling=false,
+    nlp_scaling=true,
     autoscale=true,
     warm_start=false,
     tol=1e-8,
@@ -162,12 +162,12 @@ for eta in list_eta
         push!(list_fbgain_vel, fbgain_vel)
 
         traj = Traj(soffc; n=100)
-        simulate!(traj, soffc; ff_control=false, force_discretization=true, adaptive=true, fix_bounds=true)
+        simulate!(traj, soffc; force_discretization=true, fix_bounds=true)
 
         # Replay the NF policy in the DF while its own gains and plant model are active.
         nf_in_df = if iszero(Apert)
             counterfactual = Traj(soffc; n=5)
-            simulate!(counterfactual, soffc; force_discretization=true, adaptive=true, fix_bounds=true,
+            simulate!(counterfactual, soffc; force_discretization=true, fix_bounds=true,
                 sim_par=(Apert=last(list_Apert),))
             counterfactual
         end

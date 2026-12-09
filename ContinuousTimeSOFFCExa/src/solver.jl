@@ -69,6 +69,7 @@ MadNLP <= 0.11) AND the linked `HSL_jll` is a licensed build.
 The registry's stub does not always error: its `ma57` returns a wrong answer.
 """
 hsl_functional() = _builtin_hsl() ? MadNLP.HSL.LIBHSL_isfunctional() : _ext_hsl_functional(Val(:madnlphsl))
+_default_sparse_solver() = hsl_functional() ? :ma97 : :mumps
 
 function _ls(sym::Symbol)
     sym === :mumps && return MadNLP.MumpsSolver
@@ -77,6 +78,7 @@ function _ls(sym::Symbol)
     sym === :cholmod && return MadNLP.CHOLMODSolver
     sym === :lapack && return MadNLP.LapackCPUSolver
     sym === :sweeps && return SweepSolver
+    sym === :blocktridiag && return BlockTridiagSolver
     sym === :cudss && return (isdefined(MadNLP, :CUDSSSolver) ? MadNLP.CUDSSSolver : _gpu_ls(:CUDSSSolver))
     sym === :accelerate && isdefined(MadNLP, :AccelerateSolver) && return MadNLP.AccelerateSolver
     sym === :sds && isdefined(MadNLP, :SDSSolver) && return MadNLP.SDSSolver
@@ -272,18 +274,38 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
         end
         # :sweeps is a CPU solver by design: its sweeps are sequential in time (stage b
         # needs stage b - 1), each stage is a few small dense operations (nx x nx Schur
-        # forms and Lyapunov solves), and its inner solve and fallback are HSL (MA27,
-        # MA97).  A GPU would run one tiny kernel per stage, in sequence.
+        # forms and Lyapunov solves). A GPU would run one tiny kernel per stage, in sequence.
         (e.model_backend === nothing || e.model_backend === KA.CPU()) || throw(ArgumentError(
             "linear_solver = :sweeps is a CPU solver by design (sequential sweeps in time " *
-            "over small dense stage blocks, with HSL inner solves), but this model and " *
+            "over small dense stage blocks), but this model and " *
             "MadNLP live on $(e.model_backend).  On a GPU use linear_solver = :cudss; " *
             "for :sweeps, solve on the CPU (no `backend`)."))
-        # nothing to sweep without P: the best direct solver available
+        # With no moment variables, solve the deterministic KKT directly.
+        # Alternate KKT layouts need a sparse solver.
         if !e.hasP
-            lsym = hsl_functional() ? :ma97 : :mumps
+            kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
+            fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
+            eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
+            bt_ok = kkt_sys === MadNLP.SparseKKTSystem &&
+                    fvt === MadNLP.RelaxBound &&
+                    eqt === MadNLP.EnforceEquality
+            lsym = bt_ok ? :blocktridiag : _default_sparse_solver()
             ls = _ls(lsym)
         end
+    end
+    if ls === BlockTridiagSolver
+        kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
+        kkt_sys === MadNLP.SparseKKTSystem || throw(ArgumentError(
+            "linear_solver = :blocktridiag requires the default SparseKKTSystem " *
+            "(got kkt_system = $kkt_sys); use :mumps or an HSL solver instead."))
+        fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
+        fvt === MadNLP.RelaxBound || throw(ArgumentError(
+            "linear_solver = :blocktridiag requires fixed_variable_treatment = MadNLP.RelaxBound " *
+            "(got $fvt); use :mumps or an HSL solver instead."))
+        eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
+        eqt === MadNLP.EnforceEquality || throw(ArgumentError(
+            "linear_solver = :blocktridiag requires equality_treatment = MadNLP.EnforceEquality " *
+            "(got $eqt); use :mumps or an HSL solver instead."))
     end
     # MA97 on the full KKT: the structural pivot order, unless the caller chose an
     # ordering (kktorder.jl; MA97's own METIS analysis is slow on these KKTs)
@@ -316,6 +338,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
     ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
     use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
+    ls === BlockTridiagSolver && (opts[:sweep_layout] = sweep_layout(e))
     if ls === SweepSolver
         opts[:sweep_layout] = sweep_layout(e)
         # the fallback's pivot order comes from this pairing (kktorder.jl); without

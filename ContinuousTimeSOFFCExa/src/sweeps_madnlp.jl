@@ -113,6 +113,24 @@ end
 
 const _SweepKKT = MadNLP.SparseKKTSystem{<:Any,<:Any,<:Any,<:Any,<:SweepSolver}
 
+# Dampen weak gain directions in the Newton system. Updating both diagonals
+# gives the KKT factorisation and MadNLP's refinement product the same shift.
+function MadNLP.set_aug_diagonal!(kkt::_SweepKKT, solver::MadNLP.AbstractMadNLPSolver{Float64})
+    invoke(MadNLP.set_aug_diagonal!,
+        Tuple{MadNLP.AbstractKKTSystem{Float64},MadNLP.AbstractMadNLPSolver{Float64}},
+        kkt, solver)
+    S = kkt.linear_solver
+    shift = S.opt.sweep_gain_regularization
+    iszero(shift) && return
+    L = S.L
+    @inbounds for b in 1:L.M, j in L.gains
+        i = (b-1) * L.nnode + j
+        kkt.reg[i] += shift
+        kkt.pr_diag[i] += shift
+    end
+    return
+end
+
 function MadNLP.regularize_diagonal!(kkt::_SweepKKT, primal, dual)
     S = kkt.linear_solver
     if S.opt.sweep_reduced_regularization

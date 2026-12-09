@@ -40,8 +40,10 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            after every integrator step, so the sensors, the
                            recorded `traj.xs` and the costs all see it. The
                            filter estimate `x̂` is never clamped.
-- `adaptive`             : passed through to the SDE solver (with `fix_bounds` on the state,
-                           the step is capped at `dt` so the projection keeps up).
+- `adaptive`             : passed through to the SDE solver; when `true`, stops at every output
+                           grid node (`tstops = ts, dtmax = dt`) so it can sub-step stiff
+                           intervals without skipping piecewise-constant controls/gains or
+                           linearly interpolating Brownian paths across grid points.
 - `ff_control`           : if `true`, disable feedback (L≡0), keeping only
                            feedforward.
 - `itp_type`             : interpolation scheme for nominal trajectories
@@ -187,7 +189,7 @@ function simulate!(traj::Traj, soffc::Soffc;
             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
             vcat(s₀, ξ0_i)
         end
-        cb = DCB.SavingCallback(saving_function, control_saves[i]; saveat=dt_sim)
+        cb = DCB.SavingCallback(saving_function, control_saves[i]; saveat=ts)
         _fix_state(fix_bounds) && (cb = DE.CallbackSet(_clamp_state_cb(1:nx, xmin, xmax), cb))
         DE.remake(prob; u0=vcat(fix_x(x₀), xₙ₀), callback=cb)
     end
@@ -210,7 +212,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     sim_sol = DE.solve(ensemble_prob, alg, DE.EnsembleThreads();
         trajectories=traj.n, saveat=ts, dt=dt_sim, adaptive=adaptive,
-        _proj_dtmax(adaptive && _fix_state(fix_bounds), dt_sim)...)
+        _sde_adaptive_kw(adaptive, ts, sol.t, force_discretization, dt_sim)...)
 
     ok = _sde_ok(sim_sol, Nsim)
     _warn_failed(ok, sim_sol)
@@ -379,8 +381,9 @@ SOOC rollout.
 - `force_discretization` : match the SDE integrator to `sooc.discretization`, and
                            hold `ū` as that scheme does (see `simulate!(traj, soffc)`).
 - `fix_bounds`           : clamp `x` to `[xmin, xmax]` and `u` to `[umin, umax]`.
-- `adaptive`             : passed through to the SDE solver (with `fix_bounds` on the state,
-                           the step is capped at `dt` so the projection keeps up).
+- `adaptive`             : passed through to the SDE solver; when `true`, stops at every output
+                           grid node (`tstops = ts, dtmax = dt`) so sub-stepping is allowed
+                           without coarse-step interpolation smoothing.
 - `itp_type`             : interpolation scheme (`:cubicspline` or `:linear`).
 - `ξ0`                   : initial `ξ` condition (see `simulate!(traj, soffc)` docs).
 - `dt`                   : simulation step size (defaults to nominal collocation spacing),
@@ -485,7 +488,7 @@ function simulate!(traj::Traj, sooc::Sooc;
 
     sim_sol = DE.solve(ensemble_prob, alg, DE.EnsembleThreads();
         trajectories=traj.n, saveat=ts, dt=dt_sim, adaptive=adaptive,
-        _proj_dtmax(adaptive && _fix_state(fix_bounds), dt_sim)...)
+        _sde_adaptive_kw(adaptive, ts, sol.t, force_discretization, dt_sim)...)
 
     ok = _sde_ok(sim_sol, Nsim)
     _warn_failed(ok, sim_sol)
@@ -696,3 +699,11 @@ _clamp_state_cb(idx, xmin, xmax) = DE.DiscreteCallback((u, t, integ) -> true,
 # (a later reversal then restarts from below it). Capping the step at the output grid keeps
 # the projection at least as frequent as with the default fixed step.
 _proj_dtmax(on::Bool, dt) = on ? (; dtmax=dt) : (;)
+
+# On SDEs (Soffc / Sooc), adaptive=true must never take steps coarser than the output/control
+# grid `ts` (doing so skips piecewise-constant controls/gains under force_discretization,
+# linearly interpolates Brownian fluctuations across saveat points, and makes fix_bounds
+# silently alter the step grid). `tstops = ts` + `dtmax = dt` keeps sub-stepping active inside
+# each grid interval while hitting every grid node exactly regardless of `fix_bounds`.
+_sde_adaptive_kw(on::Bool, ts, sol_t, force::Bool, dt) =
+    on ? (; tstops=(force && ts != sol_t ? sort!(unique(vcat(ts, sol_t))) : ts), dtmax=dt) : (;)

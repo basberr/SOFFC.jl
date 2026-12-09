@@ -46,7 +46,9 @@ To use `ExaBackend` this way, add `ContinuousTimeSOFFCExa` as well
 
 ### HSL linear solvers (optional)
 
-MUMPS is the default linear solver but it is often not the best choice for speed concerns (especially for large scale problems).
+MUMPS is the default linear solver. On the CPU, `ExaBackend(linear_solver = :sweeps)`
+uses `:blocktridiag` as its default inner solver, with a sparse fallback to
+licensed HSL MA97 when available or MUMPS otherwise. [Exa linear solvers](ContinuousTimeSOFFCExa/docs/src/backends.md)
 
 The HSL solvers (MA27, MA57, MA97, …) may be faster but need a licence from [HSL](https://licences.stfc.ac.uk/products/Software/HSL/LibHSL); follow the [Ipopt.jl instructions](https://github.com/jump-dev/Ipopt.jl), then load `MadNLPHSL` (MadNLP) or `HSL_jll` (Ipopt) before solving. HSL is always a separate, licensed installation: the `HSL_jll` that Julia's registry provides is only a placeholder without the HSL routines.
 
@@ -90,8 +92,9 @@ julia> include("inverted_forearm/run.jl")
    *Julia: Execute File in REPL* (the ▶ button at the top right of the editor).
    The figures appear in the plot pane and are also saved to the script's `figures/` folder.
 
-The scripts solve with MA97 when a licensed HSL is installed in this environment, and with
-MUMPS otherwise (`LINEAR_SOLVER` at their top). To install HSL here, run
+Scripts that use `LINEAR_SOLVER` select MA97 when licensed HSL is available and
+MUMPS otherwise. The planar-arm script also shows how to select
+`ExaBackend(linear_solver = :sweeps)`. To install HSL, run
 `Pkg.develop(path="<path to your licensed HSL_jll.jl>")` once in the `papers` environment.
 
 ## References

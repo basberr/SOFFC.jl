@@ -20,6 +20,9 @@ struct SweepLayout
     nx::Int
     np::Int
     M::Int
+    nnode::Int
+    nrow::Int
+    gains::UnitRange{Int}         # gain variables relative to the stage's first column
     vP::Vector{UnitRange{Int}}    # P variables of block b (empty without P)
     rP::Vector{UnitRange{Int}}    # P rows of stage b
     vS::Vector{UnitRange{Int}}    # S variables of block b (empty without S)
@@ -55,8 +58,9 @@ function sweep_layout(e::Engine)
     oWr = c.nflow - c.nr2 - c.nw2
     vW = nw > 0 ? [(b-1)*nnode+c.ow .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     rW = nw > 0 ? [nvar + (b-1)*nrow + oWr .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
-    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, vP, rP, vS, rS, vT, rT,
-        _noise1(e.prob), vW, rW)
+    gains = c.ou+e.nu+1:c.oxd
+    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, gains,
+        vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW)
 end
 
 # M's trial shifts of H_yy (`_factorize_inner!`): Ipopt's inertia-correction ladder
@@ -76,9 +80,8 @@ Base.@kwdef mutable struct SweepOptions <: MadNLP.AbstractOptions
     sweep_rtol::Union{Nothing,Float64} = nothing # reduced KKT residual target, nothing uses sweep_tol
     sweep_maxit::Int = 500               # Krylov iterations per solve before the direct fallback
     sweep_inner::Any = :auto             # direct solver for the deterministic-size KKT, built at the
-                                         # first factorisation: a linear_solver symbol (:mumps, :ma27,
-                                         # :ma57, :ma97; HSL through MadNLPHSL), a solver type, or :auto
-                                         # (_SWEEP_INNER_HSL with a licensed HSL, MUMPS otherwise)
+                                         # first factorisation: a linear_solver symbol, a solver type,
+                                         # or :auto (:blocktridiag with a sparse fallback)
     sweep_inner_opts::Dict{Symbol,Any} = Dict{Symbol,Any}()   # its options, over the package's defaults
     sweep_fallback::Bool = true          # a direct solver on the full KKT when the Krylov solve fails
     sweep_fallback_solver::Any = :auto   # ... which one: a linear_solver symbol, a solver type, or :auto
@@ -91,6 +94,7 @@ Base.@kwdef mutable struct SweepOptions <: MadNLP.AbstractOptions
     sweep_verbose::Bool = false          # diagnostic: one line per factorisation and per solve
     sweep_mreg::Bool = true              # M shifts H_yy itself when it is not definite on the
                                          # null space of J_yy, instead of reporting it to MadNLP
+    sweep_gain_regularization::Float64 = 0.0    # Newton diagonal shift on the scaled gain columns
     sweep_reduced_regularization::Bool = true    # MadNLP's delta_w on the y variables only (the
                                          # reduced Hessian in y gets delta_w I), not on P/S;
                                          # false: MadNLP's own rule, on every variable
@@ -213,8 +217,8 @@ end
 
 MadNLP linear solver for the SOFFC/SOOC KKT systems: P and S eliminated by
 Lyapunov sweeps, projected PCG on the exact matrix (a factorisation with a dual
-regularisation goes to the direct fallback), a direct solver (`sweep_inner`: MA27 with a licensed HSL, else MUMPS)
-on the deterministic-size rest.
+regularisation goes to the direct fallback), and `sweep_inner` on the
+deterministic-size block (`:blocktridiag` by default).
 `linear_solver = :sweeps`; see the header of `sweeps.jl`.
 """
 mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
@@ -282,6 +286,8 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     L === nothing && error("linear_solver = :sweeps needs the KKT layout, which " *
                            "build_solver / solve set from the Engine; it cannot be " *
                            "passed to MadNLP directly.")
+    isfinite(opt.sweep_gain_regularization) && opt.sweep_gain_regularization >= 0 ||
+        throw(ArgumentError("sweep_gain_regularization must be finite and nonnegative"))
     size(csc, 1) == L.n || error("sweeps: the KKT matrix is $(size(csc, 1)) but the " *
         "layout expects nvar + ncon = $(L.n) (inequality slacks, or fixed variables " *
         "removed by MakeParameter?)")
@@ -385,6 +391,7 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     kyd = [_findpos(Ky, j, j) for j in eachindex(Yv)]
     all(>(0), kyd) || error("sweeps: a y variable has no diagonal entry in the KKT")
     itype, iopt = _inner_solver(opt)
+    _fallback_solver(opt)   # validate sweep_fallback_solver eagerly at setup
 
     # the products' row indexes: W's strictly lower entries, and J_zy by z row
     cp, rv = csc.colptr, csc.rowval
@@ -448,14 +455,23 @@ end
 
 # The deterministic-size KKT's solver: its type and options (the package's defaults
 # for that solver, then sweep_inner_opts).
-const _SWEEP_INNER_HSL = :ma27
-_inner_solver(opt::SweepOptions) = _solver_and_options(opt.sweep_inner, _SWEEP_INNER_HSL, opt.sweep_inner_opts)
-_fallback_solver(opt::SweepOptions) = _solver_and_options(opt.sweep_fallback_solver, :ma97, Dict{Symbol,Any}())
+function _inner_solver(opt::SweepOptions)
+    sel = opt.sweep_inner
+    (sel === :auto || sel === nothing) && (sel = :blocktridiag)
+    _solver_and_options(sel, opt.sweep_inner_opts)
+end
+function _fallback_solver(opt::SweepOptions)
+    sel = opt.sweep_fallback_solver
+    (sel === :blocktridiag || sel === BlockTridiagSolver) && throw(ArgumentError(
+        "sweep_fallback_solver = :blocktridiag is not supported on the full SOOC/SOFFC KKT " *
+        "(use :auto, :mumps, or an HSL solver such as :ma97)"))
+    _solver_and_options(sel, Dict{Symbol,Any}())
+end
 
-# A direct solver's type and options: `sel` a linear_solver symbol, a type, or :auto (`hsl`
-# with a licensed HSL, MUMPS otherwise); the package's defaults for it, then `extra`.
-function _solver_and_options(sel, hsl::Symbol, extra::Dict{Symbol,Any})
-    (sel === :auto || sel === nothing) && (sel = hsl_functional() ? hsl : :mumps)
+# A direct solver's type and options. `:auto` picks the default sparse solver.
+# Apply the package's defaults, then `extra`.
+function _solver_and_options(sel, extra::Dict{Symbol,Any})
+    (sel === :auto || sel === nothing) && (sel = _default_sparse_solver())
     T = sel isa Symbol ? _ls(sel) : sel
     base = T === MadNLP.MumpsSolver ? copy(_MUMPS_DEFAULTS) :
            sel isa Symbol ? something(_solver_defaults(sel), Dict{Symbol,Any}()) : Dict{Symbol,Any}()
@@ -571,8 +587,9 @@ end
 
 Krylov work of a `:sweeps` solve: the number of KKT solves, the iterations (total,
 per solve, maximum), the solves that did not reach `sweep_tol`, the fallbacks to the
-direct solver (`maxit_fallbacks` of them after `sweep_maxit` iterations) and the
-factorisations it made, the negative-curvature detections (each one a wrong inertia,
+full-KKT direct solver (`maxit_fallbacks` of them after `sweep_maxit` iterations) and
+the factorisations it made, the inner `:blocktridiag` sparse fallbacks
+(`inner_fallbacks`), the negative-curvature detections (each one a wrong inertia,
 sent back to MadNLP), the factorisations where the preconditioner shifted `H_yy` and
 its last shift, and, under `sweep_check_inertia = true`, how the inertia verdicts
 compared with MUMPS's.  `nothing` for any other linear solver, and for an engine
@@ -580,10 +597,11 @@ that has not been solved yet.
 """
 function sweep_stats(S::SweepSolver)
     c = S.cnt
+    n_inner_fb = S.inner isa BlockTridiagSolver ? S.inner.nfallback : 0
     (; solves=c.nsolve, iterations=c.nit, per_solve=c.nsolve == 0 ? 0.0 : round(c.nit / c.nsolve; digits=1),
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
-        direct_factorizations=c.ndirect, negative_curvature=c.nnegcurv,
-        m_shifts=c.nmreg, m_shift_last=S.dM_last,
+        direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,
+        negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk))
 end
 _unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
