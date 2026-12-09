@@ -22,8 +22,8 @@ set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
 # Build compiled user-defined functions
-#backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
-backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
+backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
+#backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
 
 #--------------------------
 # User-defined parameters 
