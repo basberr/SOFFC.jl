@@ -60,7 +60,7 @@ soffc = build_soffc(ocp, fun, backend; problem_name)
 
 soffc_opts = (;   # solve! options (see solve!)
     save_inifile=false,
-    nlp_scaling=true,
+    nlp_scaling=false,
     autoscale=true,
     warm_start=false,
     tol=1e-8,
