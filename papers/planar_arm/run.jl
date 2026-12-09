@@ -23,7 +23,7 @@ mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
 # Build compiled user-defined functions
 backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
-#backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
+#backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
 
 #--------------------------
 # User-defined parameters 

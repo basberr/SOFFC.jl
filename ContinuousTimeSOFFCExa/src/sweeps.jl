@@ -80,9 +80,8 @@ Base.@kwdef mutable struct SweepOptions <: MadNLP.AbstractOptions
     sweep_rtol::Union{Nothing,Float64} = nothing # reduced KKT residual target, nothing uses sweep_tol
     sweep_maxit::Int = 500               # Krylov iterations per solve before the direct fallback
     sweep_inner::Any = :auto             # direct solver for the deterministic-size KKT, built at the
-                                         # first factorisation: a linear_solver symbol (:mumps, :ma27,
-                                         # :ma57, :ma97; HSL through MadNLPHSL), a solver type, or :auto
-                                         # (_SWEEP_INNER_HSL with a licensed HSL, MUMPS otherwise)
+                                         # first factorisation: a linear_solver symbol, a solver type,
+                                         # or :auto (:blocktridiag with a sparse fallback)
     sweep_inner_opts::Dict{Symbol,Any} = Dict{Symbol,Any}()   # its options, over the package's defaults
     sweep_fallback::Bool = true          # a direct solver on the full KKT when the Krylov solve fails
     sweep_fallback_solver::Any = :auto   # ... which one: a linear_solver symbol, a solver type, or :auto
@@ -218,8 +217,8 @@ end
 
 MadNLP linear solver for the SOFFC/SOOC KKT systems: P and S eliminated by
 Lyapunov sweeps, projected PCG on the exact matrix (a factorisation with a dual
-regularisation goes to the direct fallback), a direct solver (`sweep_inner`: MA27 with a licensed HSL, else MUMPS)
-on the deterministic-size rest.
+regularisation goes to the direct fallback), and `sweep_inner` on the
+deterministic-size block (`:blocktridiag` by default).
 `linear_solver = :sweeps`; see the header of `sweeps.jl`.
 """
 mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
@@ -456,24 +455,23 @@ end
 
 # The deterministic-size KKT's solver: its type and options (the package's defaults
 # for that solver, then sweep_inner_opts).
-const _SWEEP_INNER_HSL = :ma27
 function _inner_solver(opt::SweepOptions)
     sel = opt.sweep_inner
-    (sel === :auto || sel === nothing) && (sel = hsl_functional() ? _SWEEP_INNER_HSL : :blocktridiag)
-    _solver_and_options(sel, _SWEEP_INNER_HSL, opt.sweep_inner_opts)
+    (sel === :auto || sel === nothing) && (sel = :blocktridiag)
+    _solver_and_options(sel, opt.sweep_inner_opts)
 end
 function _fallback_solver(opt::SweepOptions)
     sel = opt.sweep_fallback_solver
     (sel === :blocktridiag || sel === BlockTridiagSolver) && throw(ArgumentError(
         "sweep_fallback_solver = :blocktridiag is not supported on the full SOOC/SOFFC KKT " *
         "(use :auto, :mumps, or an HSL solver such as :ma97)"))
-    _solver_and_options(sel, :ma97, Dict{Symbol,Any}())
+    _solver_and_options(sel, Dict{Symbol,Any}())
 end
 
-# A direct solver's type and options: `sel` a linear_solver symbol, a type, or :auto (`hsl`
-# with a licensed HSL, MUMPS otherwise); the package's defaults for it, then `extra`.
-function _solver_and_options(sel, hsl::Symbol, extra::Dict{Symbol,Any})
-    (sel === :auto || sel === nothing) && (sel = hsl_functional() ? hsl : :mumps)
+# A direct solver's type and options. `:auto` picks the default sparse solver.
+# Apply the package's defaults, then `extra`.
+function _solver_and_options(sel, extra::Dict{Symbol,Any})
+    (sel === :auto || sel === nothing) && (sel = _default_sparse_solver())
     T = sel isa Symbol ? _ls(sel) : sel
     base = T === MadNLP.MumpsSolver ? copy(_MUMPS_DEFAULTS) :
            sel isa Symbol ? something(_solver_defaults(sel), Dict{Symbol,Any}()) : Dict{Symbol,Any}()

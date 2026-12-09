@@ -165,14 +165,16 @@ end
 end
 
 @testset "sweeps: det and guards" begin
-    # nothing to sweep without P: the deterministic KKT goes to a direct solver
-    # (MA97 when HSL is licensed, MUMPS otherwise)
+    # The default deterministic layout goes straight to the block-tridiagonal solver.
     sol = solve_with(build_det(21), :sweeps)
     @test sol.status == :SOLVE_SUCCEEDED
+    det_solver = ContinuousTimeSOFFCExa._unwrap_ls(sol.engine.cache[].solver.kkt.linear_solver)
+    @test det_solver isa ContinuousTimeSOFFCExa.BlockTridiagSolver
     @test sweep_stats(sol.engine) === nothing
     # MadNLP's row scaling would break the Lyapunov form: warn and override to false
     sol_ns = @test_logs (:warn, r"nlp_scaling = false") solve_with(build_soffc(21), :sweeps; nlp_scaling=true)
     @test sol_ns.status == :SOLVE_SUCCEEDED
+    @test sol_ns.engine.cache[].solver.kkt.linear_solver.inner isa ContinuousTimeSOFFCExa.BlockTridiagSolver
     @test !sol_ns.engine.cache[].solver.opt.nlp_scaling
     # the layout matches the engine
     e = Engine(build_soffc(21))

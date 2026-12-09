@@ -3,7 +3,7 @@
 # =============================================================================
 #
 # Replaces MUMPS/MA27 on the deterministic-size KKT matrix K_y inside :sweeps
-# (`sweep_inner = :blocktridiag`, the default when HSL is not loaded), and can
+# (`sweep_inner = :blocktridiag`, selected by default), and can
 # also be used directly as a standalone MadNLP linear solver on `:det` problems
 # (`linear_solver = :sweeps` or `:blocktridiag`).
 #
@@ -472,7 +472,7 @@ end
 # Lazy sparse direct fallback when a stage pivot fails (even if K_y is invertible)
 function _activate_fallback!(B::BlockTridiagSolver)
     if B.fallback === nothing
-        T, o = _solver_and_options(:auto, :ma97, Dict{Symbol,Any}())
+        T, o = _solver_and_options(:auto, Dict{Symbol,Any}())
         B.fallback = _make_linear_solver(T, B.csc; opt=o, logger=MadNLP.MadNLPLogger())
     end
     MadNLP.factorize!(B.fallback)

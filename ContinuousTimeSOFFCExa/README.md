@@ -14,7 +14,7 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
   - `SOOCProblem`: Stochastic Optimal Open-Loop Control (covariance propagation via Lyapunov dynamics).
   - `SOFFCProblem` uses a nominal control and feedback on a Kalman-filtered estimate. The feedback gain comes from a regulator Riccati equation or is optimized directly in the covariance formulation.
 - **Block structure.** The Lagrangian Hessian is block-diagonal by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
-- **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is MA27 when licensed HSL is available and `:blocktridiag` otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. Both paths have sparse direct fallbacks. [Linear solver options](docs/src/backends.md)
+- **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. [Linear solver options](docs/src/backends.md)
 - **Scaling and terminal weights.** Optional automatic scaling of moment variables and support for state-dependent terminal cost weights.
 - **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
 

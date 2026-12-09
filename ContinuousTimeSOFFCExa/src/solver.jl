@@ -69,6 +69,7 @@ MadNLP <= 0.11) AND the linked `HSL_jll` is a licensed build.
 The registry's stub does not always error: its `ma57` returns a wrong answer.
 """
 hsl_functional() = _builtin_hsl() ? MadNLP.HSL.LIBHSL_isfunctional() : _ext_hsl_functional(Val(:madnlphsl))
+_default_sparse_solver() = hsl_functional() ? :ma97 : :mumps
 
 function _ls(sym::Symbol)
     sym === :mumps && return MadNLP.MumpsSolver
@@ -273,16 +274,14 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
         end
         # :sweeps is a CPU solver by design: its sweeps are sequential in time (stage b
         # needs stage b - 1), each stage is a few small dense operations (nx x nx Schur
-        # forms and Lyapunov solves), and its inner solve and fallback are HSL (MA27,
-        # MA97).  A GPU would run one tiny kernel per stage, in sequence.
+        # forms and Lyapunov solves). A GPU would run one tiny kernel per stage, in sequence.
         (e.model_backend === nothing || e.model_backend === KA.CPU()) || throw(ArgumentError(
             "linear_solver = :sweeps is a CPU solver by design (sequential sweeps in time " *
-            "over small dense stage blocks, with HSL inner solves), but this model and " *
+            "over small dense stage blocks), but this model and " *
             "MadNLP live on $(e.model_backend).  On a GPU use linear_solver = :cudss; " *
             "for :sweeps, solve on the CPU (no `backend`)."))
-        # nothing to sweep without P: MA97 with HSL, else pure-Julia BlockTridiagSolver
-        # (only on the default SparseKKTSystem + RelaxBound + EnforceEquality layout;
-        # alternate KKT systems or reformulations that alter variable/row counts keep MUMPS)
+        # With no moment variables, solve the deterministic KKT directly.
+        # Alternate KKT layouts need a sparse solver.
         if !e.hasP
             kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
             fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
@@ -290,7 +289,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:mumps,
             bt_ok = kkt_sys === MadNLP.SparseKKTSystem &&
                     fvt === MadNLP.RelaxBound &&
                     eqt === MadNLP.EnforceEquality
-            lsym = hsl_functional() ? :ma97 : (bt_ok ? :blocktridiag : :mumps)
+            lsym = bt_ok ? :blocktridiag : _default_sparse_solver()
             ls = _ls(lsym)
         end
     end

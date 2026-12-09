@@ -94,7 +94,7 @@ errors rather than letting it happen.
 | `:cholmod` | `MadNLP.CHOLMODSolver` — **Cholesky, needs a POSITIVE-DEFINITE matrix; the default `SparseKKTSystem` is indefinite, so this is only usable with a `kkt_system` that condenses to one** |
 | `:lapack` | `MadNLP.LapackCPUSolver` |
 | `:cudss` | `MadNLPGPU.CUDSSSolver` |
-| `:ma27`, `:ma57`, `:ma86`, `:ma97` | Licensed HSL solvers. MadNLP 0.12 provides them directly. With MadNLP 0.10 or 0.11, load `MadNLPHSL` first. Use `hsl_functional()` to check availability. |
+| `:ma27`, `:ma57`, `:ma86`, `:ma97` | Licensed HSL solvers. MadNLP 0.12 provides them directly. With MadNLP 0.10 or 0.11, load `MadNLPHSL` first. Use `ContinuousTimeSOFFCExa.hsl_functional()` to check availability. |
 | `:sweeps` | CPU solver for SOOC and SOFFC. See [The structured solver](@ref). |
 | `:blocktridiag` | CPU `Float64` direct solver for `DetProblem` and the inner block of `:sweeps`. See [The block-tridiagonal solver](@ref). |
 
@@ -122,16 +122,16 @@ solver uses the one-to-one coupling between adjacent stages of implicit Euler
 and supports fixed and free final times. It eliminates stage-local variables
 in parallel and then factors the remaining block-tridiagonal system in time
 order, using dense Bunch–Kaufman pivots. On a deterministic problem,
-`linear_solver = :sweeps` selects MA97 when licensed HSL is available. Without
-licensed HSL it selects `:blocktridiag` on the default layout and MUMPS on
-alternate layouts.
+`linear_solver = :sweeps` selects `:blocktridiag` on the default layout. For
+alternate layouts it selects MA97 when licensed HSL is available and MUMPS
+otherwise.
 
 A failed stage factorisation or a linear solve that exceeds the componentwise
 backward-error tolerance triggers a sparse direct solve of the same matrix
 with MA97 when licensed HSL is available, or MUMPS otherwise. The tolerance
-defaults to `residual_tol = 1e-9`. Pass `residual_tol` and `sweep_threads`
-directly to `solve` when selecting `linear_solver = :blocktridiag`. With
-`:sweeps`, pass the inner tolerance in `sweep_inner_opts`.
+defaults to `residual_tol = 1e-9`. For `DetProblem`, pass `residual_tol` and
+`sweep_threads` directly to `solve`. For the inner solver in SOOC and SOFFC,
+pass the inner tolerance in `sweep_inner_opts`.
 
 ## The structured solver
 
@@ -168,7 +168,7 @@ for the linear residual ratio.
 |---|---|---|
 | `sweep_rtol` | `min(richardson_tol, 1e-12)` | target for the reduced KKT residual ratio. If omitted, `richardson_tol` defaults to `tol^(5/4)`. Set `sweep_rtol = nothing` to use `sweep_tol`. |
 | `sweep_tol` | `1e-8` | relative preconditioned residual tolerance when `sweep_rtol = nothing` |
-| `sweep_inner` | `:auto` | the direct solver of the deterministic-size KKT: `:blocktridiag`, `:mumps`, `:ma27`, `:ma57`, `:ma97` or a solver type. `:auto` is MA27 with a licensed HSL, `:blocktridiag` otherwise |
+| `sweep_inner` | `:auto` | direct solver for the deterministic-size KKT. `:auto` selects `:blocktridiag`. Pass a solver symbol such as `:mumps` or `:ma27`, or a solver type, to override it. |
 | `sweep_inner_opts` | `Dict()` | overrides for the inner solver. With `:blocktridiag`, `Dict(:residual_tol => 1e-10)` sets its backward-error tolerance. A positive `:sweep_threads` overrides the outer thread count for stage-local work. |
 | `sweep_maxit` | `500` | Krylov iterations per solve before the direct fallback |
 | `sweep_fallback` | `true` | factorise the full KKT with a direct solver when the Krylov solve fails |

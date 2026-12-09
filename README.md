@@ -47,8 +47,8 @@ To use `ExaBackend` this way, add `ContinuousTimeSOFFCExa` as well
 ### HSL linear solvers (optional)
 
 MUMPS is the default linear solver. On the CPU, `ExaBackend(linear_solver = :sweeps)`
-uses the control problem's time structure and can use a block-tridiagonal inner
-solver without a licensed HSL installation. [Exa linear solvers](ContinuousTimeSOFFCExa/docs/src/backends.md)
+uses `:blocktridiag` as its default inner solver, with a sparse fallback to
+licensed HSL MA97 when available or MUMPS otherwise. [Exa linear solvers](ContinuousTimeSOFFCExa/docs/src/backends.md)
 
 The HSL solvers (MA27, MA57, MA97, …) may be faster but need a licence from [HSL](https://licences.stfc.ac.uk/products/Software/HSL/LibHSL); follow the [Ipopt.jl instructions](https://github.com/jump-dev/Ipopt.jl), then load `MadNLPHSL` (MadNLP) or `HSL_jll` (Ipopt) before solving. HSL is always a separate, licensed installation: the `HSL_jll` that Julia's registry provides is only a placeholder without the HSL routines.
 
@@ -93,8 +93,8 @@ julia> include("inverted_forearm/run.jl")
    The figures appear in the plot pane and are also saved to the script's `figures/` folder.
 
 Scripts that use `LINEAR_SOLVER` select MA97 when licensed HSL is available and
-MUMPS otherwise. The planar-arm script uses `ExaBackend(linear_solver = :sweeps)`,
-which selects its inner solver and sparse fallback automatically. To install HSL, run
+MUMPS otherwise. The planar-arm script also shows how to select
+`ExaBackend(linear_solver = :sweeps)`. To install HSL, run
 `Pkg.develop(path="<path to your licensed HSL_jll.jl>")` once in the `papers` environment.
 
 ## References
