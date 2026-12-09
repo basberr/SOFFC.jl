@@ -13,7 +13,7 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
-using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+#using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 import MadNLPHSL   # HSL solvers for MadNLP: MA97 when a licensed HSL is installed (see the README), MUMPS otherwise
 const LINEAR_SOLVER = MadNLPHSL.HSL.LIBHSL_isfunctional() ? :ma97 : :mumps
 
@@ -22,8 +22,8 @@ set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
 # Build compiled user-defined functions
-#backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
-backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
+backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
+#backend = ExaBackend(linear_solver=:sweeps) # or LINEAR_SOLVER; :sweeps itself uses HSL for its inner solves when licensed
 
 #--------------------------
 # User-defined parameters 
@@ -60,7 +60,7 @@ soffc = build_soffc(ocp, fun, backend; problem_name)
 
 soffc_opts = (;   # solve! options (see solve!)
     save_inifile=false,
-    nlp_scaling=false,
+    nlp_scaling=true,
     autoscale=true,
     warm_start=false,
     tol=1e-8,
