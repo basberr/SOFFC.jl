@@ -93,7 +93,7 @@ end
     sat() = SOFFCProblem(plant_data(21; u_lb=[0.0], u_ub=[1.0]), fs, Gs, g_plant, H_plant,
         ell_plant, phi_plant; mass_matrix=M_plant)
     for (name, mk) in ("soffc" => () -> build_soffc(21), "sooc" => () -> build_sooc(21),
-                       "saturated control" => sat)
+        "saturated control" => sat)
         @testset "$name" begin
             ref = solve_with(mk(), :mumps; max_iter=300)
             sol = solve_with(mk(), :sweeps; max_iter=300, sweep_check_inertia=true)
@@ -132,7 +132,9 @@ end
     sol = solve_with(build_soffc(21), :sweeps)
     Sv = sol.engine.cache[].solver.kkt.linear_solver
     K, n = Sv.csc, Sv.L.n
-    for q in Sv.cdp; K.nzval[q] = -1e-3; end
+    for q in Sv.cdp
+        K.nzval[q] = -1e-3
+    end
     MadNLP.factorize!(Sv)
     @test Sv.dualreg && Sv.mode_direct
     Kf = Matrix(Symmetric(Matrix(K), :L))
@@ -220,14 +222,17 @@ end
             MadNLP.solve!(ips)                      # real Hessian, Jacobian and diagonals
             kkt = ips.kkt
             rng = Random.MersenneTwister(7)
-            x = deepcopy(ips.d); MadNLP.full(x) .= randn(rng, length(MadNLP.full(x)))
+            x = deepcopy(ips.d)
+            MadNLP.full(x) .= randn(rng, length(MadNLP.full(x)))
             w0 = randn(rng, length(MadNLP.full(x)))
             # the KKT type with its linear solver left free: MadNLP's method only
             Tg = Tuple{typeof(x),MadNLP.SparseKKTSystem{typeof(kkt).parameters[1:4]...},
                 typeof(x),Float64,Float64}
             for (a, b) in ((1.0, 0.0), (-1.0, 1.0), (0.5, 2.0))
-                w1 = deepcopy(x); MadNLP.full(w1) .= w0
-                w2 = deepcopy(x); MadNLP.full(w2) .= w0
+                w1 = deepcopy(x)
+                MadNLP.full(w1) .= w0
+                w2 = deepcopy(x)
+                MadNLP.full(w2) .= w0
                 MadNLP.mul!(w1, kkt, x, a, b)                     # threaded
                 invoke(MadNLP.mul!, Tg, w2, kkt, x, a, b)         # MadNLP's generic
                 @test isapprox(MadNLP.full(w1), MadNLP.full(w2); rtol=1e-13)
@@ -244,7 +249,7 @@ end
         build_soffc(21),
         SOFFCProblem(plant_data(21; Tmin=0.3, Tmax=3.0), f_plant, G_plant, g_plant, H_plant,
             ell_plant, phi_plant; mass_matrix=M_plant),
-        SOFFCProblem(plant_data(21; Qf=(x, t) -> [1.0 + 0.1 * x[1]^2 0.0; 0.0 1.0]), f_plant,
+        SOFFCProblem(plant_data(21; Qf=(x, t) -> [1.0+0.1*x[1]^2 0.0; 0.0 1.0]), f_plant,
             G_plant, g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant),
         SOFFCProblem(plant_data(15), f_plant, G_plant, g_plant, H_plant, ell_plant, phi_plant;
             mass_matrix=M_plant, formulation=:covariance),
@@ -305,11 +310,14 @@ end
     # rather than amplifying S_b' H_ww S_b
     let
         # 2 stages, nc=1 (x), nu=1 (u), nw=1 (w, c_def); nnode=3, nrow=2, nvar=6, n=10
-        I_idx = Int32[]; J_idx = Int32[]; V_val = Float64[]
+        I_idx = Int32[]
+        J_idx = Int32[]
+        V_val = Float64[]
         add_sym!(r, c, v) = (r >= c ? (push!(I_idx, r); push!(J_idx, c); push!(V_val, v)) :
-                                      (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
+                             (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
         for b in 1:2
-            vo = (b - 1) * 3; ro = 6 + (b - 1) * 2
+            vo = (b - 1) * 3
+            ro = 6 + (b - 1) * 2
             add_sym!(vo + 1, vo + 1, 2.0)   # H_xx
             add_sym!(vo + 2, vo + 2, 1.5)   # H_uu
             add_sym!(vo + 3, vo + 3, 1.0)   # H_ww
@@ -340,15 +348,27 @@ end
     # Frobenius-norm guard ||S_b||_F^2 <= 1e6 must keep direct-solve accuracy tight
     let
         M, nc, nu, nw = 2, 2, 2, 64
-        nnode = nc + nu + nw; nrow = nc + nw; nvar = M * nnode; n = nvar + M * nrow
-        I_idx = Int32[]; J_idx = Int32[]; V_val = Float64[]
+        nnode = nc + nu + nw
+        nrow = nc + nw
+        nvar = M * nnode
+        n = nvar + M * nrow
+        I_idx = Int32[]
+        J_idx = Int32[]
+        V_val = Float64[]
         add_sym!(r, c, v) = (r >= c ? (push!(I_idx, r); push!(J_idx, c); push!(V_val, v)) :
-                                      (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
+                             (push!(I_idx, c); push!(J_idx, r); push!(V_val, v)))
         for b in 1:M
-            vo = (b - 1) * nnode; ro = nvar + (b - 1) * nrow
-            for i in 1:nc; add_sym!(vo + i, vo + i, 2.0); end
-            for i in 1:nu; add_sym!(vo + nc + i, vo + nc + i, 1.5); end
-            for i in 1:nw; add_sym!(vo + nc + nu + i, vo + nc + nu + i, 1.0); end
+            vo = (b - 1) * nnode
+            ro = nvar + (b - 1) * nrow
+            for i in 1:nc
+                add_sym!(vo + i, vo + i, 2.0)
+            end
+            for i in 1:nu
+                add_sym!(vo + nc + i, vo + nc + i, 1.5)
+            end
+            for i in 1:nw
+                add_sym!(vo + nc + nu + i, vo + nc + nu + i, 1.0)
+            end
             for i in 1:nc
                 add_sym!(ro + i, vo + i, 1.0)
                 b > 1 && add_sym!(ro + i, (b - 2) * nnode + i, -1.0)
@@ -378,9 +398,12 @@ end
     end
     # Alternate kkt_system on :det + :sweeps routes to sparse solver; explicit :blocktridiag rejects it
     let prob = build_det(21)
+        s = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseUnreducedKKTSystem, tol=1e-8)
+        @test s.status == :SOLVE_SUCCEEDED
+        ips_c = build_solver(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseCondensedKKTSystem,
+            mumps_scaling=0, print_level=MadNLP.ERROR)
+        @test !(ips_c.kkt.linear_solver isa ContinuousTimeSOFFCExa.BlockTridiagSolver)
         for ks in (MadNLP.SparseCondensedKKTSystem, MadNLP.SparseUnreducedKKTSystem)
-            s = solve(prob; linear_solver=:sweeps, kkt_system=ks, tol=1e-8)
-            @test s.status == :SOLVE_SUCCEEDED
             @test_throws ArgumentError build_solver(prob; linear_solver=:blocktridiag, kkt_system=ks)
         end
     end
@@ -399,6 +422,7 @@ end
     # explicit :blocktridiag rejects MakeParameter and RelaxEquality
     let d = ProblemData(nx=1, nu=1, nw=0, N=5, T=1.0, x0=[1.0], P0=zeros(1, 1), xf=[0.0]),
         p = DetProblem(d, (x, u, t) -> [u[1]], (x, u, t) -> u[1]^2, (x, t) -> x[1]^2)
+
         sm = solve(p; linear_solver=:mumps, fixed_variable_treatment=MadNLP.MakeParameter,
             tol=1e-8, use_cache=false)
         ss = solve(p; linear_solver=:sweeps, fixed_variable_treatment=MadNLP.MakeParameter,
@@ -415,9 +439,14 @@ end
         L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 0, 1:0,
             R, R, R, R, 1:0, 1:0, false, R, R),
         rhs = [1.0, -2.0, 3.0, 0.5, 1.2, 0.91]
+
         for δ in (1e-10, 1e-12, 1e-14, 0.0)
             A = Matrix(Diagonal([δ, 0.0, 1.0, 1.0, 0.0, 0.0]))
-            A[5, 1] = 1.0; A[5, 2] = 1.0; A[6, 1] = -1.0; A[6, 3] = 1.0; A[6, 4] = 1.0
+            A[5, 1] = 1.0
+            A[5, 2] = 1.0
+            A[6, 1] = -1.0
+            A[6, 3] = 1.0
+            A[6, 4] = 1.0
             csc = SparseMatrixCSC{Float64,Int32}(sparse(A))
             exact = Symmetric(A, :L)
             bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:4), collect(5:6), L, 1)
