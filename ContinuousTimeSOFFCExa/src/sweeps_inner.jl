@@ -227,8 +227,10 @@ function BlockTridiagSolver(csc::SparseMatrixCSC{Float64,Int32};
     opt::BlockTridiagOptions=BlockTridiagOptions(), logger=MadNLP.MadNLPLogger())
     L = opt.sweep_layout
     L === nothing && error("BlockTridiagSolver requires `sweep_layout` in options")
-    nvar = L.nvar
     n = size(csc, 1)
+    n == L.n || error("BlockTridiagSolver: the KKT matrix is $n but the layout expects " *
+        "nvar + ncon = $(L.n) (inequality slacks, or fixed variables removed by MakeParameter?)")
+    nvar = L.nvar
     Yv = collect(1:nvar)
     Yc = collect(nvar+1:n)
     nch = _sweep_nthreads(opt)
@@ -739,6 +741,20 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
     return B
 end
 
+# Subtract symmetric lower-triangular sparse block H_ww * v from tw in place.
+@inline function _sub_sym_hww!(tw::AbstractVector{Float64},
+    posHww_b::Vector{NTuple{3,Int}}, nz::AbstractVector{Float64}, v::AbstractVector{Float64})
+    @inbounds for (q, r, col) in posHww_b
+        if r == col
+            tw[r] -= nz[q] * v[r]
+        else
+            tw[r] -= nz[q] * v[col]
+            tw[col] -= nz[q] * v[r]
+        end
+    end
+    return nothing
+end
+
 function _solve_def_step1!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector{Float64},
     b::Int, c::Int)
     nz = B.csc.nzval
@@ -759,14 +775,7 @@ function _solve_def_step1!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
     end
     _jww_solve_N_vec!(def, b, nz, dw)
     copyto!(tw, rw)
-    @inbounds for (q, r, col) in def.posHww[b]
-        if r == col
-            tw[r] -= nz[q] * dw[r]
-        else
-            tw[r] -= nz[q] * dw[col]
-            tw[col] -= nz[q] * dw[r]
-        end
-    end
+    _sub_sym_hww!(tw, def.posHww[b], nz, dw)
     BLAS.gemv!('T', 1.0, view(def.S, :, :, b), tw, 1.0, tC)
     @inbounds for (q, cC, rwi) in def.posKCw[b]
         tC[cC] -= nz[q] * dw[rwi]
@@ -805,14 +814,7 @@ function _solve_def_step4!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
     BLAS.gemv!('N', 1.0, view(def.S, :, :, b), tC, 1.0, dw)
     # x_lam = J_ww^-T (r_w - H_ww * x_w - K_Cw' * x_C)
     copyto!(tw, rw)
-    @inbounds for (q, r, col) in def.posHww[b]
-        if r == col
-            tw[r] -= nz[q] * dw[r]
-        else
-            tw[r] -= nz[q] * dw[col]
-            tw[col] -= nz[q] * dw[r]
-        end
-    end
+    _sub_sym_hww!(tw, def.posHww[b], nz, dw)
     @inbounds for (q, cC, rwi) in def.posKCw[b]
         tw[rwi] -= nz[q] * tC[cC]
     end
@@ -826,10 +828,43 @@ function _solve_def_step4!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
     return nothing
 end
 
+@inline function _solve_l1_step1!(B::BlockTridiagSolver, x::AbstractVector{Float64},
+    b::Int, c::Int)
+    nI, nB, nIB = B.nI, B.nB, B.nIB
+    idxI, idxB, bcols = B.map.idxI, B.map.idxB, B.map.bcols
+    ri = view(B.l1.rI, :, b)
+    rb = view(B.swB.r, :, b)
+    @inbounds for l in 1:nI; ri[l] = x[idxI[l, b]]; end
+    @inbounds for l in 1:nB; rb[l] = x[idxB[l, b]]; end
+    if nIB > 0
+        tb = B.l1.tmpIB[c]
+        BLAS.gemv!('T', -1.0, view(B.l1.WIB, :, :, b), ri, 0.0, tb)
+        @inbounds for j in 1:nIB; rb[bcols[j]] += tb[j]; end
+    end
+    return nothing
+end
+
+@inline function _solve_l1_step4!(B::BlockTridiagSolver, x::AbstractVector{Float64},
+    b::Int, c::Int)
+    nI, nB, nIB = B.nI, B.nB, B.nIB
+    idxI, idxB, bcols = B.map.idxI, B.map.idxB, B.map.bcols
+    l1 = B.l1
+    ri = view(l1.rI, :, b)
+    rb = view(B.swB.r, :, b)
+    if nIB > 0
+        tb = l1.tmpIB[c]
+        @inbounds for j in 1:nIB; tb[j] = rb[bcols[j]]; end
+        BLAS.gemv!('N', -1.0, view(l1.KIB, :, :, b), tb, 1.0, ri)
+    end
+    LinearAlgebra.LAPACK.sytrs!('L', view(l1.KII, :, :, b), view(l1.ipivI, :, b), ri)
+    @inbounds for l in 1:nI; x[idxI[l, b]] = ri[l]; end
+    @inbounds for l in 1:nB; x[idxB[l, b]] = rb[l]; end
+    return nothing
+end
+
 function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector{Float64})
-    M, nc, nI, nB, nIB = B.M, B.nc, B.nI, B.nB, B.nIB
-    mp, l1 = B.map, B.l1
-    idxI, idxB, bcols = mp.idxI, mp.idxB, mp.bcols
+    M, nc, nI, nB = B.M, B.nc, B.nI, B.nB
+    idxI, idxB = B.map.idxI, B.map.idxB
 
     if B.use_def
         def = B.def::_BTDef
@@ -860,36 +895,20 @@ function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector{Float64})
             end
         end
     elseif B.condensed
-        rI, rB = l1.rI, B.swB.r
+        rB = B.swB.r
         # Avoid thread-barrier overhead on tiny interiors (e.g. nI = 6 controls only)
         par_l1 = B.nch > 1 && nI >= 16
-        # Step 1: scatter + RHS condensation (nonzero K_IB columns only)
         if nI > 0
-            WIB, tmpIB = l1.WIB, l1.tmpIB
             if par_l1
                 ch = B.ch
                 @batch per=thread for c in 1:B.nch
-                    tb = tmpIB[c]
                     for b in ch[c]:ch[c+1]-1
-                        ri = view(rI, :, b); rb = view(rB, :, b)
-                        @inbounds for l in 1:nI; ri[l] = x[idxI[l, b]]; end
-                        @inbounds for l in 1:nB; rb[l] = x[idxB[l, b]]; end
-                        if nIB > 0
-                            BLAS.gemv!('T', -1.0, view(WIB, :, :, b), ri, 0.0, tb)
-                            @inbounds for j in 1:nIB; rb[bcols[j]] += tb[j]; end
-                        end
+                        _solve_l1_step1!(B, x, b, c)
                     end
                 end
             else
-                tb = tmpIB[1]
                 for b in 1:M
-                    ri = view(rI, :, b); rb = view(rB, :, b)
-                    @inbounds for l in 1:nI; ri[l] = x[idxI[l, b]]; end
-                    @inbounds for l in 1:nB; rb[l] = x[idxB[l, b]]; end
-                    if nIB > 0
-                        BLAS.gemv!('T', -1.0, view(WIB, :, :, b), ri, 0.0, tb)
-                        @inbounds for j in 1:nIB; rb[bcols[j]] += tb[j]; end
-                    end
+                    _solve_l1_step1!(B, x, b, 1)
                 end
             end
         else
@@ -897,37 +916,18 @@ function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector{Float64})
                 rB[l, b] = x[idxB[l, b]]
             end
         end
-        # Steps 2 & 3: sequential forward + backward sweep on B_b
         _sweep_solve!(B.swB, B.ev, B.tmp_x, M, nc)
-        # Step 4: interior recovery + gather back into x
         if nI > 0
-            KII, ipivI, KIB, tmpIB = l1.KII, l1.ipivI, l1.KIB, l1.tmpIB
             if par_l1
                 ch = B.ch
                 @batch per=thread for c in 1:B.nch
-                    tb = tmpIB[c]
                     for b in ch[c]:ch[c+1]-1
-                        ri = view(rI, :, b); rb = view(rB, :, b)
-                        if nIB > 0
-                            @inbounds for j in 1:nIB; tb[j] = rb[bcols[j]]; end
-                            BLAS.gemv!('N', -1.0, view(KIB, :, :, b), tb, 1.0, ri)
-                        end
-                        LinearAlgebra.LAPACK.sytrs!('L', view(KII, :, :, b), view(ipivI, :, b), ri)
-                        @inbounds for l in 1:nI; x[idxI[l, b]] = ri[l]; end
-                        @inbounds for l in 1:nB; x[idxB[l, b]] = rb[l]; end
+                        _solve_l1_step4!(B, x, b, c)
                     end
                 end
             else
-                tb = tmpIB[1]
                 for b in 1:M
-                    ri = view(rI, :, b); rb = view(rB, :, b)
-                    if nIB > 0
-                        @inbounds for j in 1:nIB; tb[j] = rb[bcols[j]]; end
-                        BLAS.gemv!('N', -1.0, view(KIB, :, :, b), tb, 1.0, ri)
-                    end
-                    LinearAlgebra.LAPACK.sytrs!('L', view(KII, :, :, b), view(ipivI, :, b), ri)
-                    @inbounds for l in 1:nI; x[idxI[l, b]] = ri[l]; end
-                    @inbounds for l in 1:nB; x[idxB[l, b]] = rb[l]; end
+                    _solve_l1_step4!(B, x, b, 1)
                 end
             end
         else

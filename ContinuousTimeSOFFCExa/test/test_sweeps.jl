@@ -288,7 +288,7 @@ end
         J_idx = Int32[1, 1, 1, 2, 2, 3]
         V_val = Float64[1.0, 1.0, -1.0, 1.0, 1.0, 1.0]
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 4, 4))
-        L = ContinuousTimeSOFFCExa.SweepLayout(false, 4, 2, 1, 0, 2, 1, 1, 0, 1:0,
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 4, 2, 1, 0, 2, 1, 1, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
             1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, [1, 2], [3, 4], L, 1)
@@ -330,7 +330,7 @@ end
             add_sym!(ro + 2, vo + 1, 1.0)
         end
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 10, 10))
-        L = ContinuousTimeSOFFCExa.SweepLayout(false, 10, 6, 1, 0, 2, 3, 2, 0, 1:0,
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 10, 6, 1, 0, 2, 3, 2, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
             1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:6), collect(7:10), L, 1)
@@ -381,7 +381,7 @@ end
             end
         end
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, n, n))
-        L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 0, 1:0,
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
             1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, 1)
@@ -398,11 +398,12 @@ end
     end
     # Alternate kkt_system on :det + :sweeps routes to sparse solver; explicit :blocktridiag rejects it
     let prob = build_det(21)
-        s = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseUnreducedKKTSystem, tol=1e-8)
-        @test s.status == :SOLVE_SUCCEEDED
-        ips_c = build_solver(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseCondensedKKTSystem,
-            mumps_scaling=0, print_level=MadNLP.ERROR)
-        @test !(ips_c.kkt.linear_solver isa ContinuousTimeSOFFCExa.BlockTridiagSolver)
+        su = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseUnreducedKKTSystem, tol=1e-8)
+        @test su.status == :SOLVE_SUCCEEDED
+        sc = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseCondensedKKTSystem,
+            equality_treatment=MadNLP.RelaxEquality, bound_relax_factor=1e-8,
+            inertia_correction_method=MadNLP.InertiaFree, tol=1e-6)
+        @test sc.status == :SOLVE_SUCCEEDED
         for ks in (MadNLP.SparseCondensedKKTSystem, MadNLP.SparseUnreducedKKTSystem)
             @test_throws ArgumentError build_solver(prob; linear_solver=:blocktridiag, kkt_system=ks)
         end
@@ -436,9 +437,13 @@ end
     end
     # Nearly singular stage pivot on well-conditioned global KKT triggers residual-based sparse fallback
     let R = UnitRange{Int}[],
-        L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 0, 1:0,
+        L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 1:0,
             R, R, R, R, 1:0, 1:0, false, R, R),
         rhs = [1.0, -2.0, 3.0, 0.5, 1.2, 0.91]
+
+        @test_throws ErrorException ContinuousTimeSOFFCExa.BlockTridiagSolver(
+            SparseMatrixCSC{Float64,Int32}(sparse(I, 5, 5));
+            opt=ContinuousTimeSOFFCExa.BlockTridiagOptions(sweep_layout=L))
 
         for δ in (1e-10, 1e-12, 1e-14, 0.0)
             A = Matrix(Diagonal([δ, 0.0, 1.0, 1.0, 0.0, 0.0]))

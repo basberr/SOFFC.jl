@@ -22,7 +22,6 @@ struct SweepLayout
     M::Int
     nnode::Int
     nrow::Int
-    ox::Int
     gains::UnitRange{Int}         # gain variables relative to the stage's first column
     vP::Vector{UnitRange{Int}}    # P variables of block b (empty without P)
     rP::Vector{UnitRange{Int}}    # P rows of stage b
@@ -60,7 +59,7 @@ function sweep_layout(e::Engine)
     vW = nw > 0 ? [(b-1)*nnode+c.ow .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     rW = nw > 0 ? [nvar + (b-1)*nrow + oWr .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     gains = c.ou+e.nu+1:c.oxd
-    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, c.ox, gains,
+    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, gains,
         vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW)
 end
 
