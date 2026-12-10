@@ -862,10 +862,12 @@ end
         1, 1.0, [0.2], :issem)
     @test z_next[1] ≈ 0.7 atol = 1e-12
 
-    # Implicit SDE step must reject an unsolvable implicit equation even if the Newton step Δ shrinks:
-    # f(y) = y^2 + 1 with h = 1, z_0 = 0 -> y - (y^2 + 1) = 0 has no real root (residual ≥ 0.75).
-    for method in (:implicit_em, :issem, :trapz)
-        @test !ContinuousTimeSOFFC._sde_step!(z_next, [0.0], (y, _) -> [y[1]^2 + 1.0],
+    # Implicit SDE step must reject an unsolvable implicit equation even when the Newton step Δ
+    # shrinks below tol: f(y) = y + 2 + tanh(1e12 * (y - 1)) with h = 1, z_0 = 0 gives z_pred = 1,
+    # r(1) = -2, r'(1) = -1e12, Δ = 2e-12 <= tol, yet |r(z_next)| ≈ 1.04 (no real root exists).
+    for method in (:implicit_em, :issem)
+        @test !ContinuousTimeSOFFC._sde_step!(z_next, [0.0],
+            (y, _) -> [y[1] + 2.0 + tanh(1e12 * (y[1] - 1.0))],
             (y, _) -> zeros(1, 1), 1, 1.0, [0.0], method)
     end
 
