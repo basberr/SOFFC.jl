@@ -265,7 +265,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     elseif gmode === :recursion && e.hasP
         gain_start === :recursion && throw(ArgumentError(
             "gain_start = :recursion currently requires Float64 on CPU " *
-            "(got $(typeof(model.meta.x0))); use gain_start = :none or eltype = Float64."))
+            "(got $(typeof(model.meta.x0))); use gain_start = :guess or eltype = Float64."))
         @warn("gain_start = :recursion skipped for $(typeof(model.meta.x0)) " *
               "(requires Vector{Float64}); starting from the guess as it is")
     elseif _noise1(prob) && e.hasP && model.meta.x0 isa Vector{Float64}
