@@ -23,7 +23,7 @@ MadNLPHSL = "7fb6135f-58fe-4112-84ca-653cf5be0c77"
 MadNLPHSLExt = "MadNLPHSL"
 
 [compat]
-julia = "1.13"
+julia = "1.12"
 ExaModels = "0.13, 0.14, 0.15"
 MadNLP = "0.10, 0.11, 0.12"
 MadNLPHSL = "0.7"

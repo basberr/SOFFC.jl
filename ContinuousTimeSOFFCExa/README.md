@@ -20,13 +20,13 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
 
 ## Installation
 
-The instructions below use Julia 1.13 or later.
+The instructions below use Julia 1.12 or later.
 
 ```julia
 pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa
 ```
 
-Install the whole toolbox with `pkg> add https://github.com/basberr/SOFFC.jl` and load it with `using SOFFC`.
+Install the whole toolbox with `pkg> add https://github.com/basberr/SOFFC.jl` (Julia 1.13 or later) and load it with `using SOFFC`.
 
 ## Quick Start
 
@@ -64,7 +64,7 @@ println("Objective: ", sol_soffc.objective)
 
 ## Documentation
 
-From this directory, build the documentation on Julia 1.13 or later with [Documenter.jl](https://documenter.juliadocs.org).
+From this directory, build the documentation on Julia 1.12 or later with [Documenter.jl](https://documenter.juliadocs.org).
 
 ```bash
 julia --project=docs -e 'using Pkg; Pkg.instantiate()'

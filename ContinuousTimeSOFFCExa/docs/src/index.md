@@ -30,7 +30,7 @@ and `G` are *lifted* into the NLP as variables and constraints. See
 
 ## Installation
 
-The installation, documentation build and test commands use Julia 1.13 or
+The installation, documentation build and test commands use Julia 1.12 or
 later. Install the package from its subdirectory in the
 [SOFFC.jl repository](https://github.com/basberr/SOFFC.jl).
 
