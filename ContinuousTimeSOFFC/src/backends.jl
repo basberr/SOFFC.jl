@@ -24,7 +24,7 @@ which store it in `x.backend`; `solve!(x, backend)` replaces it.
 | Field | Values | Description |
 |-------|--------|-------------|
 | `optim` | `:ipopt`, `:madnlp`, `:uno` | NLP solver |
-| `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
+| `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only), `:accelerate` (MadNLP ≥ 0.12 on macOS, `using AppleAccelerate`) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
 | `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-node helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
 | `discretization` | `:euler_implicit`, `:euler`, `:trapz`, `:gausslegendre`, `:gaussradau` (L-stable forward), `:gaussradau_backward` (L-stable backward, for a stiff terminal S) | Time discretization of the NLP. A problem is built on the grid of its backend; `solve!` with a backend of another discretization re-grids it (the current guess or solution is interpolated). |
 | `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`ocp.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
@@ -64,7 +64,7 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
+| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`); `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
@@ -136,8 +136,12 @@ end
 function _madnlp_linear_solver(s::Symbol)
     s === :mumps && return MadNLP.MumpsSolver
     s === :umfpack && return MadNLP.UmfpackSolver
+    if s === :accelerate
+        isdefined(MadNLP, :AccelerateSolver) && return MadNLP.AccelerateSolver
+        error("linear_solver = :accelerate requires MadNLP >= 0.12 and `using AppleAccelerate`.")
+    end
     s in HSL_SOLVERS && return _madnlp_hsl_solver(Val(s))
-    error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, or one of $(HSL_SOLVERS)).")
+    error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, :accelerate, or one of $(HSL_SOLVERS)).")
 end
 
 # Solver-specific MadNLP options; for MadNLP <= 0.11 the :ma97 method lives in ext/MadNLPHSLExt.jl.

@@ -93,7 +93,9 @@ function _ls(sym::Symbol)
     t === nothing || return t
     error("unknown linear_solver :$sym" *
           (sym in (:ma27, :ma57, :ma77, :ma86, :ma97) ?
-           "  -- HSL symbols need `using MadNLPHSL` (MadNLP <= 0.11) and a LICENSED HSL_jll" : ""))
+           "  -- HSL symbols need `using MadNLPHSL` (MadNLP <= 0.11) and a LICENSED HSL_jll" :
+           sym === :accelerate ? "  -- :accelerate requires MadNLP >= 0.12 and `using AppleAccelerate`" :
+           sym === :sds ? "  -- :sds requires MadNLP >= 0.12 and `import SparseDirectSolver`" : ""))
 end
 
 "Look a GPU linear solver up in a loaded MadNLPGPU, by name, without depending on it."
