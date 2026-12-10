@@ -655,7 +655,7 @@ function _newton_implicit_drift!(z_next::Vector{Float64}, z_init::Vector{Float64
         z_next .-= Δ
         all(isfinite, z_next) || return false
         if maximum(abs, Δ) <= tol * (1.0 + maximum(abs, z_next))
-            return true
+            break
         end
     end
     r = z_next .- α .* drift_fn(z_next, k_end) .- rhs

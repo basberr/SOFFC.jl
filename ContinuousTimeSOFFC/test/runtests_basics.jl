@@ -862,6 +862,13 @@ end
         1, 1.0, [0.2], :issem)
     @test z_next[1] ≈ 0.7 atol = 1e-12
 
+    # Implicit SDE step must reject an unsolvable implicit equation even if the Newton step Δ shrinks:
+    # f(y) = y^2 + 1 with h = 1, z_0 = 0 -> y - (y^2 + 1) = 0 has no real root (residual ≥ 0.75).
+    for method in (:implicit_em, :issem, :trapz)
+        @test !ContinuousTimeSOFFC._sde_step!(z_next, [0.0], (y, _) -> [y[1]^2 + 1.0],
+            (y, _) -> zeros(1, 1), 1, 1.0, [0.0], method)
+    end
+
     # Adaptive ODE solver (Det's Rodas5P): the clamped drift is smooth, so the
     # steps grow past the output grid and the state overshoots the bound before the
     # projection runs; the dtmax cap keeps the overshoot within one output step
