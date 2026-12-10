@@ -469,22 +469,22 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,S
         σ̇ .= vech(V * Σₜ + Σₜ * V' + Σ̃)
     end
 
-    alg = DE.Rodas5P()
+    alg = ODER.Rodas5P()
     kw = (reltol=1e-6, abstol=1e-8, adaptive=true)
     t0, tf = tspan[1], tspan[end]
     dt = mean(diff(lqg.tspan))
     @info "Using robust scheme for Lqg ODEs"
 
-    s_sol = DE.solve(DE.ODEProblem(control_dre!, vech(Qf), (tf, t0), (A=A, B=B, R=R, Q=Q)), alg; dt, kw...)
+    s_sol = SciMLBase.solve(SciMLBase.ODEProblem(control_dre!, vech(Qf), (tf, t0), (A=A, B=B, R=R, Q=Q)), alg; dt, kw...)
     S_sol = t -> vech2symm(t >= tf ? s_sol(tf) : s_sol(t))
     L_fun(t) = R(t) \ (B(t)' * S_sol(t))
 
-    p_sol = DE.solve(DE.ODEProblem(estimate_dre!, vech(P0), (t0, tf), (A=A, G=G, C=C, H=H)), alg; dt, kw...)
+    p_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre!, vech(P0), (t0, tf), (A=A, G=G, C=C, H=H)), alg; dt, kw...)
     P_sol = t -> vech2symm(t >= tf ? p_sol(tf) : p_sol(t))
     K_fun(t) = P_sol(t) * C(t)' / (H(t) * H(t)')
 
     if _chance_any(cb)
-        σ_sol = DE.solve(DE.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
+        σ_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
                 (A=A, B=B, C=C, H=H, P=P_sol, L=L_fun)), alg; dt, kw...)
         Σ_sol = t -> vech2symm(t >= tf ? σ_sol(tf) : σ_sol(t))
     end

@@ -40,10 +40,9 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            after every integrator step, so the sensors, the
                            recorded `traj.xs` and the costs all see it. The
                            filter estimate `x̂` is never clamped.
-- `adaptive`             : passed through to the SDE solver; when `true`, stops at every output
-                           grid node (`tstops = ts, dtmax = dt`) so it can sub-step stiff
-                           intervals without skipping piecewise-constant controls/gains or
-                           linearly interpolating Brownian paths across grid points.
+- `adaptive`             : deprecated; ignored (a warning is issued if `true`).
+                           Simulation always uses fixed-step integration on `ts`;
+                           pass a smaller `dt` if finer resolution is needed.
 - `ff_control`           : if `true`, disable feedback (L≡0), keeping only
                            feedforward.
 - `itp_type`             : interpolation scheme for nominal trajectories
@@ -104,121 +103,82 @@ function simulate!(traj::Traj, soffc::Soffc;
     T = sol.T
     ts, dt_sim = _sim_grid(T, N, dt)
     Nsim = length(ts)
+    adaptive && @warn "simulate!: `adaptive = true` is deprecated and ignored; using fixed-step integration with `dt = $dt_sim`. Pass a smaller `dt` if finer resolution is needed." maxlog = 1
 
     x̄_nom = @view sol.x[1:nx, :]
     ū_nom = sol.u
 
-    # ---- Interpolants -----------------------------------------------------------
+    # ---- Pre-evaluated grid tables (thread-safe, evaluated once) ----------------
     # States use `itp_type`; the step inputs ū, K, L follow the NLP scheme when
     # force_discretization (see _input_itp).
     in_type, in_data = _input_itp(soffc.discretization, force_discretization, itp_type)
-    x̄_itp = let itp = create_interp(sol.t, x̄_nom; type=itp_type)
-        s -> get_interp(itp, s)
-    end
-    ū_itp = let itp = create_interp(sol.t, in_data(ū_nom); type=in_type)
-        s -> get_interp(itp, s)
-    end
-    K_itp = let itp = create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.K), nx * ny, :)); type=in_type)
-        s -> reshape(get_interp(itp, s), nx, ny)
-    end
-    L_itp = if ff_control
-        s -> zeros(nu, nx)
-    else
-        let itp = create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.L), nu * nx, :)); type=in_type)
-            s -> reshape(get_interp(itp, s), nu, nx)
-        end
-    end
+    x̄_itp = create_interp(sol.t, x̄_nom; type=itp_type)
+    ū_itp = create_interp(sol.t, in_data(ū_nom); type=in_type)
+    K_itp = create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.K), nx * ny, :)); type=in_type)
+    L_itp = ff_control ? nothing :
+            create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.L), nu * nx, :)); type=in_type)
+
     par_array = get_par_array(par)
     # true plant (dynamics, process noise, sensors): par, or par updated with sim_par;
     # the controller (policy, K, estimator's internal model) always uses par
     par_plant = isnothing(sim_par) ? par_array : get_par_array(update_par(par; sim_par...))
-    # reference: ref(t, T), or with xref_mean the nominal mean trajectory
-    xᵣ_itp(s) = _xr(fun, ref, x̄_itp(s), s, T)
+
+    x̄_at_ts = [get_interp(x̄_itp, ts[k]) for k in 1:Nsim]
+    ū_at_ts = [get_interp(ū_itp, ts[k]) for k in 1:Nsim]
+    K_at_ts = [reshape(get_interp(K_itp, ts[k]), nx, ny) for k in 1:Nsim]
+    L_at_ts = ff_control ? [zeros(nu, nx) for _ in 1:Nsim] :
+              [reshape(get_interp(L_itp, ts[k]), nu, nx) for k in 1:Nsim]
+    xr_at_ts = [_xr(fun, ref, x̄_at_ts[k], ts[k], T) for k in 1:Nsim]
+    xr = reduce(hcat, xr_at_ts)
 
     # ---- Bounds -----------------------------------------------------------------
     xmin = vcat(smin, ξmin)
     xmax = vcat(smax, ξmax)
+    clamp_state = _fix_state(fix_bounds)
     fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
-    fix_x = _fix_state(fix_bounds) ? x -> clamp.(x, xmin, xmax) : identity
+    fix_x = clamp_state ? x -> clamp.(x, xmin, xmax) : identity
 
-    # ---- Control policy ---------------------------------------------------------
-    control_policy(x̂, t) = fix_u(ū_itp(t) .- L_itp(t) * (x̂ .- x̄_itp(t)))
+    # ---- Control policy, drift, and diffusion on grid node k --------------------
+    control_policy(x̂, k) = fix_u(ū_at_ts[k] .- L_at_ts[k] * (x̂ .- x̄_at_ts[k]))
 
-    # ---- Drift and diffusion ----------------------------------------------------
-    function drift!(dZ, Z, p, t)
+    function drift_fn(Z, k)
         x = fix_x(@view Z[1:nx])
         x̂ = @view Z[nx+1:end]
-        u = control_policy(x̂, t)
-        xᵣ = xᵣ_itp(t)
-        dZ[1:nx] .= f_fun(x, u, t, xᵣ, par_plant)
-        dZ[nx+1:end] .= f_fun(x̂, u, t, xᵣ, par_array) .+
-                        K_itp(t) * (g_fun(x, t, par_plant) .- g_fun(x̂, t, par_array))
+        u = control_policy(x̂, k)
+        t = ts[k]
+        xrt = xr_at_ts[k]
+        fx = f_fun(x, u, t, xrt, par_plant)
+        fx̂ = f_fun(x̂, u, t, xrt, par_array) .+
+             K_at_ts[k] * (g_fun(x, t, par_plant) .- g_fun(x̂, t, par_array))
+        return vcat(fx, fx̂)
     end
 
-    function diffusion!(dZ, Z, p, t)
+    function diff_fn(Z, k)
         x = fix_x(@view Z[1:nx])
         x̂ = @view Z[nx+1:end]
-        u = control_policy(x̂, t)
-        xᵣ = xᵣ_itp(t)
-        dZ[1:nx, 1:nw] .= vec2mat(G_fun(x, u, t, xᵣ, par_plant), nx, nw, i_nnzG)
-        dZ[nx+1:end, nw+1:end] .= K_itp(t) * vec2mat(H_fun(x, t, par_plant), ny, nn, i_nnzH)
+        u = control_policy(x̂, k)
+        t = ts[k]
+        xrt = xr_at_ts[k]
+        Gmat = zeros(2nx, nw + nn)
+        Gmat[1:nx, 1:nw] .= vec2mat(G_fun(x, u, t, xrt, par_plant), nx, nw, i_nnzG)
+        Gmat[nx+1:end, nw+1:end] .= K_at_ts[k] * vec2mat(H_fun(x, t, par_plant), ny, nn, i_nnzH)
+        return Gmat
     end
 
-    # ---- SavingCallback ---------------------------------------------------------
-    saving_function(Z, t, integrator) = control_policy(@view(Z[nx+1:end]), t)
-
-    # ---- Initial condition ------------------------------------------------------
-    xₙ₀ = @view sol.x[1:nx, 1]
+    # ---- Initial condition distribution -----------------------------------------
+    xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
     Σ0 = Symmetric(@view P0[1:nx, 1:nx])
+    init_dist = isnothing(ξ0) ? MvNormal(xₙ₀, make_psd(Σ0)) :
+                MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns]))
 
-    # Reference trajectory on uniform grid (computed once)
-    xr = reduce(hcat, [xᵣ_itp(ts[k]) for k in 1:Nsim])
-
-    # ---- Ensemble problem -------------------------------------------------------
-    prob = DE.SDEProblem(drift!, diffusion!, vcat(xₙ₀, xₙ₀), (0.0, ts[end]);
-        noise_rate_prototype=zeros(2nx, nw + nn))
-
-    control_saves = [DCB.SavedValues(Float64, Vector{Float64}) for _ in 1:traj.n]
-
-    function prob_func(prob, ctx)
-        i = ctx.sim_id
-        x₀ = if isnothing(ξ0)
-            rand(MvNormal(xₙ₀, make_psd(Σ0)))
-        else
-            s₀ = rand(MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns])))
-            ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
-            vcat(s₀, ξ0_i)
-        end
-        cb = DCB.SavingCallback(saving_function, control_saves[i]; saveat=ts)
-        _fix_state(fix_bounds) && (cb = DE.CallbackSet(_clamp_state_cb(1:nx, xmin, xmax), cb))
-        DE.remake(prob; u0=vcat(fix_x(x₀), xₙ₀), callback=cb)
-    end
-
-    ensemble_prob = DE.EnsembleProblem(prob; prob_func=prob_func)
-
-    # ---- Solver selection -------------------------------------------------------
-    alg_map = Dict(
-        :euler => SDE.EM(),
-        :trapz => SDE.STrapezoid(),
-        :euler_implicit => SDE.ImplicitEM(),
-    )
-    alg = if force_discretization && haskey(alg_map, soffc.discretization)
+    # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
+    method = _sde_method(soffc.discretization, force_discretization)
+    if force_discretization && method !== :issem
         @info "Simulating using discretization matched to :$(soffc.discretization)"
-        alg_map[soffc.discretization]
     else
         @info "Simulating using robust SDE integration method"
-        SDE.ISSEM() # or SOSRA2()
     end
 
-    sim_sol = DE.solve(ensemble_prob, alg, DE.EnsembleThreads();
-        trajectories=traj.n, saveat=ts, dt=dt_sim, adaptive=adaptive,
-        _sde_adaptive_kw(adaptive, ts, sol.t, force_discretization, dt_sim)...)
-
-    ok = _sde_ok(sim_sol, Nsim)
-    _warn_failed(ok, sim_sol)
-
-    # ---- Unpack into 3-D arrays -------------------------------------------------
-    # A failed trajectory keeps what was integrated before it stopped; the rest is NaN.
     traj.xs = fill(NaN, nx, Nsim, traj.n)
     traj.x̂s = fill(NaN, nx, Nsim, traj.n)
     traj.us = fill(NaN, nu, Nsim, traj.n)
@@ -226,28 +186,53 @@ function simulate!(traj::Traj, soffc::Soffc;
     traj.P  = zeros(nx, nx, Nsim)
     traj.Σ  = zeros(nx, nx, Nsim)
 
-    for i in 1:traj.n
-        zs = sim_sol.u[i].u
-        for k in 1:min(length(zs), Nsim)
-            traj.xs[:, k, i] = zs[k][1:nx]
-            traj.x̂s[:, k, i] = zs[k][nx+1:end]
+    seeds = rand(UInt64, traj.n)
+    ok = falses(traj.n)
+    sqrt_dt = sqrt(dt_sim)
+    n_noise = nw + nn
+
+    Threads.@threads for i in 1:traj.n
+        rng = Random.Xoshiro(seeds[i])
+        x₀ = if isnothing(ξ0)
+            rand(rng, init_dist)
+        else
+            s₀ = rand(rng, init_dist)
+            ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
+            vcat(s₀, ξ0_i)
         end
-        us = control_saves[i].saveval
-        for k in 1:min(length(us), Nsim)
-            traj.us[:, k, i] = us[k]
+        z = vcat(fix_x(x₀), xₙ₀)
+        z_next = similar(z)
+        dW = Vector{Float64}(undef, n_noise)
+
+        traj.xs[:, 1, i] .= @view z[1:nx]
+        traj.x̂s[:, 1, i] .= @view z[nx+1:end]
+        traj.us[:, 1, i] .= control_policy(@view(z[nx+1:end]), 1)
+
+        success = true
+        for k in 1:Nsim-1
+            randn!(rng, dW)
+            dW .*= sqrt_dt
+            if !_sde_step!(z_next, z, drift_fn, diff_fn, k, dt_sim, dW, method)
+                success = false
+                break
+            end
+            if clamp_state
+                v = @view z_next[1:nx]
+                v .= clamp.(v, xmin, xmax)
+            end
+            copyto!(z, z_next)
+            traj.xs[:, k+1, i] .= @view z[1:nx]
+            traj.x̂s[:, k+1, i] .= @view z[nx+1:end]
+            traj.us[:, k+1, i] .= control_policy(@view(z[nx+1:end]), k + 1)
         end
+        ok[i] = success
     end
-    # StochasticDiffEq records the saveat points BEFORE the discrete callbacks act: the
-    # saved value is the step's end state before its projection — clamp it the same way.
-    _fix_state(fix_bounds) && (traj.xs .= clamp.(traj.xs, xmin, xmax))   # NaN stays NaN
+    _warn_failed(ok)
 
     # ---- Nominal cost for the quadratic approximation (computed once) ----------
     nominal_cost = 0.0
     N_nom = nothing
     if cost_approx
-
-        x̄_at_ts = [x̄_itp(ts[k]) for k in 1:Nsim]
-        ū_at_ts = [ū_itp(ts[k]) for k in 1:Nsim]
 
         running_cost_nom = zeros(Nsim)
         final_cost_nom = 0.0
@@ -381,9 +366,8 @@ SOOC rollout.
 - `force_discretization` : match the SDE integrator to `sooc.discretization`, and
                            hold `ū` as that scheme does (see `simulate!(traj, soffc)`).
 - `fix_bounds`           : clamp `x` to `[xmin, xmax]` and `u` to `[umin, umax]`.
-- `adaptive`             : passed through to the SDE solver; when `true`, stops at every output
-                           grid node (`tstops = ts, dtmax = dt`) so sub-stepping is allowed
-                           without coarse-step interpolation smoothing.
+- `adaptive`             : deprecated; ignored (a warning is issued if `true`).
+                           Simulation always uses fixed-step integration on `ts`.
 - `itp_type`             : interpolation scheme (`:cubicspline` or `:linear`).
 - `ξ0`                   : initial `ξ` condition (see `simulate!(traj, soffc)` docs).
 - `dt`                   : simulation step size (defaults to nominal collocation spacing),
@@ -414,104 +398,85 @@ function simulate!(traj::Traj, sooc::Sooc;
     T = sol.T
     ts, dt_sim = _sim_grid(T, N, dt)
     Nsim = length(ts)
+    adaptive && @warn "simulate!: `adaptive = true` is deprecated and ignored; using fixed-step integration with `dt = $dt_sim`. Pass a smaller `dt` if finer resolution is needed." maxlog = 1
 
-    # ---- Interpolant ------------------------------------------------------------
+    # ---- Pre-evaluated grid tables (thread-safe, evaluated once) ----------------
     # ū follows the NLP scheme when force_discretization (see _input_itp)
     in_type, in_data = _input_itp(sooc.discretization, force_discretization, itp_type)
-    ū_itp = let itp = create_interp(sol.t, in_data(sol.u); type=in_type)
-        s -> get_interp(itp, s)
-    end
+    ū_itp = create_interp(sol.t, in_data(sol.u); type=in_type)
+    x̄_itp = create_interp(sol.t, sol.x; type=itp_type)
 
     par_array = get_par_array(par)
-    # reference: ref(t, T), or with xref_mean the nominal mean trajectory
-    x̄_itp = let itp = create_interp(sol.t, sol.x; type=itp_type)
-        s -> get_interp(itp, s)
-    end
-    xᵣ_itp(s) = _xr(fun, ref, x̄_itp(s), s, T)
 
     # ---- Bounds -----------------------------------------------------------------
     xmin = vcat(smin, ξmin)
     xmax = vcat(smax, ξmax)
+    clamp_state = _fix_state(fix_bounds)
     fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
-    fix_x = _fix_state(fix_bounds) ? x -> clamp.(x, xmin, xmax) : identity
+    fix_x = clamp_state ? x -> clamp.(x, xmin, xmax) : identity
 
-    control_policy(t) = fix_u(ū_itp(t))
+    u_at_ts = [fix_u(get_interp(ū_itp, ts[k])) for k in 1:Nsim]
+    xr_at_ts = [_xr(fun, ref, get_interp(x̄_itp, ts[k]), ts[k], T) for k in 1:Nsim]
+    xr = reduce(hcat, xr_at_ts)
 
     # ---- Drift and diffusion (state x only, no filter) --------------------------
-    function drift!(dZ, Z, _, t)
-        dZ .= f_fun(fix_x(Z), control_policy(t), t, xᵣ_itp(t), par_array)
-    end
+    drift_fn(Z, k) = f_fun(fix_x(Z), u_at_ts[k], ts[k], xr_at_ts[k], par_array)
+    diff_fn(Z, k) = vec2mat(G_fun(fix_x(Z), u_at_ts[k], ts[k], xr_at_ts[k], par_array), nx, nw, i_nnzG)
 
-    function diffusion!(dZ, Z, _, t)
-        dZ .= vec2mat(G_fun(fix_x(Z), control_policy(t), t, xᵣ_itp(t), par_array), nx, nw, i_nnzG)
-    end
-
-    # ---- Initial condition ------------------------------------------------------
-    xₙ₀ = @view sol.x[1:nx, 1]
+    # ---- Initial condition distribution -----------------------------------------
+    xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
     cₙ₀ = @view sol.p[:, 1]
     Σ0 = vech2symm(cₙ₀)
+    init_dist = isnothing(ξ0) ? MvNormal(xₙ₀, make_psd(Σ0)) :
+                MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns]))
 
-    xr = reduce(hcat, [xᵣ_itp(ts[k]) for k in 1:Nsim])
+    # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
+    method = _sde_method(sooc.discretization, force_discretization)
+    if force_discretization && method !== :issem
+        @info "Simulating using discretization matched to :$(sooc.discretization)"
+    else
+        @info "Simulating using robust SDE integration method"
+    end
 
-    # ---- Ensemble problem -------------------------------------------------------
-    prob = DE.SDEProblem(drift!, diffusion!, copy(xₙ₀), (0.0, ts[end]);
-        noise_rate_prototype=zeros(nx, nw))
+    traj.xs = fill(NaN, nx, Nsim, traj.n)
+    seeds = rand(UInt64, traj.n)
+    ok = falses(traj.n)
+    sqrt_dt = sqrt(dt_sim)
 
-    function prob_func(prob, ctx)
-        i = ctx.sim_id
+    Threads.@threads for i in 1:traj.n
+        rng = Random.Xoshiro(seeds[i])
         x₀ = if isnothing(ξ0)
-            rand(MvNormal(xₙ₀, make_psd(Σ0)))
+            rand(rng, init_dist)
         else
-            s₀ = rand(MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns])))
+            s₀ = rand(rng, init_dist)
             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
             vcat(s₀, ξ0_i)
         end
-        DE.remake(prob; u0=fix_x(x₀),
-            callback=_fix_state(fix_bounds) ? _clamp_state_cb(1:nx, xmin, xmax) : nothing)
-    end
+        z = Vector{Float64}(fix_x(x₀))
+        z_next = similar(z)
+        dW = Vector{Float64}(undef, nw)
+        traj.xs[:, 1, i] .= z
 
-    ensemble_prob = DE.EnsembleProblem(prob; prob_func=prob_func)
-
-    # ---- Solver selection -------------------------------------------------------
-    alg_map = Dict(
-        :euler => SDE.EM(),
-        :trapz => SDE.STrapezoid(),
-        :euler_implicit => SDE.ImplicitEM(),
-    )
-    alg = if force_discretization && haskey(alg_map, sooc.discretization)
-        @info "Simulating using discretization matched to :$(sooc.discretization)"
-        alg_map[sooc.discretization]
-    else
-        @info "Simulating using robust SDE integration method"
-        SDE.ISSEM()
-    end
-
-    sim_sol = DE.solve(ensemble_prob, alg, DE.EnsembleThreads();
-        trajectories=traj.n, saveat=ts, dt=dt_sim, adaptive=adaptive,
-        _sde_adaptive_kw(adaptive, ts, sol.t, force_discretization, dt_sim)...)
-
-    ok = _sde_ok(sim_sol, Nsim)
-    _warn_failed(ok, sim_sol)
-
-    # ---- Unpack states ----------------------------------------------------------
-    # A failed trajectory keeps what was integrated before it stopped; the rest is NaN.
-    traj.xs = fill(NaN, nx, Nsim, traj.n)
-    for i in 1:traj.n
-        zs = sim_sol.u[i].u
-        for k in 1:min(length(zs), Nsim)
-            traj.xs[:, k, i] = zs[k]
+        success = true
+        for k in 1:Nsim-1
+            randn!(rng, dW)
+            dW .*= sqrt_dt
+            if !_sde_step!(z_next, z, drift_fn, diff_fn, k, dt_sim, dW, method)
+                success = false
+                break
+            end
+            if clamp_state
+                z_next .= clamp.(z_next, xmin, xmax)
+            end
+            copyto!(z, z_next)
+            traj.xs[:, k+1, i] .= z
         end
+        ok[i] = success
     end
-    # StochasticDiffEq records the saveat points BEFORE the discrete callbacks act: the
-    # saved value is the step's end state before its projection — clamp it the same way.
-    _fix_state(fix_bounds) && (traj.xs .= clamp.(traj.xs, xmin, xmax))   # NaN stays NaN
+    _warn_failed(ok)
 
     # ---- Cost integration -------------------------------------------------------
     traj.costs .= NaN   # stays NaN for failed trajectories
-
-    # control_policy(ts[k]) depends only on k: evaluate it once, outside the threaded
-    # loop (which would repeat it n times and share the interpolant's mutable search hint).
-    u_at_ts = [control_policy(ts[k]) for k in 1:Nsim]
 
     Threads.@threads for i in findall(ok)
         cost_i = 0.0
@@ -543,7 +508,7 @@ function simulate!(traj::Traj, sooc::Sooc;
     # ---- Summary statistics -----------------------------------------------------
     traj.t = ts
     traj.x̄ = _mean_ok(traj.xs, ok)           # over the successful trajectories only
-    traj.ū = reduce(hcat, [control_policy(ts[k]) for k in 1:Nsim])
+    traj.ū = reduce(hcat, u_at_ts)
     n_ok = count(ok)
     traj.P = zeros(nx, nx, Nsim)
     x_ok = traj.xs[:, :, ok]
@@ -607,10 +572,10 @@ function simulate!(traj::Traj, det::Det;
     control_policy(t) = fix_u(ū_itp(t))
 
     drift!(dx, x, _, t) = (dx .= f_fun(fix_x(x), control_policy(t), t, _xr(fun, ref, x, t, T), par_array))
-    ode = DE.solve(DE.ODEProblem(drift!, fix_x(sol.x[:, 1]), (0.0, ts[end])), DE.Rodas5P();
+    ode = SciMLBase.solve(SciMLBase.ODEProblem(drift!, fix_x(sol.x[:, 1]), (0.0, ts[end])), ODER.Rodas5P();
         saveat=ts, reltol=1e-8, abstol=1e-10, _proj_dtmax(_fix_state(fix_bounds), dt_sim)...,
         callback=_fix_state(fix_bounds) ? _clamp_state_cb(1:nx, xmin, xmax) : nothing)
-    DE.SciMLBase.successful_retcode(ode) ||
+    SciMLBase.successful_retcode(ode) ||
         @warn "Deterministic simulation stopped early: $(ode.retcode)."
     xs = reduce(hcat, ode.u)
     size(xs, 2) < Nsim && (xs = hcat(xs, repeat(xs[:, end], 1, Nsim - size(xs, 2))))
@@ -657,19 +622,84 @@ function _input_itp(disc::Symbol, force::Bool, itp_type::Symbol)
     return itp_type, identity
 end
 
-# ---- Failed trajectories ------------------------------------------------------
-# A trajectory succeeded iff the SDE solver says so AND it reached the end of the save grid
-# (with `adaptive=false`, a failed Newton step aborts the solve early).
-_sde_ok(sim_sol, Nsim) = [s.retcode in (DE.ReturnCode.Success, DE.ReturnCode.Terminated) &&
-                          length(s.u) >= Nsim for s in sim_sol.u]
+# ---- Native fixed-step SDE integrators ----------------------------------------
+function _sde_method(disc::Symbol, force::Bool)
+    force || return :issem
+    disc === :euler && return :em
+    disc === :euler_implicit && return :implicit_em
+    disc === :trapz && return :trapz
+    return :issem
+end
 
-function _warn_failed(ok, sim_sol)
+# Solve z - α * drift_fn(z, k_end) = rhs via Newton with ForwardDiff Jacobian.
+function _newton_implicit_drift!(z_next::Vector{Float64}, z_init::Vector{Float64},
+    rhs::Vector{Float64}, drift_fn, α::Float64, k_end::Int;
+    tol::Float64=1e-10, maxiter::Int=12)
+    copyto!(z_next, z_init)
+    all(isfinite, z_next) || return false
+    n = length(z_next)
+    for _ in 1:maxiter
+        fval = drift_fn(z_next, k_end)
+        r = z_next .- α .* fval .- rhs
+        all(isfinite, r) || return false
+        maximum(abs, r) <= tol && return true
+        Jf = ForwardDiff.jacobian(y -> drift_fn(y, k_end), z_next)
+        all(isfinite, Jf) || return false
+        A = -α .* Jf
+        @inbounds for j in 1:n
+            A[j, j] += 1.0
+        end
+        F = lu!(A; check=false)
+        issuccess(F) || return false
+        Δ = ldiv!(F, r)
+        z_next .-= Δ
+        all(isfinite, z_next) || return false
+        if maximum(abs, Δ) <= tol * (1.0 + maximum(abs, z_next))
+            return true
+        end
+    end
+    r = z_next .- α .* drift_fn(z_next, k_end) .- rhs
+    return all(isfinite, r) && maximum(abs, r) <= 1e-6
+end
+
+function _sde_step!(z_next::Vector{Float64}, z::Vector{Float64}, drift_fn, diff_fn,
+    k::Int, h::Float64, dW::Vector{Float64}, method::Symbol)
+    if method === :em
+        f0 = drift_fn(z, k)
+        G0 = diff_fn(z, k)
+        z_next .= z .+ h .* f0 .+ G0 * dW
+        return all(isfinite, z_next)
+    elseif method === :implicit_em
+        f0 = drift_fn(z, k)
+        G0 = diff_fn(z, k)
+        rhs = z .+ G0 * dW
+        z_pred = rhs .+ h .* f0
+        return _newton_implicit_drift!(z_next, z_pred, rhs, drift_fn, h, k + 1)
+    elseif method === :trapz
+        f0 = drift_fn(z, k)
+        G0 = diff_fn(z, k)
+        hh = 0.5 * h
+        rhs = z .+ hh .* f0 .+ G0 * dW
+        z_pred = rhs .+ hh .* f0
+        return _newton_implicit_drift!(z_next, z_pred, rhs, drift_fn, hh, k + 1)
+    else # :issem (split-step implicit Euler-Maruyama)
+        f0 = drift_fn(z, k)
+        z_pred = z .+ h .* f0
+        _newton_implicit_drift!(z_next, z_pred, z, drift_fn, h, k + 1) || return false
+        G_star = diff_fn(z_next, k)
+        z_next .+= G_star * dW
+        return all(isfinite, z_next)
+    end
+end
+
+# ---- Failed trajectories ------------------------------------------------------
+function _warn_failed(ok::AbstractVector{Bool})
     all(ok) && return nothing
-    failed = findall(!, ok)
-    @warn("SDE simulation failed for $(length(failed)) of $(length(ok)) trajectories " *
-          "(return codes: $(unique(map(i -> sim_sol.u[i].retcode, failed)))). Their samples " *
-          "after the failure and their costs are NaN; the means and the expected cost use " *
-          "the $(count(ok)) successful trajectories only. Consider lowering `dt`.")
+    nfail = count(!, ok)
+    @warn("SDE simulation failed for $nfail of $(length(ok)) trajectories " *
+          "(non-finite state or Newton divergence). Their samples after the failure " *
+          "and their costs are NaN; the means and the expected cost use the " *
+          "$(count(ok)) successful trajectories only. Consider lowering `dt`.")
 end
 
 # mean over the trajectories `ok` (3rd dimension); NaN if there are none
@@ -685,25 +715,13 @@ end
 _fix_control(fb) = fb === true || fb === :control
 _fix_state(fb) = fb === true || fb === :state
 
-# fix_bounds on the state: project the integrator's state `u[idx]` onto [xmin, xmax]
-# after every accepted step, so the next step, the saved trajectory and the costs see
-# the clamped state (clamping only the vector-field argument would let the state wander
-# past the bound with a drift frozen at the bound). The vector fields still clamp their
-# argument too, for the solver's intermediate stages.
-_clamp_state_cb(idx, xmin, xmax) = DE.DiscreteCallback((u, t, integ) -> true,
+# fix_bounds on the deterministic ODE: project the integrator's state `u[idx]` onto
+# [xmin, xmax] after every accepted step.
+_clamp_state_cb(idx, xmin, xmax) = SciMLBase.DiscreteCallback((u, t, integ) -> true,
     integ -> (v = view(integ.u, idx); v .= clamp.(v, xmin, xmax); nothing);
     save_positions=(false, false))
 
-# An adaptive solver sees a smooth drift (the vector field clamps its argument) and may take
-# steps spanning many output intervals, overshooting the bound before the projection runs
-# (a later reversal then restarts from below it). Capping the step at the output grid keeps
-# the projection at least as frequent as with the default fixed step.
+# An adaptive ODE solver sees a smooth drift (the vector field clamps its argument) and may
+# take steps spanning many output intervals, overshooting the bound before the projection runs.
+# Capping the step at the output grid keeps the projection at least as frequent as `dt`.
 _proj_dtmax(on::Bool, dt) = on ? (; dtmax=dt) : (;)
-
-# On SDEs (Soffc / Sooc), adaptive=true must never take steps coarser than the output/control
-# grid `ts` (doing so skips piecewise-constant controls/gains under force_discretization,
-# linearly interpolates Brownian fluctuations across saveat points, and makes fix_bounds
-# silently alter the step grid). `tstops = ts` + `dtmax = dt` keeps sub-stepping active inside
-# each grid interval while hitting every grid node exactly regardless of `fix_bounds`.
-_sde_adaptive_kw(on::Bool, ts, sol_t, force::Bool, dt) =
-    on ? (; tstops=(force && ts != sol_t ? sort!(unique(vcat(ts, sol_t))) : ts), dtmax=dt) : (;)

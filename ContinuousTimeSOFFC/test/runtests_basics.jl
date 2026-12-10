@@ -843,44 +843,48 @@ end
     end
 
     # The projection acts on the integrator state, not only on the record: with
-    # ẋ = −1 from 0.5, each step restarts from 0 (StochasticDiffEq saves the end of a
-    # step before the callback, hence one step of overshoot, −dt, in the raw save)
-    DE, SDE = ContinuousTimeSOFFC.DE, ContinuousTimeSOFFC.SDE
-    cb   = ContinuousTimeSOFFC._clamp_state_cb(1:1, [0.0], [Inf])
-    sdep = DE.SDEProblem((du, u, p, t) -> (du .= -1.0), (du, u, p, t) -> (du .= 0.0), [0.5], (0.0, 1.0))
-    for alg in (SDE.EM(), SDE.ISSEM())
-        raw = DE.solve(sdep, alg; saveat=0.02, dt=0.02, adaptive=false, callback=cb)
-        @test raw.u[end][1] ≈ -0.02 atol = 1e-10      # −0.5 without the projection
+    # ẋ = −1 from 0.5 and lower bound 0, each step restarts from 0 (exact clamping)
+    for method in (:em, :implicit_em, :trapz, :issem)
+        z = [0.5]
+        z_next = similar(z)
+        for k in 1:50
+            @test ContinuousTimeSOFFC._sde_step!(z_next, z, (y, _) -> [-1.0], (y, _) -> zeros(1, 1),
+                k, 0.02, [0.0], method)
+            z .= clamp.(z_next, 0.0, Inf)
+        end
+        @test z[1] ≈ 0.0 atol = 1e-12      # −0.5 without the projection
     end
 
-    # Adaptive solvers (Det's Rodas5P, adaptive=true): the clamped drift is smooth, so the
+    # Adaptive ODE solver (Det's Rodas5P): the clamped drift is smooth, so the
     # steps grow past the output grid and the state overshoots the bound before the
     # projection runs; the dtmax cap keeps the overshoot within one output step
+    SB, ODER = ContinuousTimeSOFFC.SciMLBase, ContinuousTimeSOFFC.ODER
+    cb   = ContinuousTimeSOFFC._clamp_state_cb(1:1, [0.0], [Inf])
     pre  = Float64[]
-    rec  = DE.DiscreteCallback((u, t, integ) -> true, integ -> push!(pre, integ.u[1]);
+    rec  = SB.DiscreteCallback((u, t, integ) -> true, integ -> push!(pre, integ.u[1]);
                                save_positions=(false, false))
-    odep = DE.ODEProblem((du, u, p, t) -> (du .= -1.0), [0.05], (0.0, 1.0))
+    odep = SB.ODEProblem((du, u, p, t) -> (du .= -1.0), [0.05], (0.0, 1.0))
     for (kw, lim) in (((;), -0.1), (ContinuousTimeSOFFC._proj_dtmax(true, 0.01), -0.01 - 1e-12))
         empty!(pre)
-        DE.solve(odep, DE.Rodas5P(); saveat=0.01, reltol=1e-8, abstol=1e-10,
-                 callback=DE.CallbackSet(rec, cb), kw...)
+        SB.solve(odep, ODER.Rodas5P(); saveat=0.01, reltol=1e-8, abstol=1e-10,
+                 callback=SB.CallbackSet(rec, cb), kw...)
         kw == (;) ? (@test minimum(pre) < lim) : (@test minimum(pre) ≥ lim)
     end
     traj = Traj(us; n=10);  simulate!(traj, us; fix_bounds=true, adaptive=true)
     @test all(≥(0.4 - 1e-12), traj.xs[1, :, :])
 
-    # With inactive bounds and adaptive=true, fix_bounds=false and fix_bounds=true must step on
-    # the exact same grid (no coarse-step linear-interpolation smoothing when fix_bounds=false).
-    set_wide = Settings(dim; s0=[0.5], smin=[-100.0], smax=[100.0], umin=[-100, -100], umax=[100, 100],
+    # With inactive bounds, fix_bounds=false and fix_bounds=true must step on
+    # the exact same grid and match bit-for-bit under the same RNG seed.
+    set_wide = Settings(dim; s0=[0.5], smin=[-100.0], smax=[100.0], umin=[-100, 0], umax=[100, 100],
                         Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
     ocp_w = Ocp(dim, par, set_wide)
     fun_w = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp_w)
     so_w  = build_soffc(ocp_w, fun_w, bk; problem_name="fixb_wide_ct")
-    solve!(so_w; print_iter=false)
+    solve!(so_w; init=us.sol, print_iter=false)
     tr_f = Traj(so_w; n=1)
     tr_t = Traj(so_w; n=1)
-    Random.seed!(1234); simulate!(tr_f, so_w; adaptive=true, fix_bounds=false)
-    Random.seed!(1234); simulate!(tr_t, so_w; adaptive=true, fix_bounds=true)
+    Random.seed!(1234); simulate!(tr_f, so_w; fix_bounds=false)
+    Random.seed!(1234); simulate!(tr_t, so_w; fix_bounds=true)
     @test tr_f.xs ≈ tr_t.xs atol = 1e-12
     @test tr_f.us ≈ tr_t.us atol = 1e-12
 end

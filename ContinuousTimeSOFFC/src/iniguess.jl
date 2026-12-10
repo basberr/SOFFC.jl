@@ -33,8 +33,8 @@ _x_bounds(ocp) = (vcat(ocp.set.smin, ocp.set.ξmin), vcat(ocp.set.smax, ocp.set.
 _cov_bounds(ocp) = (_psd_min(ocp.set.cmin, 0.0, ocp.dim.nx), ocp.set.cmax)
 
 function _solve_ode_traj(drift!, v0::AbstractVector, tsolver::AbstractVector)
-    sol = DE.solve(DE.ODEProblem(drift!, v0, (tsolver[1], tsolver[end])),
-        DE.Rodas5P(); saveat=tsolver, reltol=1e-6, abstol=1e-8)
+    sol = SciMLBase.solve(SciMLBase.ODEProblem(drift!, v0, (tsolver[1], tsolver[end])),
+        ODER.Rodas5P(); saveat=tsolver, reltol=1e-6, abstol=1e-8)
     mat = zeros(eltype(v0), length(v0), length(tsolver))
     n = min(length(sol.u), length(tsolver))
     for i in 1:n
