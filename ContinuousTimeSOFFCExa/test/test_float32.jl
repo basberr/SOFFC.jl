@@ -34,9 +34,12 @@
         soffc = build_soffc(21)
         @test_throws ArgumentError solve(soffc; eltype=Float32, linear_solver=:sweeps,
             sweep_inner=:blocktridiag, print_level=MadNLP.ERROR)
-        # Reused NodeCode precision mismatch must be rejected
+        # Reused NodeCode / Engine precision mismatch must be rejected
         cd64 = build_node_code(det; eltype=Float64)
         @test_throws ArgumentError Engine(det; code=cd64, eltype=Float32)
+        e64 = Engine(det; code=cd64, eltype=Float64)
+        @test_throws ArgumentError solve(det; engine=e64, eltype=Float32, print_level=MadNLP.ERROR)
+        @test_throws ArgumentError build_solver(det; engine=e64, eltype=Float32, print_level=MadNLP.ERROR)
         # Explicit gain_start = :recursion on Float32 covariance must be rejected
         cov1 = SOFFCProblem(plant_data(21), f_plant, (x, u, t) -> reshape([0.0, 1.0 + 0.01 * u[1]], 2, 1),
             g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant,

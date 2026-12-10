@@ -97,6 +97,8 @@ Base.@kwdef struct ExaBackend <: AbstractBackend
 end
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
+ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
+    ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
 ExaBackend(b::ExaBackend; kw...) =
     ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
         formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs, kw...)

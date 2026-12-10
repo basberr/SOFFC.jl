@@ -176,6 +176,9 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
         e = Engine(prob; code=code, verbose=verbose, backend=backend, eval_on=eval_on,
             codegen=codegen, eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
     else
+        eltype === nothing || eltype === _eltype(engine) || throw(ArgumentError(
+            "supplied engine has eltype $(_eltype(engine)), but eltype = $eltype was requested. " *
+            "Build a new Engine(prob; eltype = $eltype) or omit `eltype`."))
         # `prob` is what gets solved: its x0, P0 and parameter values go into the engine
         _check_engine_problem(prob, engine)
         e = _sync_engine!(engine, prob)

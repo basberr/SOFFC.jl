@@ -212,9 +212,10 @@ simulate!(traj, soffc; sim_par=(m=2.0,))
 the boxes of `Settings`: the controls are clipped to `[umin, umax]`, and the
 true state is projected onto its box after every integrator step, so the
 sensors, the recorded `traj.xs` and the costs all see the clamped state (the
-filter estimate is never clamped). With `adaptive=true`, or for
-`simulate!(traj, det)` (`Rodas5P`), the step is then capped at the output step
-`dt`, so the projection runs at least once per grid interval.
+filter estimate is never clamped). Stochastic simulations use fixed-step
+integration on the output grid `dt` (pass a smaller `dt` for finer resolution);
+for `simulate!(traj, det)` (`Rodas5P`), the adaptive ODE step is capped at `dt`,
+so the projection runs at least once per grid interval.
 
 ---
 
