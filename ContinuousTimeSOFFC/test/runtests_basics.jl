@@ -855,6 +855,13 @@ end
         @test z[1] ≈ 0.0 atol = 1e-12      # −0.5 without the projection
     end
 
+    # :issem evaluates diffusion at the start state z_k (matching StochasticDiffEq.ISSEM):
+    # dz = -z dt + z dW with z_0 = 1, h = 1, dW = 0.2 -> z* = 0.5, z_1 = 0.5 + 1.0 * 0.2 = 0.7
+    z_next = [0.0]
+    @test ContinuousTimeSOFFC._sde_step!(z_next, [1.0], (y, _) -> -y, (y, _) -> reshape(y, 1, 1),
+        1, 1.0, [0.2], :issem)
+    @test z_next[1] ≈ 0.7 atol = 1e-12
+
     # Adaptive ODE solver (Det's Rodas5P): the clamped drift is smooth, so the
     # steps grow past the output grid and the state overshoots the bound before the
     # projection runs; the dtmax cap keeps the overshoot within one output step

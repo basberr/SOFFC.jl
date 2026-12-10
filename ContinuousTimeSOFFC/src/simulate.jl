@@ -187,7 +187,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     traj.Σ  = zeros(nx, nx, Nsim)
 
     seeds = rand(UInt64, traj.n)
-    ok = falses(traj.n)
+    ok = fill(false, traj.n)
     sqrt_dt = sqrt(dt_sim)
     n_noise = nw + nn
 
@@ -440,7 +440,7 @@ function simulate!(traj::Traj, sooc::Sooc;
 
     traj.xs = fill(NaN, nx, Nsim, traj.n)
     seeds = rand(UInt64, traj.n)
-    ok = falses(traj.n)
+    ok = fill(false, traj.n)
     sqrt_dt = sqrt(dt_sim)
 
     Threads.@threads for i in 1:traj.n
@@ -682,12 +682,12 @@ function _sde_step!(z_next::Vector{Float64}, z::Vector{Float64}, drift_fn, diff_
         rhs = z .+ hh .* f0 .+ G0 * dW
         z_pred = rhs .+ hh .* f0
         return _newton_implicit_drift!(z_next, z_pred, rhs, drift_fn, hh, k + 1)
-    else # :issem (split-step implicit Euler-Maruyama)
+    else # :issem (split-step implicit Euler-Maruyama; diffusion at start state z)
         f0 = drift_fn(z, k)
+        G0 = diff_fn(z, k)
         z_pred = z .+ h .* f0
         _newton_implicit_drift!(z_next, z_pred, z, drift_fn, h, k + 1) || return false
-        G_star = diff_fn(z_next, k)
-        z_next .+= G_star * dW
+        z_next .+= G0 * dW
         return all(isfinite, z_next)
     end
 end

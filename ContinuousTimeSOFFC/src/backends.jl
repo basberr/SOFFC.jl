@@ -54,7 +54,7 @@ JuMPBackend(b::JuMPBackend; kw...) =
         discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
 
 """
-    ExaBackend(; linear_solver=:mumps, device=nothing, eval_on=:auto,
+    ExaBackend(; linear_solver=:auto, device=nothing, eval_on=:auto, eltype=nothing,
                formulation=:cost_to_go, noise_order=0, cross_terms=false, kwargs=(;))
 
 Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
@@ -64,7 +64,7 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `linear_solver` | MadNLP linear solver symbol: `:mumps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (GPU, `using CUDA, MadNLPGPU` loaded first) |
+| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
@@ -86,7 +86,7 @@ tolerance.
 `ExaBackend(b; kw...)` copies `b` with some fields changed.
 """
 Base.@kwdef struct ExaBackend <: AbstractBackend
-    linear_solver::Symbol = :mumps
+    linear_solver::Symbol = :auto
     device::Any = nothing
     eval_on::Symbol = :auto
     eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing

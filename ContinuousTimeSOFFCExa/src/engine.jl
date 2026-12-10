@@ -138,6 +138,12 @@ function Engine(prob::AbstractOptimalControlProblem;
     cd = code === nothing ?
          build_node_code(prob; verbose=verbose, codegen=cg, eltype=T, use_cache=use_cache,
              cache_dir=cache_dir) : code
+    if code !== nothing
+        cd_eltype = get(cd.times, :eltype, Float64)
+        cd_eltype === T || throw(ArgumentError(
+            "the supplied NodeCode was materialized for $cd_eltype, but this Engine has " *
+            "eltype = $T. Rebuild it with build_node_code(prob; eltype = $T)."))
+    end
     if ondevice
         strat = get(cd.times, :strategy, :rgf)
         strat === :eval || error(

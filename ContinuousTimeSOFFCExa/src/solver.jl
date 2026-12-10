@@ -262,12 +262,21 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
                                    "$(rs.passes) passes, change $(rs.change)")
         end
         _noise1(prob) || (gm1 = nothing)
+    elseif gmode === :recursion && e.hasP
+        gain_start === :recursion && throw(ArgumentError(
+            "gain_start = :recursion currently requires Float64 on CPU " *
+            "(got $(typeof(model.meta.x0))); use gain_start = :none or eltype = Float64."))
+        @warn("gain_start = :recursion skipped for $(typeof(model.meta.x0)) " *
+              "(requires Vector{Float64}); starting from the guess as it is")
     elseif _noise1(prob) && e.hasP && model.meta.x0 isa Vector{Float64}
         gm1 = Base.invokelatest(_gain_map, e)
         w1 = Base.invokelatest(_sigma_newton!, gm1, e, copy(model.meta.x0))
         w1 === nothing ? @warn("noise_order = 1: the start's moments could not be " *
               "solved from their rows; starting from the guess as it is") :
         copyto!(model.meta.x0, w1)
+    elseif _noise1(prob) && e.hasP
+        @warn("noise_order = 1 moment initialization skipped for $(typeof(model.meta.x0)) " *
+              "(requires Vector{Float64}); starting from the guess as it is")
     end
     ls = linear_solver isa Symbol ? _ls(linear_solver) : linear_solver
     lsym = linear_solver isa Symbol ? linear_solver : nothing
