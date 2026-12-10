@@ -292,7 +292,8 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
             kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
             fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
             eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
-            bt_ok = kkt_sys === MadNLP.SparseKKTSystem &&
+            bt_ok = _eltype(e) === Float64 &&
+                    kkt_sys === MadNLP.SparseKKTSystem &&
                     fvt === MadNLP.RelaxBound &&
                     eqt === MadNLP.EnforceEquality
             lsym = bt_ok ? :blocktridiag : _default_sparse_solver()
@@ -300,6 +301,9 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
         end
     end
     if ls === BlockTridiagSolver
+        _eltype(e) === Float64 || throw(ArgumentError(
+            "linear_solver = :blocktridiag only supports Float64 (got $(_eltype(e))); " *
+            "use :mumps or an HSL solver instead."))
         kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
         kkt_sys === MadNLP.SparseKKTSystem || throw(ArgumentError(
             "linear_solver = :blocktridiag requires the default SparseKKTSystem " *

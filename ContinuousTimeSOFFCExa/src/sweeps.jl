@@ -391,7 +391,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     Ky, Ky_p = _principal_lower(csc, Iy)
     kyd = [_findpos(Ky, j, j) for j in eachindex(Yv)]
     all(>(0), kyd) || error("sweeps: a y variable has no diagonal entry in the KKT")
-    itype, iopt = _inner_solver(opt)
+    itype, iopt = _inner_solver(opt, T)
     _fallback_solver(opt)   # validate sweep_fallback_solver eagerly at setup
 
     # the products' row indexes: W's strictly lower entries, and J_zy by z row
@@ -456,9 +456,15 @@ end
 
 # The deterministic-size KKT's solver: its type and options (the package's defaults
 # for that solver, then sweep_inner_opts).
-function _inner_solver(opt::SweepOptions)
+function _inner_solver(opt::SweepOptions, ::Type{T}=Float64) where {T}
     sel = opt.sweep_inner
-    (sel === :auto || sel === nothing) && (sel = :blocktridiag)
+    if sel === :auto || sel === nothing
+        sel = T === Float64 ? :blocktridiag : _default_sparse_solver()
+    elseif (sel === :blocktridiag || sel === BlockTridiagSolver) && T !== Float64
+        throw(ArgumentError(
+            "sweep_inner = :blocktridiag only supports Float64 (got $T); " *
+            "use :auto, :mumps, or an HSL solver"))
+    end
     _solver_and_options(sel, opt.sweep_inner_opts)
 end
 function _fallback_solver(opt::SweepOptions)

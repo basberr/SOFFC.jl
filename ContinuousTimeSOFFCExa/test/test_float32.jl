@@ -23,6 +23,19 @@
         @test st.fallbacks == 0
     end
 
+    @testset "Det with :sweeps and :blocktridiag Float32 guards" begin
+        det = build_det(21)
+        sol64 = solve(det; linear_solver=:sweeps, tol=1e-8, print_level=MadNLP.ERROR)
+        sol32 = solve(det; eltype=Float32, linear_solver=:sweeps, tol=1e-4, print_level=MadNLP.ERROR)
+        @test sol32.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
+        @test isapprox(sol32.objective, sol64.objective; rtol=1e-3)
+        @test_throws ArgumentError solve(det; eltype=Float32, linear_solver=:blocktridiag,
+            print_level=MadNLP.ERROR)
+        soffc = build_soffc(21)
+        @test_throws ArgumentError solve(soffc; eltype=Float32, linear_solver=:sweeps,
+            sweep_inner=:blocktridiag, print_level=MadNLP.ERROR)
+    end
+
     @testset "Mixed-precision warm start (Float32 -> Float64 :sweeps polish)" begin
         prob = build_soffc(21)
         sol32 = solve(prob; eltype=Float32, linear_solver=:sweeps, tol=1e-4, print_level=MadNLP.ERROR)
