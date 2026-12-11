@@ -21,9 +21,7 @@ using ContinuousTimeSOFFC
 path = @__DIR__
 set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
-import MadNLPHSL   # HSL solvers for MadNLP: MA97 when a licensed HSL is installed (see the README), MUMPS otherwise
-const LINEAR_SOLVER = MadNLPHSL.HSL.LIBHSL_isfunctional() ? :ma97 : :mumps
-backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
+backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
 #using ContinuousTimeSOFFCExa
 #backend = ExaBackend(linear_solver=:sweeps)

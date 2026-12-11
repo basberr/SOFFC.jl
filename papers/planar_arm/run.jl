@@ -13,17 +13,16 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
-#using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
-import MadNLPHSL   # HSL solvers for MadNLP: MA97 when a licensed HSL is installed (see the README), MUMPS otherwise
-const LINEAR_SOLVER = MadNLPHSL.HSL.LIBHSL_isfunctional() ? :ma97 : :mumps
 
 # Set path to store the results (iniguess & figures)
 set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
 # Build compiled user-defined functions
-backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
-#backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
+#backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing) # Slower backend
+
+using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
 
 #--------------------------
 # User-defined parameters 

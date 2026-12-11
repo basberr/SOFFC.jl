@@ -8,8 +8,6 @@ using CairoMakie
 CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
-import MadNLPHSL   # HSL solvers for MadNLP: MA97 when a licensed HSL is installed (see the README), MUMPS otherwise
-const LINEAR_SOLVER = MadNLPHSL.HSL.LIBHSL_isfunctional() ? :ma97 : :mumps
 using DiscreteTimeSOFFC
 set_directories(@__DIR__) # save inifiles in this directory
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
@@ -19,7 +17,7 @@ mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 #--------------------------
 
 # Build compiled user-defined functions
-backend = JuMPBackend(optim=:madnlp, linear_solver=LINEAR_SOLVER, helper_path=:tracing)
+backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
 const problem_name = "wrist_pert_disc"
 
