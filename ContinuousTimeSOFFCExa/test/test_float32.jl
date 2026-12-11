@@ -48,6 +48,17 @@
             gain_start=:recursion, print_level=MadNLP.ERROR)
     end
 
+    @testset "SOFFC with autoscale=true in Float32" begin
+        prob = build_soffc(21)
+        sol64 = solve(prob; linear_solver=:mumps, tol=1e-8, print_level=MadNLP.ERROR)
+        for ls in (:mumps, :sweeps)
+            sol32 = solve(prob; eltype=Float32, autoscale=true, linear_solver=ls,
+                max_iter=200, print_level=MadNLP.ERROR)
+            @test sol32.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
+            @test isapprox(sol32.objective, sol64.objective; rtol=1e-3)
+        end
+    end
+
     @testset "Mixed-precision warm start (Float32 -> Float64 :sweeps polish)" begin
         prob = build_soffc(21)
         sol32 = solve(prob; eltype=Float32, linear_solver=:sweeps, tol=1e-4, print_level=MadNLP.ERROR)

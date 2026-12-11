@@ -357,7 +357,11 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     # variables (an `xf` pin), which makes `resolve!` impossible.  The tight
     # `bound_relax_factor` keeps pins exact to ~1e-18 in Float64 (scaled in Float32).
     brf = T === Float64 ? 1e-12 : Float64(max(T(tol), 10 * eps(T)))
+    # MadNLP hardcodes `acceptable_tol = 1e-6`, which is tighter than Float32's default
+    # `tol = 1e-4` and prevents `SOLVED_TO_ACCEPTABLE_LEVEL` at the Float32 ULP floor.
+    acc_tol = tol > 1e-6 ? 10 * tol : 1e-6
     opts = Dict{Symbol,Any}(:max_iter => max_iter, :tol => tol,
+        :acceptable_tol => acc_tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
         :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
     ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
