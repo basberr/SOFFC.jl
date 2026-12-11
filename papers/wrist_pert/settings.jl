@@ -29,7 +29,7 @@ function build_settings(dim, par)
     # Cost functions
     r = 1.0 # global cost rescaling
     R = diagm(ones(nu))
-    Q = 500.0 * diagm([1.0, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    Q = diagm([250.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     Qf = 10000.0 * diagm([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
     # Filename params
