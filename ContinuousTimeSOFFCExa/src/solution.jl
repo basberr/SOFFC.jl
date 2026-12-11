@@ -54,7 +54,7 @@ function Solution{E}(e::E, x, u, P, S, tf, objective, status, iter, time, stats,
             L[:, :, k] .= .-reshape(view(v, o+e.code.ou+e.nu+1:o+e.code.oxd), e.nu, e.nx) ./ gain_scale
         end
     end
-    Solution{E}(e, x, u, P, S, tf, objective, status, iter, time, stats, p, Σ, L)
+    Solution{E}(e, x, u, P, S, Float64(tf), Float64(objective), status, iter, Float64(time), stats, p, Σ, L)
 end
 
 Solution(e::Engine, x, u, P, S, tf, objective, status, iter, time, stats, p::NamedTuple) =
@@ -275,6 +275,6 @@ function _unflatten(e::Engine, sol::AbstractVector)
     end
     e.hasP && (P .= P .* scales_P(e))
     hasS && (S .= S .* scales_S(e))
-    tf = e.oclk == 0 ? e.prob.data.T : v[e.oclk+1]
+    tf = e.oclk == 0 ? Float64(e.prob.data.T) : Float64(v[e.oclk+1])
     (X, U, P, S, tf)
 end

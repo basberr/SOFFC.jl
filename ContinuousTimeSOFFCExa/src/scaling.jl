@@ -36,6 +36,20 @@ function _envelope_diag(boundary::Vector{Float64}, traj_vech::AbstractMatrix, di
     [max(boundary[i], maximum(@view traj_vech[di[i], :])) for i in eachindex(di)]
 end
 
+# Estimate the covariance along the mean and controls used to initialize the model.
+function _scaling_covariance(e::Engine, p0, x_guess, u_guess)
+    prob, d = e.prob, e.prob.data
+    X = _spread(something(x_guess, e.x0c), e.nx, d.N, "x_guess")
+    U = _spread(something(u_guess, _interior.(d.u_lb, d.u_ub)), e.nu, e.M, "u_guess")
+    @views X[:, 2:end-1] .= min.(max.(X[:, 2:end-1], d.x_lb), d.x_ub)
+    @views X[:, end] .= min.(max.(X[:, end], d.xf_lb), d.xf_ub)
+    U .= min.(max.(U, d.u_lb), d.u_ub)
+    p = _npar(d) == 0 ? d.params : params(e)
+    P, _, _ = _complete_moments(prob, X, U, fill(nominal_step(d), e.M), p,
+        unpack_P(p0, e.nx), d.T; regulator=false)
+    all(isfinite, P) ? P : nothing
+end
+
 """
     scales_P(engine) -> Vector{Float64}
 
@@ -44,7 +58,7 @@ The `sP` vector currently in force, in `vech` order; `Float64[]` if no covarianc
 function scales_P(e::Engine)
     e.hasP || return Float64[]
     o = 2 + _npar(e.prob.data)
-    [e.par[][o+k] for k in 1:e.npx]
+    Float64[e.par[][o+k] for k in 1:e.npx]
 end
 
 """
@@ -55,7 +69,7 @@ The second matrix scale in `vech` order, for `S` or `Σ` according to the formul
 function scales_S(e::Engine)
     e.hasW || return Float64[]
     o = 2 + _npar(e.prob.data) + (e.hasP ? e.npx : 0)
-    [e.par[][o+k] for k in 1:e.npx]
+    Float64[e.par[][o+k] for k in 1:e.npx]
 end
 
 """
@@ -64,7 +78,7 @@ end
 Overwrite the scaling factors for P and/or S without re-tracing.  The scaled
 boundary data (`P0`, a constant `S_N`) are rescaled to match.
 """
-function set_scales!(e::Engine; sP=nothing, sS=nothing)
+function set_scales!(e::Engine{T}; sP=nothing, sS=nothing) where {T}
     np = e.npx
     o = 2 + _npar(e.prob.data)
     for (s, has, off, name, bc, bd) in ((sP, e.hasP, o, "sP", e.p0c, e.p0),
@@ -75,12 +89,12 @@ function set_scales!(e::Engine; sP=nothing, sS=nothing)
         length(s) == np || error("$name has length $(length(s)), expected $np")
         all(x -> x > 0 && isfinite(x), s) || error("$name must be finite and positive")
         v = e.par[]
-        old = [v[off+k] for k in 1:np]
+        old = Float64[v[off+k] for k in 1:np]
         for k in 1:np
-            v = Base.setindex(v, float(s[k]), off + k)
+            v = Base.setindex(v, T(s[k]), off + k)
         end
         e.par[] = v
-        nb = bc .* (old ./ [v[off+k] for k in 1:np])
+        nb = T.(Float64.(bc) .* (old ./ Float64[v[off+k] for k in 1:np]))
         copyto!(bc, nb)
         copyto!(bd, nb)
     end
@@ -89,7 +103,8 @@ end
 
 """
     autoscale!(engine; target=:both, scale_P=nothing, scale_S=nothing,
-               P_guess=nothing, S_guess=nothing, Σ_guess=nothing) -> NamedTuple
+               P_guess=nothing, S_guess=nothing, Σ_guess=nothing,
+               x_guess=nothing, u_guess=nothing) -> NamedTuple
 
 Compute the P scale from P0 and the S scale from Qf. In the covariance formulation
 the second scale uses the diagonal envelope of `Σ_guess`, starting from zero,
@@ -99,10 +114,11 @@ and its diagonal square roots also scale the gain columns.
 - `scale_P`, `scale_S`: explicit booleans that override `target`.
 - `P_guess`, `S_guess`: optional `np x N` trajectories (or anything `_spread`
   accepts) that widen the boundary-only scale by their envelope.  `build_solver`
-  passes the guess's automatically.
+  passes the guess's automatically. A Float32 engine without `P_guess` estimates
+  the covariance along the starting `x_guess` and `u_guess` when scaling P.
 """
 function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
-    P_guess=nothing, S_guess=nothing, Σ_guess=nothing, kw...)
+    P_guess=nothing, S_guess=nothing, Σ_guess=nothing, x_guess=nothing, u_guess=nothing, kw...)
     Σ_guess !== nothing && !_covariance(e.prob) && throw(ArgumentError("Σ_guess requires formulation=:covariance"))
     do_P, do_S = if target in (:none, :off, false, nothing)
         (false, false)
@@ -127,7 +143,13 @@ function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothin
         pack_vech(es * transpose(es))
     end
     # the engine's current P0 (`update_boundary!`), physical
-    sP_val = e.hasP && do_P ? block_scale(e.p0c .* scales_P(e), P_guess, "P_guess") : nothing
+    sP_val = if e.hasP && do_P
+        p0 = e.p0c .* scales_P(e)
+        if _eltype(e) === Float32 && P_guess === nothing
+            P_guess = _scaling_covariance(e, p0, x_guess, u_guess)
+        end
+        block_scale(p0, P_guess, "P_guess")
+    end
     sS_val = if e.hasW && do_S
         boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e.prob, e.x0c, params(e)))
         block_scale(boundary, Σ_guess === nothing ? S_guess : Σ_guess, "second moment guess")

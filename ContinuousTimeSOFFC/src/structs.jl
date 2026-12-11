@@ -694,7 +694,7 @@ re-solved by `resolve!` (parameters and initial condition updated), unless the
 structure or the solver options changed, in which case it is rebuilt.
 """
 Base.@kwdef struct SolveOptions
-    tol::Float64 = 1e-6
+    tol::Union{Nothing,Float64} = nothing
     max_iter::Int = 5000
     print_iter::Bool = true
     warm_start::Bool = false

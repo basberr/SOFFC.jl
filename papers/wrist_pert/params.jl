@@ -2,14 +2,14 @@
 function create_params()
     return (
         # Specific parameters for the dynamics
-        J=0.01, # combined inertia (hand + handle) (kg·m²)
-        b=0.05, # passive joint viscosity (N·m·s/rad)
-        kn=15, # torque (Milner 1995) (N·m)
+        J=0.0055, # combined inertia (hand + handle) (kg·m²)
+        b=0.02, # passive joint viscosity (N·m·s/rad)
+        kn=10.0, # torque (Milner 1995) (N·m)
         ks=2.5, # stiffness ks (N·m/rad)
-        kd=0.20, # muscle damping (N·m·s/rad)
+        kd=0.05, # muscle damping (N·m·s/rad)
         σₐ=0.0005, # additive noise: sets BL co-contraction
         σₘ=0.0035, # multiplicative (signal-dependent) 
-        ρ_prop=0.04, # sensory delay for proprioception (s)
+        ρ_prop=0.05, # sensory delay for proprioception (s)
         ρ_vis=0.10, # sensory delay for vision (s)
         ω=0.01, # sensory integration noise on the proprioceptive and visual lag states 
         γa=0.04, # time constant of the activation filter e → a (s)

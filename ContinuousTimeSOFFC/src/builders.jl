@@ -8,13 +8,14 @@ solver-agnostic `opts` into its attributes. The configuration is recorded in
 Supported optimizers: `:ipopt`, `:madnlp`, `:uno`.
 """
 function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBackend)
+    tol = something(opts.tol, 1e-6)
 
     if b.optim == :ipopt
         JuMP.set_optimizer(model, Ipopt.Optimizer)
         _ipopt_linear_solver!(model, b.linear_solver)
         JuMP.set_attribute(model, "sb", "yes")
         JuMP.set_attribute(model, "max_iter", opts.max_iter)
-        JuMP.set_attribute(model, "tol", opts.tol)
+        JuMP.set_attribute(model, "tol", tol)
 
         if opts.warm_start
             for (k, v) in (("warm_start_init_point", "yes"),
@@ -45,7 +46,7 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
 
     elseif b.optim == :madnlp
         JuMP.set_optimizer(model, MadNLP.Optimizer)
-        JuMP.set_attribute(model, "tol", opts.tol)
+        JuMP.set_attribute(model, "tol", tol)
         JuMP.set_attribute(model, "max_iter", opts.max_iter)
 
         if opts.warm_start
@@ -80,8 +81,8 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
     elseif b.optim == :uno
         JuMP.set_optimizer(model, () -> UnoSolver.Optimizer()) # preset="ipopt"
         JuMP.set_attribute(model, "max_iterations", opts.max_iter)
-        JuMP.set_attribute(model, "primal_tolerance", opts.tol)
-        JuMP.set_attribute(model, "dual_tolerance", opts.tol)
+        JuMP.set_attribute(model, "primal_tolerance", tol)
+        JuMP.set_attribute(model, "dual_tolerance", tol)
         opts.print_iter ? JuMP.unset_silent(model) : JuMP.set_silent(model)
         # warm_start / mu_adaptive / hessian_approx / linear_solver have no direct
         # Uno equivalents here and are left at the preset's defaults.
@@ -100,7 +101,7 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
 end
 
 _solver_key(opts::SolveOptions, b::JuMPBackend) =
-    (b.optim, b.linear_solver, opts.tol, opts.max_iter, opts.print_iter, opts.warm_start,
+    (b.optim, b.linear_solver, something(opts.tol, 1e-6), opts.max_iter, opts.print_iter, opts.warm_start,
         opts.mu_adaptive, opts.nlp_scaling, opts.hessian_approx, b.kwargs)
 
 """

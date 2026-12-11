@@ -53,7 +53,7 @@ tpert = Dict(0.0 => 0.0, 0.3 => 0.28, 0.6 => 0.41, 0.9 => 0.59)
 ocp = Ocp(dim, par, set);
 
 # Build compiled user-defined functions
-fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=false, semi_implicit=true);
+fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=false, semi_implicit=false);
 
 #---- Solve ----#
 options = (;

@@ -215,10 +215,10 @@ end
 
 # ---- the solve ---------------------------------------------------------------
 
-function MadNLP.solve_linear_system!(S::SweepSolver, x::Vector{Float64})
+function MadNLP.solve_linear_system!(S::SweepSolver{T}, x::Vector{T}) where {T}
     # K's inertia is already proven wrong for this factorisation: MadNLP's
     # refinement calls again on the same matrix, and each would fail the same way
-    S.negcurv && (fill!(x, 0.0); return x)
+    S.negcurv && (fill!(x, zero(T)); return x)
     S.mode_direct && return MadNLP.solve_linear_system!(S.full, x)
     rhs = S.opt.sweep_fallback ? copy(x) : x
     nit0 = S.cnt.nit

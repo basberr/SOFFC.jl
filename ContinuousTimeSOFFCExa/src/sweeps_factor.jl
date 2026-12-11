@@ -13,25 +13,25 @@
 # F is read from Jacobian entries only, and MadNLP's inertia-correction retries change
 # only the Hessian diagonal (delta_w): when the n^2 entries are bit-identical to those
 # of the last factorisation (`Fv`), the Schur form is kept, with its verdict (`Fok`).
-function _schur_into!(p::_LyapPart, nz, b, ws::_SchurWork)
-    Z, T, Tt, Mi, posF, Fv, Fok = p.Z, p.T, p.Tt, p.Mi, p.posF, p.Fv, p.Fok
+function _schur_into!(p::_LyapPart{T}, nz, b, ws::_SchurWork{T}) where {T}
+    Z, Tmat, Tt, Mi, posF, Fv, Fok = p.Z, p.T, p.Tt, p.Mi, p.posF, p.Fv, p.Fok
     nx = size(posF, 1)
     same = true
     @inbounds for k in 1:nx, i in 1:nx
         q = posF[i, k, b]
-        v = q == 0 ? 0.0 : nz[q]
+        v = q == 0 ? zero(T) : nz[q]
         v === Fv[i, k, b] || (same = false; Fv[i, k, b] = v)
     end
     same && return Fok[b]
     F = ws.F
     @inbounds for k in 1:nx, i in 1:nx
-        F[i, k] = i == k ? Fv[i, k, b] / 2 : Fv[i, k, b]
+        F[i, k] = i == k ? Fv[i, k, b] / T(2) : Fv[i, k, b]
     end
     _schur!(ws, F) || (Fok[b] = false; return false)          # F becomes T, Z in ws.vs
     Zs = ws.vs
     @inbounds for k in 1:nx, i in 1:nx
         Z[i, k, b] = Zs[i, k]
-        T[i, k, b] = F[i, k]
+        Tmat[i, k, b] = F[i, k]
         Tt[k, i, b] = F[i, k]
     end
     st, sz = ws.st, ws.sz
@@ -85,7 +85,7 @@ function _check_lyapunov!(S::SweepSolver)
               "KKT for every factorisation of this solver."
         S.always_direct = true
     end
-    if worst > 1e-10
+    if worst > (eltype(S.csc) === Float64 ? 1e-10 : 1e-4)
         @warn "sweeps: the P/S blocks are not Lyapunov operators (relative deviation " *
               "$(round(worst; sigdigits=3))) -- the formulation or MadNLP's scaling changed; " *
               "the direct solver (sweep_fallback_solver) takes the full KKT for every " *
@@ -134,7 +134,8 @@ function MadNLP.factorize!(S::SweepSolver)
     ok = fill(true, 2L.M)                 # Vector{Bool}: one byte per thread's write
     bM = _balanced(ones(Int, L.M), length(S.chW) - 1)    # the stages, on the solver's threads
     # one Schur work space per chunk of stages (made at the first factorisation)
-    length(S.schurws) == length(bM) - 1 || (S.schurws = [_SchurWork(L.nx) for _ in 1:length(bM)-1])
+    T = eltype(S.csc)
+    length(S.schurws) == length(bM) - 1 || (S.schurws = [_SchurWork(T, L.nx) for _ in 1:length(bM)-1])
     sws, (pP, pS) = S.schurws, S.parts
     @batch per=thread for c in 1:length(bM)-1
         ws = sws[c]
@@ -161,7 +162,7 @@ function MadNLP.factorize!(S::SweepSolver)
         return S
     end
     if !isempty(L.vT)
-        Tm = [p == 0 ? 0.0 : nz[p] for p in S.tail_p]
+        Tm = T[p == 0 ? zero(T) : nz[p] for p in S.tail_p]
         S.tail_lu = lu(Tm)
     end
     try

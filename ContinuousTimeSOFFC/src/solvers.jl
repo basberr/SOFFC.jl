@@ -53,7 +53,7 @@ interpolated onto the new grid.
 | Keyword | Default | Description |
 |---------|---------|-------------|
 | `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
-| `tol` | `1e-6` | Solver convergence tolerance |
+| `tol` | `nothing` (`1e-6` for `Float64`, `1e-4` for `Float32`) | Solver convergence tolerance |
 | `max_iter` | `5000` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
@@ -469,22 +469,22 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,S
         σ̇ .= vech(V * Σₜ + Σₜ * V' + Σ̃)
     end
 
-    alg = DE.Rodas5P()
+    alg = ODER.Rodas5P()
     kw = (reltol=1e-6, abstol=1e-8, adaptive=true)
     t0, tf = tspan[1], tspan[end]
     dt = mean(diff(lqg.tspan))
     @info "Using robust scheme for Lqg ODEs"
 
-    s_sol = DE.solve(DE.ODEProblem(control_dre!, vech(Qf), (tf, t0), (A=A, B=B, R=R, Q=Q)), alg; dt, kw...)
+    s_sol = SciMLBase.solve(SciMLBase.ODEProblem(control_dre!, vech(Qf), (tf, t0), (A=A, B=B, R=R, Q=Q)), alg; dt, kw...)
     S_sol = t -> vech2symm(t >= tf ? s_sol(tf) : s_sol(t))
     L_fun(t) = R(t) \ (B(t)' * S_sol(t))
 
-    p_sol = DE.solve(DE.ODEProblem(estimate_dre!, vech(P0), (t0, tf), (A=A, G=G, C=C, H=H)), alg; dt, kw...)
+    p_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre!, vech(P0), (t0, tf), (A=A, G=G, C=C, H=H)), alg; dt, kw...)
     P_sol = t -> vech2symm(t >= tf ? p_sol(tf) : p_sol(t))
     K_fun(t) = P_sol(t) * C(t)' / (H(t) * H(t)')
 
     if _chance_any(cb)
-        σ_sol = DE.solve(DE.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
+        σ_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
                 (A=A, B=B, C=C, H=H, P=P_sol, L=L_fun)), alg; dt, kw...)
         Σ_sol = t -> vech2symm(t >= tf ? σ_sol(tf) : σ_sol(t))
     end

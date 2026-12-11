@@ -155,45 +155,46 @@ function _principal_lower(csc, I::Vector{Int})
     colptr[1] = 1
     for c in Ci; colptr[c+1] += 1; end
     cumsum!(colptr, colptr)
-    SparseMatrixCSC{Float64,Int32}(n, n, colptr, Int32.(Ri), zeros(length(P))), P
+    SparseMatrixCSC{eltype(csc),Int32}(n, n, colptr, Int32.(Ri), zeros(eltype(csc), length(P))), P
 end
 
 # A coupling block as (rows, columns, nzval positions, values), in KKT indices.
-const _Coupling = Tuple{Vector{Int},Vector{Int},Vector{Int},Vector{Float64}}
+const _Coupling{T} = Tuple{Vector{Int},Vector{Int},Vector{Int},Vector{T}}
 
 # Work buffers of one part (P or S), so the two sweeps can run on two threads.
-struct _PartBuf
-    tv::Vector{Float64}
-    W1::Matrix{Float64}
-    W2::Matrix{Float64}
-    res::Vector{Float64}       # KKT-length
-    dx::Vector{Float64}        # KKT-length
+struct _PartBuf{T}
+    tv::Vector{T}
+    W1::Matrix{T}
+    W2::Matrix{T}
+    res::Vector{T}             # KKT-length
+    dx::Vector{T}              # KKT-length
     st::Vector{Int}; sz::Vector{Int}   # Schur blocks
 end
-_PartBuf(np, nx, n) = _PartBuf(zeros(np), zeros(nx, nx), zeros(nx, nx), zeros(n), zeros(n),
-    zeros(Int, nx), zeros(Int, nx))
+_PartBuf(::Type{T}, np, nx, n) where {T} = _PartBuf{T}(zeros(T, np), zeros(T, nx, nx),
+    zeros(T, nx, nx), zeros(T, n), zeros(T, n), zeros(Int, nx), zeros(Int, nx))
+_PartBuf(np, nx, n) = _PartBuf(Float64, np, nx, n)
 
 # One part of J_zz: the P blocks, or the S blocks with the tail.  J_zz is block diagonal
 # between the two parts (under :covariance, the Σ rows also read P of their stage:
 # `SweepSolver.cross`), and each part is block bidiagonal in time, swept stage by stage.
-struct _LyapPart
+struct _LyapPart{T}
     v::Vector{UnitRange{Int}}; r::Vector{UnitRange{Int}}   # variables / rows of stage b
     ascending::Bool              # the forward sweep's stage order (S of :cost_to_go: M -> 1)
     tail::Bool                   # the tail s_N comes with this part
     # stage b's rows x the variables of the stage its forward sweep did just before
     # (b - 1 ascending, b + 1 or the tail descending); empty at the first stage
-    c::Vector{_Coupling}
+    c::Vector{_Coupling{T}}
     # the Lyapunov blocks: F read from n^2 entries, kept as its real Schur form T = Z' F Z
     # (T' too: the forward solves read its columns)
     posF::Array{Int,3}
-    Z::Array{Float64,3}; T::Array{Float64,3}; Tt::Array{Float64,3}
+    Z::Array{T,3}; T::Array{T,3}; Tt::Array{T,3}
     # the inverses of the small (<= 4 x 4) systems of T's block pairs, per stage, for the
     # forward (:, 1, b) and the transposed (:, 2, b) solve
-    Mi::Array{Float64,3}
+    Mi::Array{T,3}
     # the F entries of the last Schur forms and their verdicts, per stage (NaN / false:
     # none yet), so that a retry with the same Jacobian keeps them
-    Fv::Array{Float64,3}; Fok::Vector{Bool}
-    buf::_PartBuf
+    Fv::Array{T,3}; Fok::Vector{Bool}
+    buf::_PartBuf{T}
 end
 
 # x = J_part^-1 t at stage b's block (transposed: y = J_part^-T t); t is overwritten
@@ -221,8 +222,8 @@ regularisation goes to the direct fallback), and `sweep_inner` on the
 deterministic-size block (`:blocktridiag` by default).
 `linear_solver = :sweeps`; see the header of `sweeps.jl`.
 """
-mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
-    csc::SparseMatrixCSC{Float64,Int32}
+mutable struct SweepSolver{T<:LinearAlgebra.BlasReal} <: MadNLP.AbstractLinearSolver{T}
+    csc::SparseMatrixCSC{T,Int32}
     L::SweepLayout
     opt::SweepOptions
     logger::MadNLP.MadNLPLogger
@@ -231,21 +232,21 @@ mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
     # products read MadNLP's matrix in place, contiguously
     zy_ptr::Vector{Int32}; zy_pos::Vector{Int32}
     # the two parts of J_zz, P (1) and S + tail (2)
-    parts::NTuple{2,_LyapPart}
+    parts::NTuple{2,_LyapPart{T}}
     # :covariance: Σ rows of stage b x P vars of stage b, and the second part's right-hand side
-    cross::Vector{_Coupling}
-    coupled_rhs::Vector{Float64}
+    cross::Vector{_Coupling{T}}
+    coupled_rhs::Vector{T}
     pr::Vector{Int}; pc::Vector{Int}          # vech pairs (r >= c)
     # the tail block (identity in practice), dense
     tail_p::Matrix{Int}; tail_lu::Any
     # the deterministic-size KKT and its direct solver, created by the first
     # factorisation: MUMPS's analysis reads the values, and an analysis on the zeros
     # MadNLP builds its KKT with delays many more pivots
-    Ky::SparseMatrixCSC{Float64,Int32}; Ky_p::Vector{Int}; inner::Any
+    Ky::SparseMatrixCSC{T,Int32}; Ky_p::Vector{Int}; inner::Any
     inner_type::Any; inner_opt::Any
     # work
-    w::NTuple{8,Vector{Float64}}
-    wy::Vector{Float64}
+    w::NTuple{8,Vector{T}}
+    wy::Vector{T}
     # the fallback: the direct solver on the full KKT (sweep_fallback_solver), created on first
     # use; `always_direct`: the P/S blocks failed the structural check, so it takes every
     # factorisation; `mode_direct`: it decides the current one
@@ -255,12 +256,12 @@ mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
     # nonzero there is a dual regularisation); work
     wend::Vector{Int32}
     cdp::Vector{Int}; dualreg::Bool; negcurv::Bool
-    pw::NTuple{8,Vector{Float64}}
+    pw::NTuple{8,Vector{T}}
     # the products, threaded as gathers: W's strictly lower entries by row (row i left
     # of the diagonal) and J_zy by z row, their values copied at each factorisation;
     # loop chunks balanced by entries
-    wu_ptr::Vector{Int32}; wu_col::Vector{Int32}; wu_pos::Vector{Int32}; wu_val::Vector{Float64}
-    zr_ptr::Vector{Int32}; zr_col::Vector{Int32}; zr_pos::Vector{Int32}; zr_val::Vector{Float64}
+    wu_ptr::Vector{Int32}; wu_col::Vector{Int32}; wu_pos::Vector{Int32}; wu_val::Vector{T}
+    zr_ptr::Vector{Int32}; zr_col::Vector{Int32}; zr_pos::Vector{Int32}; zr_val::Vector{T}
     chW::Vector{Int}; chJ::Vector{Int}; chZY::Vector{Int}; chZr::Vector{Int}
     cnt::_SweepCounts                     # statistics (`sweep_stats`)
     # M's own shift of H_yy (`sweep_mreg`): the y variables' diagonal in Ky, and the
@@ -274,14 +275,14 @@ mutable struct SweepSolver <: MadNLP.AbstractLinearSolver{Float64}
     # iterative refinement (`_KMul`); built at its first use
     kmul::Any
     # the Schur work spaces of the factorisation, one per chunk of stages
-    schurws::Vector{_SchurWork}
+    schurws::Vector{_SchurWork{T}}
     # _zpipe!: stages finished by the leading sweep
     pipe::Threads.Atomic{Int}
-    cpl::Any                             # noise_order = 1: the stages' coupled blocks (_Coupled), or nothing
+    cpl::Any                             # noise_order = 1: the stages' coupled blocks (_Coupled{T}), or nothing
 end
 
-function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
-    opt::SweepOptions=SweepOptions(), logger=MadNLP.MadNLPLogger())
+function SweepSolver(csc::SparseMatrixCSC{T,Int32};
+    opt::SweepOptions=SweepOptions(), logger=MadNLP.MadNLPLogger()) where {T<:LinearAlgebra.BlasReal}
     L = opt.sweep_layout
     L === nothing && error("linear_solver = :sweeps needs the KKT layout, which " *
                            "build_solver / solve set from the Engine; it cannot be " *
@@ -336,16 +337,16 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     zy_ptr, zy_pos = _colpos(csc, Zc, Yv)
 
     # couplings, per stage
-    sub(rows, cols) = (rr = _entries(csc, rows, cols); (rr[1], rr[2], rr[3], zeros(length(rr[3]))))::_Coupling
-    empty4() = (Int[], Int[], Int[], Float64[])::_Coupling
-    cP = _Coupling[b == 1 || isempty(L.vP) ? empty4() : sub(L.rP[b], L.vP[b-1]) for b in 1:M]
+    sub(rows, cols) = (rr = _entries(csc, rows, cols); (rr[1], rr[2], rr[3], zeros(T, length(rr[3]))))::_Coupling{T}
+    empty4() = (Int[], Int[], Int[], T[])::_Coupling{T}
+    cP = _Coupling{T}[b == 1 || isempty(L.vP) ? empty4() : sub(L.rP[b], L.vP[b-1]) for b in 1:M]
     # S rows of b x S vars of b-1 (:covariance) or of b+1 (the tail at b = M)
-    cS = _Coupling[isempty(L.vS) ? empty4() :
+    cS = _Coupling{T}[isempty(L.vS) ? empty4() :
                    L.covariance ? (b > 1 ? sub(L.rS[b], L.vS[b-1]) : empty4()) :
                    b < M ? sub(L.rS[b], L.vS[b+1]) : (isempty(L.vT) ? empty4() : sub(L.rS[b], L.vT))
                    for b in 1:M]
 
-    cross = L.covariance ? [sub(L.rS[b], L.vP[b]) for b in 1:M] : _Coupling[]
+    cross = L.covariance ? _Coupling{T}[sub(L.rS[b], L.vP[b]) for b in 1:M] : _Coupling{T}[]
 
     # positions of F's entries: F_ik = B[(i,k),(k,k)] (i != k), F_kk = B[(k,k),(k,k)]/2
     prs = [(r, c) for c in 1:nx for r in c:nx]
@@ -372,8 +373,8 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     # the two parts
     function mkpart(v, r, asc, tail, c, posF)
         m = size(posF, 3)
-        _LyapPart(v, r, asc, tail, c, posF, zeros(nx, nx, m), zeros(nx, nx, m), zeros(nx, nx, m),
-            zeros(2nx * (nx + 2), 2, m), fill(NaN, nx, nx, m), fill(false, m), _PartBuf(np, nx, n))
+        _LyapPart{T}(v, r, asc, tail, c, posF, zeros(T, nx, nx, m), zeros(T, nx, nx, m), zeros(T, nx, nx, m),
+            zeros(T, 2nx * (nx + 2), 2, m), fill(T(NaN), nx, nx, m), fill(false, m), _PartBuf(T, np, nx, n))
     end
     parts = (mkpart(L.vP, L.rP, true, false, cP, posFP),
              mkpart(L.vS, L.rS, L.covariance, !isempty(L.vT), cS, posFS))
@@ -390,7 +391,7 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     Ky, Ky_p = _principal_lower(csc, Iy)
     kyd = [_findpos(Ky, j, j) for j in eachindex(Yv)]
     all(>(0), kyd) || error("sweeps: a y variable has no diagonal entry in the KKT")
-    itype, iopt = _inner_solver(opt)
+    itype, iopt = _inner_solver(opt, T)
     _fallback_solver(opt)   # validate sweep_fallback_solver eagerly at setup
 
     # the products' row indexes: W's strictly lower entries, and J_zy by z row
@@ -413,20 +414,20 @@ function SweepSolver(csc::SparseMatrixCSC{Float64,Int32};
     chZY = _balanced([Int(zy_ptr[jj+1] - zy_ptr[jj]) + 1 for jj in eachindex(Yv)], nch)
     chZr = _balanced([Int(zr_ptr[t+1] - zr_ptr[t]) + 1 for t in eachindex(Zc)], nch)
 
-    S = SweepSolver(csc, L, opt, logger, Zv, Zc, Yv, Yc, Iy,
-        zy_ptr, zy_pos, parts, cross, zeros(L.covariance ? n : 0),
+    S = SweepSolver{T}(csc, L, opt, logger, Zv, Zc, Yv, Yc, Iy,
+        zy_ptr, zy_pos, parts, cross, zeros(T, L.covariance ? n : 0),
         first.(prs), last.(prs), tail_p, nothing,
         Ky, Ky_p, nothing, itype, iopt,
-        ntuple(_ -> zeros(n), 8), zeros(length(Iy)),
+        ntuple(_ -> zeros(T, n), 8), zeros(T, length(Iy)),
         nothing, 0, -1, false, false,
         wend, cdp, false, false,
-        ntuple(_ -> zeros(n), 8),
-        wu_ptr, wu_col, wu_pos, zeros(length(wu_pos)),
-        zr_ptr, zr_col, zr_pos, zeros(length(zr_pos)),
+        ntuple(_ -> zeros(T, n), 8),
+        wu_ptr, wu_col, wu_pos, zeros(T, length(wu_pos)),
+        zr_ptr, zr_col, zr_pos, zeros(T, length(zr_pos)),
         chW, chJ, chZY, chZr, _SweepCounts(),
         kyd, 0.0, 0.0,
         zeros(max(length(chW), length(chJ))), nothing, nothing,
-        _SchurWork[], Threads.Atomic{Int}(0), nothing)
+        _SchurWork{T}[], Threads.Atomic{Int}(0), nothing)
     L.coupled && (S.cpl = _Coupled(S))
     S
 end
@@ -455,9 +456,15 @@ end
 
 # The deterministic-size KKT's solver: its type and options (the package's defaults
 # for that solver, then sweep_inner_opts).
-function _inner_solver(opt::SweepOptions)
+function _inner_solver(opt::SweepOptions, ::Type{T}=Float64) where {T}
     sel = opt.sweep_inner
-    (sel === :auto || sel === nothing) && (sel = :blocktridiag)
+    if sel === :auto || sel === nothing
+        sel = T === Float64 ? :blocktridiag : _default_sparse_solver()
+    elseif (sel === :blocktridiag || sel === BlockTridiagSolver) && T !== Float64
+        throw(ArgumentError(
+            "sweep_inner = :blocktridiag only supports Float64 (got $T); " *
+            "use :auto, :mumps, or an HSL solver"))
+    end
     _solver_and_options(sel, opt.sweep_inner_opts)
 end
 function _fallback_solver(opt::SweepOptions)
@@ -576,7 +583,7 @@ MadNLP.introduce(S::SweepSolver) = "sweeps (P/S by Lyapunov sweeps, projected PC
     (S.inner === nothing ? string(nameof(S.inner_type)) : MadNLP.introduce(S.inner)) * ")"
 MadNLP.input_type(::Type{SweepSolver}) = :csc
 MadNLP.default_options(::Type{SweepSolver}) = SweepOptions()
-MadNLP.is_supported(::Type{SweepSolver}, ::Type{Float64}) = true
+MadNLP.is_supported(::Type{SweepSolver}, ::Type{T}) where {T<:Union{Float32,Float64}} = true
 if isdefined(MadNLP, :create_linear_solver)
     MadNLP.create_linear_solver(::Type{SweepSolver}, csc::SparseMatrixCSC; kwargs...) =
         SweepSolver(csc; kwargs...)

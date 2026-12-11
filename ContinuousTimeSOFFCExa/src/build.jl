@@ -145,22 +145,25 @@ matrix.
 """
 function build_node_code(prob::AbstractOptimalControlProblem;
     verbose::Bool=false, codegen::Symbol=:rgf,
+    eltype::Type{<:AbstractFloat}=Float64,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
 
     # Every NodeCode carries its provenance, including code traced without a cache.
     trace_key = compute_trace_key(prob)
     key = use_cache ? compute_cache_key(prob, trace_key) : nothing
     if use_cache
-        hit = get(_SESSION_CODE, (key, codegen), nothing)
+        hit = get(_SESSION_CODE, (key, codegen, eltype), nothing)
         if hit !== nothing
             verbose && (println("  [session hit] reusing compiled node code for ",
-                prob.data.problem_name, " :", kind_of(prob), " (codegen = :", codegen, ")");
+                prob.data.problem_name, " :", kind_of(prob),
+                " (codegen = :", codegen, ", eltype = ", eltype, ")");
                 flush(stdout))
             return hit
         end
         cached_ast = load_cached_node_ast(prob; cache_dir=cache_dir, verbose=verbose, key=key)
         cached_ast !== nothing &&
-            return _SESSION_CODE[(key, codegen)] = materialize_node_code(cached_ast, key.trace; codegen=codegen)
+            return _SESSION_CODE[(key, codegen, eltype)] = materialize_node_code(
+                cached_ast, key.trace; codegen=codegen, eltype=eltype)
     end
 
     d = prob.data
@@ -526,8 +529,8 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     times = (defining=t_def, moments=t_mom, jacobian=t_jac, hessian=t_hess, codegen=t_gen)
     ast = NodeAST(layout, res_expr, jac_expr, hes_expr, tail_ast, obj_ast, times)
 
-    cd = materialize_node_code(ast, trace_key; codegen=codegen)
+    cd = materialize_node_code(ast, trace_key; codegen=codegen, eltype=eltype)
     use_cache || return cd
     save_cached_node_ast(prob, ast; cache_dir=cache_dir, verbose=verbose, key=key)
-    _SESSION_CODE[(key, codegen)] = cd
+    _SESSION_CODE[(key, codegen, eltype)] = cd
 end

@@ -24,7 +24,7 @@ which store it in `x.backend`; `solve!(x, backend)` replaces it.
 | Field | Values | Description |
 |-------|--------|-------------|
 | `optim` | `:ipopt`, `:madnlp`, `:uno` | NLP solver |
-| `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
+| `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only), `:accelerate` (MadNLP ≥ 0.12 on macOS, `using AppleAccelerate`) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
 | `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-node helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
 | `discretization` | `:euler_implicit`, `:euler`, `:trapz`, `:gausslegendre`, `:gaussradau` (L-stable forward), `:gaussradau_backward` (L-stable backward, for a stiff terminal S) | Time discretization of the NLP. A problem is built on the grid of its backend; `solve!` with a backend of another discretization re-grids it (the current guess or solution is interpolated). |
 | `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`ocp.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
@@ -54,7 +54,7 @@ JuMPBackend(b::JuMPBackend; kw...) =
         discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
 
 """
-    ExaBackend(; linear_solver=:mumps, device=nothing, eval_on=:auto,
+    ExaBackend(; linear_solver=:auto, device=nothing, eval_on=:auto, eltype=nothing,
                formulation=:cost_to_go, noise_order=0, cross_terms=false, kwargs=(;))
 
 Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
@@ -64,9 +64,10 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `linear_solver` | MadNLP linear solver symbol: `:mumps`; `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (GPU, `using CUDA, MadNLPGPU` loaded first) |
+| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`); `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
+| `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
 | `formulation` | SOFFC only. `:cost_to_go` (default) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Under `noise_order = 0` the two formulations have the same optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields. |
 | `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
@@ -85,18 +86,21 @@ tolerance.
 `ExaBackend(b; kw...)` copies `b` with some fields changed.
 """
 Base.@kwdef struct ExaBackend <: AbstractBackend
-    linear_solver::Symbol = :mumps
+    linear_solver::Symbol = :auto
     device::Any = nothing
     eval_on::Symbol = :auto
+    eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing
     formulation::Symbol = :cost_to_go
     noise_order::Int = 0
     cross_terms::Bool = false
     kwargs::NamedTuple = (;)
 end
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
-    ExaBackend(linear_solver, device, eval_on, formulation, noise_order, false, kwargs)
+    ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
+ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
+    ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
 ExaBackend(b::ExaBackend; kw...) =
-    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on,
+    ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
         formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs, kw...)
 
 # Error of a solve with a backend whose package extension is not loaded (the
@@ -132,8 +136,12 @@ end
 function _madnlp_linear_solver(s::Symbol)
     s === :mumps && return MadNLP.MumpsSolver
     s === :umfpack && return MadNLP.UmfpackSolver
+    if s === :accelerate
+        isdefined(MadNLP, :AccelerateSolver) && return MadNLP.AccelerateSolver
+        error("linear_solver = :accelerate requires MadNLP >= 0.12 and `using AppleAccelerate`.")
+    end
     s in HSL_SOLVERS && return _madnlp_hsl_solver(Val(s))
-    error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, or one of $(HSL_SOLVERS)).")
+    error("Unknown MadNLP linear_solver :$s (expected :mumps, :umfpack, :accelerate, or one of $(HSL_SOLVERS)).")
 end
 
 # Solver-specific MadNLP options; for MadNLP <= 0.11 the :ma97 method lives in ext/MadNLPHSLExt.jl.

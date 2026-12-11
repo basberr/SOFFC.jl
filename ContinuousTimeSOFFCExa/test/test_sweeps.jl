@@ -402,10 +402,13 @@ end
     let prob = build_det(21)
         su = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseUnreducedKKTSystem, tol=1e-8)
         @test su.status == :SOLVE_SUCCEEDED
-        sc = solve(prob; linear_solver=:sweeps, kkt_system=MadNLP.SparseCondensedKKTSystem,
-            equality_treatment=MadNLP.RelaxEquality, bound_relax_factor=1e-8,
-            inertia_correction_method=MadNLP.InertiaFree, tol=1e-6)
-        @test sc.status == :SOLVE_SUCCEEDED
+        # Exercise MUMPS even when :sweeps routes to a licensed HSL solver.
+        for ls in (:sweeps, :mumps)
+            sc = solve(prob; linear_solver=ls, kkt_system=MadNLP.SparseCondensedKKTSystem,
+                equality_treatment=MadNLP.RelaxEquality, bound_relax_factor=1e-8,
+                inertia_correction_method=MadNLP.InertiaFree, tol=1e-6)
+            @test sc.status == :SOLVE_SUCCEEDED
+        end
         for ks in (MadNLP.SparseCondensedKKTSystem, MadNLP.SparseUnreducedKKTSystem)
             @test_throws ArgumentError build_solver(prob; linear_solver=:blocktridiag, kkt_system=ks)
         end
