@@ -222,7 +222,7 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     # widens it (see `_envelope_diag`).
     if autoscale ∉ (false, :none, :off, nothing) || scale_P !== nothing || scale_S !== nothing
         autoscale!(e; target=autoscale, scale_P=scale_P, scale_S=scale_S,
-            P_guess=pg, S_guess=sg, Σ_guess=Σg)
+            P_guess=pg, S_guess=sg, Σ_guess=Σg, x_guess=xg, u_guess=ug)
     end
     # gain_start = :recursion replaces the gains anyway: a start outside the closed-loop
     # domain (an unconverged solution's gains) is built with its gains shrunk instead,
@@ -285,6 +285,10 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     end
     ls = linear_solver isa Symbol ? _ls(linear_solver) : linear_solver
     lsym = linear_solver isa Symbol ? linear_solver : nothing
+    condensed_preset = isdefined(MadNLP, :CondensedPreset) &&
+        get(kwargs, :preset, nothing) === MadNLP.CondensedPreset
+    kkt_sys = get(kwargs, :kkt_system,
+        condensed_preset ? MadNLP.SparseCondensedKKTSystem : MadNLP.SparseKKTSystem)
     if ls === SweepSolver
         if nlp_scaling
             @warn("linear_solver = :sweeps needs nlp_scaling = false: " *
@@ -303,7 +307,6 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
         # With no moment variables, solve the deterministic KKT directly.
         # Alternate KKT layouts need a sparse solver.
         if !e.hasP
-            kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
             fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
             eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
             bt_ok = _eltype(e) === Float64 &&
@@ -318,7 +321,6 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
         _eltype(e) === Float64 || throw(ArgumentError(
             "linear_solver = :blocktridiag only supports Float64 (got $(_eltype(e))); " *
             "use :mumps or an HSL solver instead."))
-        kkt_sys = get(kwargs, :kkt_system, MadNLP.SparseKKTSystem)
         kkt_sys === MadNLP.SparseKKTSystem || throw(ArgumentError(
             "linear_solver = :blocktridiag requires the default SparseKKTSystem " *
             "(got kkt_system = $kkt_sys); use :mumps or an HSL solver instead."))
@@ -364,7 +366,14 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
         :acceptable_tol => acc_tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
         :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
-    ls === MadNLP.MumpsSolver && merge!(opts, _MUMPS_DEFAULTS)
+    if ls === MadNLP.MumpsSolver
+        merge!(opts, _MUMPS_DEFAULTS)
+        if kkt_sys === MadNLP.SparseCondensedKKTSystem
+            # MadNLP constructs the condensed matrix's sparsity before filling its values.
+            # Disable value-based matching during MUMPS analysis of that pattern.
+            opts[:mumps_permuting_scaling] = 0
+        end
+    end
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
     use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
     ls === BlockTridiagSolver && (opts[:sweep_layout] = sweep_layout(e))

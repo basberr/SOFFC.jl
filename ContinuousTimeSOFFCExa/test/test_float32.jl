@@ -54,7 +54,8 @@
         for ls in (:mumps, :sweeps)
             sol32 = solve(prob; eltype=Float32, autoscale=true, linear_solver=ls,
                 max_iter=200, print_level=MadNLP.ERROR)
-            @test sol32.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
+            @test sol32.status === :SOLVE_SUCCEEDED
+            @test any(!=(1.0), scales_P(sol32.engine))
             @test isapprox(sol32.objective, sol64.objective; rtol=1e-3)
         end
     end
