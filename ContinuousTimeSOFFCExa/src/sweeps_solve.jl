@@ -223,9 +223,8 @@ end
 # ---- the solve ---------------------------------------------------------------
 
 function MadNLP.solve_linear_system!(S::SweepSolver{T}, x::Vector{T}) where {T}
-    # K's inertia is already proven wrong for this factorisation: MadNLP's
-    # refinement calls again on the same matrix, and each would fail the same way
-    S.negcurv && (fill!(x, zero(T)); return x)
+    # Reject refinement passes on an already rejected factorisation.
+    S.rejected && (fill!(x, zero(T)); return x)
     S.mode_direct && return MadNLP.solve_linear_system!(S.full, x)
     rhs = S.opt.sweep_fallback ? copy(x) : x
     nit0 = S.cnt.nit
@@ -249,10 +248,19 @@ function MadNLP.solve_linear_system!(S::SweepSolver{T}, x::Vector{T}) where {T}
                  "$(res / (min(nx_, 1e6 * nb) + nb))")
     end
     _vlog(S, "solve $(S.cnt.nsolve): PCG $(status), $(S.cnt.nit - nit0) iterations")
+    # Only the Newton RHS can request a retry, never a refinement or SOC.
+    status === :negcurv || (S.mreg.trial = false)
     status === :converged && return x
+    if status === :retry
+        S.cnt.nretry += 1
+        S.mreg = _SweepRegularization(local_shift=false)
+        S.rejected = true
+        fill!(x, zero(T))
+        return x
+    end
     if status === :negcurv
         # the reduced Hessian of K is not positive definite: K's inertia is wrong
-        S.negcurv = true
+        S.rejected = true
         S.cnt.nnegcurv += 1
         fill!(x, 0.0)                     # fail the solve: MadNLP increases delta_w
         return x
@@ -270,7 +278,7 @@ function MadNLP.solve_linear_system!(S::SweepSolver{T}, x::Vector{T}) where {T}
         return MadNLP.solve_linear_system!(F, x)
     end
     # wrong inertia: fail this solve and every later one on this matrix, MadNLP regularises
-    S.negcurv = true
+    S.rejected = true
     fill!(x, 0.0)
     x
 end

@@ -177,7 +177,7 @@ for the linear residual ratio.
 | `sweep_fallback_order` | `:structural` | its pivot order, with MA97: `:structural` (each row with its own variable, the stages by nested dissection in time) or `:solver` (MA97's own METIS) |
 | `sweep_reduced_regularization` | `true` | apply the inertia-correction shift `δ_w` to the `y` variables only. With `false`, apply MadNLP's default shift to every primal variable. |
 | `sweep_gain_regularization` | `0.0` | add a nonnegative diagonal shift to the scaled covariance gain variables in each Newton system. The solver evaluates convergence with the original objective and constraints. |
-| `sweep_mreg` | `true` | the preconditioner shifts `H_yy` itself when it is not definite on the null space of `J_yy`, instead of reporting a wrong inertia to MadNLP (see below) |
+| `sweep_mreg` | `:auto` | adapt between MadNLP's inertia correction and a local shift of the preconditioner. Use `true` for local shifts or `false` to always pass the inner inertia to MadNLP. |
 | `sweep_threads` | `0` | threads of the solver's parallel loops; `0` = all of Julia's |
 | `sweep_pipeline` | `true` | `:covariance`: the P and Σ sweeps of each `J_zz` solve run pipelined on two threads, the Σ sweep one stage behind (bit-identical) |
 | `sweep_check_inertia` | `false` | diagnostic: compare each inertia verdict with the fallback direct solver's true inertia (MA97 with licensed HSL, MUMPS otherwise; slow) |
@@ -234,21 +234,45 @@ bound duals.
 
 **Choosing who regularises the system.** Smooth control saturation can make
 `H_yy` indefinite on the null space of `J_yy` even when the moment curvature
-keeps the full reduced Hessian positive definite. With `sweep_mreg=true`
-(the default), the preconditioner shifts its own `H_yy` along Ipopt's ladder
-of trial shifts. PCG still operates on MadNLP's original KKT matrix. MadNLP
-can apply its own regularisation if PCG detects negative curvature.
+keeps the full reduced Hessian positive definite. The default
+`sweep_mreg=:auto` starts by letting MadNLP handle an indefinite inner
+block. This often saves work on the arm examples. If the inner inertia
+is too pessimistic, the Newton steps can become too small to restore
+feasibility, as in the double cart-pole swing-up.
+
+The automatic rule tracks consecutive steps in which the preconditioner
+passed an indefinite inner block to MadNLP and the line search accepted
+at least 90% of the step. Halving the overall KKT error restarts the
+count. After eight such steps, the solver enables local shifts if primal
+infeasibility exceeds both dual infeasibility and complementarity by a
+factor of ten. A new solve starts with fresh history.
+
+If the preconditioned residual norm still exceeds 1% of its initial value
+after 64 PCG iterations on a Newton step, the automatic rule asks MadNLP
+for another regularisation and returns to using the unshifted inner
+inertia. This can happen once per Newton step, only if `sweep_maxit > 64`.
+The retry uses the usual residual targets and the full iteration budget.
+`sweep_stats` reports the number of delegated factorisations (`delegated`),
+switches from stalled steps (`recoveries`) and early retries (`pcg_retries`).
+These thresholds are experimental. Check the objective and residuals as
+well as the work counts.
+
+With `sweep_mreg=true`, the preconditioner shifts its own `H_yy` along
+Ipopt's ladder of trial shifts. PCG still operates on MadNLP's original
+KKT matrix. MadNLP can apply its own regularisation if PCG detects negative
+curvature. The automatic rule keeps this behaviour for coupled first-order
+noise, inertia-free and inertia-ignoring correction, and the quality
+function barrier update. Some of these paths solve without an inertia check.
+When MadNLP rebuilds the diagonal outside the regular phase, the solver
+also resumes local shifts as a precaution. These resets do not increment
+`recoveries`.
 
 With `sweep_mreg=false`, MadNLP's inertia-based method sees the unshifted
 inner inertia and can regularise the Newton system before starting PCG.
-This can save many Krylov iterations when the full system also needs a
-shift. It can also slow or stall convergence when the inner inertia gives
-an overly conservative estimate, as in the double cart-pole swing-up.
-Compare the final residuals and objective as well as iteration counts when
-trying this option. Keep `sweep_mreg=true` with `MadNLP.InertiaFree` or
-`MadNLP.InertiaIgnore`. These methods skip the inertia check before the
-solve, so an indefinite preconditioner can cause PCG breakdown and a full
-direct factorisation.
+Both fixed settings disable automatic switching and early PCG retries.
+Avoid `false` with `MadNLP.InertiaFree` or `MadNLP.InertiaIgnore` because
+an indefinite preconditioner can cause PCG breakdown and a full direct
+factorisation.
 
 **What the curvature test cannot see.** CG only meets the directions its right-hand side
 excites: it can converge on a `K` whose reduced Hessian has a negative direction.

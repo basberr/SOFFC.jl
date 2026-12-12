@@ -7,7 +7,8 @@
 
 using SparseArrays
 
-const MADNLP_RULE = (; sweep_reduced_regularization=false, sweep_dual_init=:madnlp)
+const MADNLP_RULE = (; sweep_reduced_regularization=false, sweep_dual_init=:madnlp,
+    sweep_mreg=true)
 
 solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e-8,
     print_level=MadNLP.ERROR, kw...)
@@ -56,6 +57,37 @@ solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e
     restarted = solve_with(prob, :sweeps; warm=warm_state(sol))
     @test restarted.status === :SOLVE_SUCCEEDED
     @test sweep_stats(restarted.engine).dual_init === nothing
+end
+
+@testset "sweeps adaptive regularization" begin
+    cte = ContinuousTimeSOFFCExa
+    @test_throws ArgumentError build_solver(build_soffc(11); linear_solver=:sweeps,
+        sweep_mreg=:invalid)
+    m = cte._SweepRegularization()
+    @test m.local_shift && !m.trial
+    cte._advance_mreg!(m, 0, 0., 1., 0.01, 0.)
+    @test !m.local_shift && m.trial
+    # A short step, a large improvement, or no delegated correction
+    # breaks the streak. One step can include several factorisations.
+    for (alpha, pr, delegated) in ((0.1, 1., true), (1., 0.1, true), (1., 1., false))
+        m.stalled = 7
+        m.delegated = delegated
+        cte._advance_mreg!(m, 1, alpha, pr, 0.01, 0.)
+        @test !m.local_shift && m.stalled == 0
+    end
+    for k in 1:8
+        m.delegated = true
+        cte._advance_mreg!(m, k, 1., 1., 0.01, 0.)
+        @test m.local_shift == (k == 8)
+        @test !m.delegated
+    end
+    # A new solve on the same engine starts with a fresh history.
+    cte._advance_mreg!(m, 0, 0., 1., 1., 0.)
+    @test !m.local_shift && m.stalled == 0
+    m.stalled = 7
+    m.delegated = true
+    cte._advance_mreg!(m, 1, 1., 1., 1., 0.)
+    @test !m.local_shift
 end
 
 @testset "sweeps: same iterates as MUMPS" begin
@@ -112,6 +144,11 @@ end
     stats = sweep_stats(unshifted.engine)
     @test stats.m_shifts == 0
     @test stats.fallbacks == stats.direct_factorizations == 0
+    @test stats.delegated == stats.recoveries == stats.pcg_retries == 0
+    automatic = solve_with(mk(), :sweeps; max_iter=300)
+    @test automatic.status === :SOLVE_SUCCEEDED
+    @test automatic.objective ≈ ref.objective rtol=1e-8
+    @test sweep_stats(automatic.engine).delegated > 0
 
     # inertia-free: no inertia needed; its dual regularisation is turned off for
     # :sweeps (otherwise the direct fallback at every factorisation), unless set explicitly
@@ -122,6 +159,8 @@ end
     @test sf.engine.cache[].solver.opt.jacobian_regularization_value == 0.0
     sfs = sweep_stats(sf.engine)
     @test sfs.fallbacks == 0
+    @test sfs.delegated == sfs.pcg_retries == 0
+    @test sfs.m_shifts > 0
     ips = build_solver(mk(); linear_solver=:sweeps, ifree..., jacobian_regularization_value=1e-9)
     @test ips.opt.jacobian_regularization_value == 1e-9
 end

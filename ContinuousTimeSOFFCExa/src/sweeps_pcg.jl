@@ -131,8 +131,8 @@ Projected PCG (Gould, Hribar and Nocedal 2001, with residual update) on
 `[W J'; J 0] [x; y] = [c; d]`, preconditioned by `M` (`_precond!`), whose Jacobian
 is exact.  `b` holds `[c; d]` and receives `[x; y]`.  Returns `:converged`,
 `:negcurv` (a direction with `p'Wp <= 0`: the reduced Hessian is not positive
-definite), `:maxit` or `:breakdown` (the preconditioner is not positive definite
-on the null space).
+definite), `:retry` (poor progress on a trial), `:maxit` or `:breakdown` (the
+preconditioner is not positive definite on the null space).
 """
 function _ppcg!(S::SweepSolver{T}, b::Vector{T}) where {T}
     nv, n = S.L.nvar, S.L.n
@@ -198,6 +198,13 @@ function _ppcg!(S::SweepSolver{T}, b::Vector{T}) where {T}
                     end
                 elseif ρn <= ppcg_floor^2 * ρ0 || _ppcg_accepts!(S, b, x, r, ysum, nb, target)
                     status = :converged
+                    break
+                end
+                # A single early retry for a stalled Newton solve. The hard
+                # limit and all convergence tests still apply to the retry.
+                # ρ is the squared preconditioned norm, so 1e-4 tests 1%.
+                if k == 64 && k < maxit && S.mreg.trial && ρn > 1e-4 * ρ0
+                    status = :retry
                     break
                 end
                 β = ρn / ρ

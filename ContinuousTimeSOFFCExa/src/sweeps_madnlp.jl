@@ -113,6 +113,51 @@ end
 
 const _SweepKKT = MadNLP.SparseKKTSystem{<:Any,<:Any,<:Any,<:Any,<:SweepSolver}
 
+# Track accepted Newton steps, not the multiple factorisations within each
+# step. Small line-search steps can reflect active bounds. Only count a
+# stall if nearly full, repeatedly regularised steps fail to halve the KKT
+# error. A large primal/dual imbalance then suggests the inner inertia was
+# too pessimistic about the curvature contributed by the moments.
+function _advance_mreg!(m::_SweepRegularization, k, alpha, primal, dual, compl)
+    err = max(primal, dual, compl)
+    if k == 0
+        m.local_shift = false
+        m.stalled = 0
+        m.reference = err
+    elseif !m.local_shift
+        if !m.delegated || alpha < 0.9 || err < m.reference / 2
+            m.stalled = 0
+            m.reference = err
+        else
+            m.stalled += 1
+            m.local_shift = m.stalled >= 8 && primal > 10 * max(dual, compl)
+        end
+    end
+    m.delegated = false
+    m.trial = true
+end
+
+function _update_mreg!(S, solver)
+    S.opt.sweep_mreg === :auto || return
+    # Some MadNLP paths solve without first checking inertia. Keep the
+    # fixed local shift there and for coupled first-order noise.
+    if S.L.coupled || !(MadNLP.get_inertia_corrector(solver) isa MadNLP.InertiaBased) ||
+       MadNLP.get_status(solver) != MadNLP.REGULAR ||
+       MadNLP.get_opt(solver).barrier isa MadNLP.QualityFunctionUpdate
+        S.mreg = _SweepRegularization()
+        return
+    end
+    k = MadNLP.get_cnt(solver).k
+    m = S.mreg
+    shifted = m.local_shift
+    _advance_mreg!(m, k, MadNLP.get_alpha(solver), MadNLP.get_inf_pr(solver),
+        MadNLP.get_inf_du(solver), MadNLP.get_inf_compl(solver))
+    if !shifted && m.local_shift
+        S.cnt.nrecover += 1
+        _vlog(S, "iteration $k: stalled inertia correction, enabling local shifts")
+    end
+end
+
 # Dampen weak gain directions in the Newton system. Updating both diagonals
 # gives the KKT factorisation and MadNLP's refinement product the same shift.
 function MadNLP.set_aug_diagonal!(kkt::_SweepKKT, solver::MadNLP.AbstractMadNLPSolver{T}) where {T}
@@ -120,6 +165,7 @@ function MadNLP.set_aug_diagonal!(kkt::_SweepKKT, solver::MadNLP.AbstractMadNLPS
         Tuple{MadNLP.AbstractKKTSystem{T},MadNLP.AbstractMadNLPSolver{T}},
         kkt, solver)
     S = kkt.linear_solver
+    _update_mreg!(S, solver)
     shift = T(S.opt.sweep_gain_regularization)
     iszero(shift) && return
     L = S.L

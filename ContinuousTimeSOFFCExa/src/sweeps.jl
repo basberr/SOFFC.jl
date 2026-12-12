@@ -92,8 +92,7 @@ Base.@kwdef mutable struct SweepOptions <: MadNLP.AbstractOptions
     sweep_pairing::Any = nothing         # set by build_solver: the KKT's structural pairing (KKTPairing)
     sweep_check_inertia::Bool = false    # diagnostic: compare PCG's verdict with MUMPS's true inertia
     sweep_verbose::Bool = false          # diagnostic: one line per factorisation and per solve
-    sweep_mreg::Bool = true              # M shifts H_yy itself when it is not definite on the
-                                         # null space of J_yy, instead of reporting it to MadNLP
+    sweep_mreg::Union{Bool,Symbol} = :auto  # true shifts H_yy locally, false delegates to MadNLP
     sweep_gain_regularization::Float64 = 0.0    # Newton diagonal shift on the scaled gain columns
     sweep_reduced_regularization::Bool = true    # MadNLP's delta_w on the y variables only (the
                                          # reduced Hessian in y gets delta_w I), not on P/S;
@@ -202,6 +201,17 @@ end
     _lyap!(x, view(p.Z, :, :, b), view(p.T, :, :, b), view(p.Tt, :, :, b),
         view(p.Mi, :, transposed ? 2 : 1, b), t, B, pr, pc, transposed)
 
+# Per-solver history, reset at the first Newton step of each solve. Until
+# MadNLP enters its regular phase keep a definite preconditioner (this
+# includes the initial least-squares solves).
+Base.@kwdef mutable struct _SweepRegularization
+    local_shift::Bool = true
+    delegated::Bool = false
+    stalled::Int = 0
+    reference::Float64 = Inf
+    trial::Bool = false                  # one early PCG retry per Newton step
+end
+
 # The counts of a SweepSolver, which `sweep_stats` reports
 Base.@kwdef mutable struct _SweepCounts
     dual_init::Union{Nothing,NamedTuple} = nothing
@@ -211,6 +221,9 @@ Base.@kwdef mutable struct _SweepCounts
     nnegcurv::Int = 0                     # negative curvature found (a wrong inertia)
     nmaxit::Int = 0                       # fallbacks after sweep_maxit iterations
     nmreg::Int = 0                        # factorisations where M shifted H_yy
+    ndelegate::Int = 0                   # indefinite inner factorisations left to MadNLP
+    nrecover::Int = 0                    # switches to local shifts after stalled Newton steps
+    nretry::Int = 0                      # early PCG exits requesting regularisation
     chk::Dict{Symbol,Int} = Dict{Symbol,Int}()    # sweep_check_inertia
 end
 
@@ -256,7 +269,7 @@ mutable struct SweepSolver{T<:LinearAlgebra.BlasReal} <: MadNLP.AbstractLinearSo
     # ends at wend[j] and J = K[rows, vars] follows; the row-diagonal positions (a
     # nonzero there is a dual regularisation); work
     wend::Vector{Int32}
-    cdp::Vector{Int}; dualreg::Bool; negcurv::Bool
+    cdp::Vector{Int}; dualreg::Bool; rejected::Bool
     pw::NTuple{8,Vector{T}}
     # the products, threaded as gathers: W's strictly lower entries by row (row i left
     # of the diagonal) and J_zy by z row, their values copied at each factorisation;
@@ -264,6 +277,7 @@ mutable struct SweepSolver{T<:LinearAlgebra.BlasReal} <: MadNLP.AbstractLinearSo
     wu_ptr::Vector{Int32}; wu_col::Vector{Int32}; wu_pos::Vector{Int32}; wu_val::Vector{T}
     zr_ptr::Vector{Int32}; zr_col::Vector{Int32}; zr_pos::Vector{Int32}; zr_val::Vector{T}
     chW::Vector{Int}; chJ::Vector{Int}; chZY::Vector{Int}; chZr::Vector{Int}
+    mreg::_SweepRegularization
     cnt::_SweepCounts                     # statistics (`sweep_stats`)
     # M's own shift of H_yy (`sweep_mreg`): the y variables' diagonal in Ky, and the
     # shift of this factorisation and of the last one that needed it
@@ -284,6 +298,8 @@ end
 
 function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     opt::SweepOptions=SweepOptions(), logger=MadNLP.MadNLPLogger()) where {T<:LinearAlgebra.BlasReal}
+    opt.sweep_mreg === :auto || opt.sweep_mreg isa Bool ||
+        throw(ArgumentError("sweep_mreg must be :auto, true or false"))
     L = opt.sweep_layout
     L === nothing && error("linear_solver = :sweeps needs the KKT layout, which " *
                            "build_solver / solve set from the Engine; it cannot be " *
@@ -425,7 +441,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
         ntuple(_ -> zeros(T, n), 8),
         wu_ptr, wu_col, wu_pos, zeros(T, length(wu_pos)),
         zr_ptr, zr_col, zr_pos, zeros(T, length(zr_pos)),
-        chW, chJ, chZY, chZr, _SweepCounts(),
+        chW, chJ, chZY, chZr, _SweepRegularization(), _SweepCounts(),
         kyd, 0.0, 0.0,
         zeros(max(length(chW), length(chJ))), nothing, nothing,
         _SchurWork{T}[], Threads.Atomic{Int}(0), nothing)
@@ -577,7 +593,7 @@ end
 # MadNLP calls `improve!` when its iterative refinement did not converge on our solves:
 # a more stable pivoting of whichever direct factorisation the solve used.
 function MadNLP.improve!(S::SweepSolver)
-    S.negcurv && return false             # the matrix is wrong, not the solve: regularise
+    S.rejected && return false            # request regularisation
     S.mode_direct || S.always_direct ? MadNLP.improve!(_full_solver!(S)) : MadNLP.improve!(S.inner)
 end
 MadNLP.introduce(S::SweepSolver) = "sweeps (P/S by Lyapunov sweeps, projected PCG; deterministic part: " *
@@ -599,8 +615,11 @@ full-KKT direct solver (`maxit_fallbacks` of them after `sweep_maxit` iterations
 the factorisations it made, the inner `:blocktridiag` sparse fallbacks
 (`inner_fallbacks`), the negative-curvature detections (each one a wrong inertia,
 sent back to MadNLP), the factorisations where the preconditioner shifted `H_yy` and
-its last shift, and, under `sweep_check_inertia = true`, how the inertia verdicts
-compared with MUMPS's.  `nothing` for any other linear solver, and for an engine
+its last shift. Under `sweep_mreg=:auto`, `delegated` counts indefinite inner
+factorisations passed to MadNLP, `recoveries` counts switches due to stalled steps
+and `pcg_retries` counts early exits requesting another regularisation.
+With `sweep_check_inertia = true`, the report also compares inertia verdicts
+with MUMPS. Returns `nothing` for any other linear solver and for an engine
 that has not been solved yet. `dual_init` records the adjoint's acceptance,
 stationarity norms before and after the correction (excluding bound terms),
 and multiplier magnitude, or `nothing` when no adjoint was attempted.
@@ -611,6 +630,7 @@ function sweep_stats(S::SweepSolver)
     (; solves=c.nsolve, iterations=c.nit, per_solve=c.nsolve == 0 ? 0.0 : round(c.nit / c.nsolve; digits=1),
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
         direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,
+        delegated=c.ndelegate, recoveries=c.nrecover, pcg_retries=c.nretry,
         negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk), dual_init=c.dual_init)
 end

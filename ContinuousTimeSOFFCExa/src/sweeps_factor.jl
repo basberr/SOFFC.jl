@@ -98,7 +98,7 @@ end
 function MadNLP.factorize!(S::SweepSolver)
     S.epoch += 1
     S.epoch == 1 && _check_lyapunov!(S)
-    S.negcurv = false
+    S.rejected = false
     if S.always_direct
         S.mode_direct = true
         S.cnt.ndirect += 1
@@ -210,10 +210,15 @@ end
 function _factorize_inner!(S::SweepSolver)
     S.dM = 0.0
     MadNLP.factorize!(S.inner)
-    S.opt.sweep_mreg || return
+    S.opt.sweep_mreg === false && return
     ny = length(S.Yv)
     p, z, _ = MadNLP.inertia(S.inner)
     (z == 0 && p < ny) || return
+    if S.opt.sweep_mreg === :auto && !S.mreg.local_shift
+        S.mreg.delegated = true
+        S.cnt.ndelegate += 1
+        return
+    end
     nz, kyd = S.Ky.nzval, S.kyd
     base = nz[kyd]
     d = S.dM_last == 0 ? _MREG_FIRST : max(_MREG_MIN, _MREG_DEC * S.dM_last)
