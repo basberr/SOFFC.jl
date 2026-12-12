@@ -58,9 +58,12 @@ function _sweep_t!(y, S::SweepSolver, p::_LyapPart, d, B::_PartBuf; pre=nothing,
         done === nothing || (done[] = i)
     end
     if p.tail
-        t = d[L.vT]
-        _sub_coupling_t!(t, p.c[M], y, first(L.vT) - 1)
-        y[L.rT] = S.tail_lu' \ t
+        # Inside @batch a range slice of d can alias the caller's RHS.
+        # PCG and multiplier initialization both reuse it after this solve.
+        copyto!(tv, view(d, L.vT))
+        _sub_coupling_t!(tv, p.c[M], y, first(L.vT) - 1)
+        ldiv!(S.tail_lu', tv)
+        copyto!(view(y, L.rT), tv)
     end
     y
 end

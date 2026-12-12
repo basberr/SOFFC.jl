@@ -15,9 +15,10 @@ solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e
 
 @testset "sweeps multiplier initialization" begin
     cte = ContinuousTimeSOFFCExa
-    for prob in (build_sooc(11), build_soffc(11),
-        SOFFCProblem(plant_data(11; Qf=gn_weight((x, t) -> [x[1], x[2]])),
-            f_plant, G_plant, g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant),
+    # A constant terminal weight folds away, so make Qf state-dependent.
+    tail = SOFFCProblem(plant_data(11; Qf=(x,t) -> [1.0 + 0.1*x[1]^2 0.0; 0.0 1.0]),
+        f_plant, G_plant, g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant)
+    for prob in (build_sooc(11), build_soffc(11), tail,
         SOFFCProblem(plant_data(11), f_plant, G_plant, g_plant, H_plant, ell_plant,
             phi_plant; mass_matrix=M_plant, formulation=:covariance))
         ips = build_solver(prob; linear_solver=:sweeps, sweep_dual_init=:adjoint, autoscale=true)
@@ -36,6 +37,17 @@ solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e
         @test ips.y[zc] ≈ λz
         @test ips.y[yc] ≈ λy
         @test st.dual_init.after ≈ norm(g + J' * ips.y, Inf)
+
+        if prob === tail
+            @test !isempty(S.L.vT)
+            # With multiple threads @batch passes a pointer-backed vector to
+            # the S sweep. The terminal coupling must not overwrite its input.
+            rhs = randn(MersenneTwister(44), S.L.n)
+            original = copy(rhs)
+            out = cte._ztsolve!(zeros(S.L.n), S, rhs)
+            @test rhs == original
+            @test J[zc, S.Zv]' * out[S.Zc] ≈ original[S.Zv]
+        end
 
         # A large but exactly representable stationarity correction should
         # survive the default least-squares cutoff. Reject a zero improvement.
