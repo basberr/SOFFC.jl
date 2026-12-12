@@ -3,12 +3,21 @@
 
 @testset "gpu_readiness: :eval kernels are isbits, :rgf are not" begin
     prob = build_soffc(15)
-    e_eval = Engine(prob; backend=KernelAbstractions.CPU(), codegen=:eval)
+    e_eval = Engine(prob; backend=KernelAbstractions.CPU(), eval_on=:device, codegen=:eval)
     r = gpu_readiness(e_eval)
     @test r.ready
     @test r.all_kernels_isbits
     @test r.strategy === :eval
     @test r.step_isbits
+
+    @test r.eval_on === :device
+    o = e_eval.code.obj
+    @test all(isbits, (o.l_val, o.l_grad!, o.l_hess!, o.phi_val, o.phi_grad!, o.phi_hess!))
+    model = Base.invokelatest(build_model, e_eval)
+    ev, obj = only(model.evals), only(model.scalar_oracles)
+    for f in (ev.f!, ev.jac!, ev.hess!, obj.f, obj.grad!, obj.hess!, obj.hvp!)
+        @test typeof(e_eval) in fieldtypes(typeof(f))
+    end
 
     # The CPU default is :rgf, whose RuntimeGeneratedFunctions carry their body
     # as a field and so can never be a kernel argument.  That is the whole reason
@@ -98,4 +107,67 @@ end
     @test psd_report(sk).ok && psd_report(sh).ok
     @test sk.objective ≈ sh.objective rtol=1e-10
     @test restoration_stats(ek).gain_start.converged
+end
+
+@testset "CPU oracle types and model isolation" begin
+    # Change the dynamics function, the problem kind and the grid. This also
+    # changes the generated code and the sparsity pattern behind the callbacks.
+    f_alt(x,u,t) = [x[2], u[1] - x[1] - 0.1x[2]]
+    p = SOOCProblem(plant_data(13), f_alt, G_plant, ell_plant, phi_plant)
+    q = build_soffc(11)
+    e, d = Engine(p), Engine(q)
+    @test typeof(e) !== typeof(d)
+    s = build_solver(p; engine=e, guess=complete_guess(p,0.0), autoscale=true, linear_solver=:mumps)
+    t = build_solver(q; engine=d, guess=complete_guess(q,0.0), autoscale=true, linear_solver=:mumps)
+    @test typeof(e.cache[].model) === typeof(d.cache[].model)
+    @test typeof(s) === typeof(t)
+    # Both owners remain live. Solving in reverse order catches shared captures.
+    for (solver, eng) in ((t,d), (s,e))
+        stats = MadNLP.solve!(solver)
+        @test stats.status == MadNLP.SOLVE_SUCCEEDED
+        res = zeros(eng.ncon)
+        residual!(res, stats.solution, eng)
+        @test norm(res, Inf) < 1e-6
+    end
+end
+
+# A warmed comparison against the same kernels with the original concrete
+# captures. Polyester itself can allocate a fixed amount per threaded batch.
+function callback_bytes(f::F, args::A) where {F,A}
+    f(args...)
+    @allocated for _ in 1:16
+        f(args...)
+    end
+end
+
+@testset "CPU oracle allocation overhead" begin
+    ct = ContinuousTimeSOFFCExa
+    for T in (Float32, Float64)
+        e = Engine(build_soffc(15); eltype=T)
+        m = build_model(e)
+        ev, obj = only(m.evals), only(m.scalar_oracles)
+        direct = ct._ka_callbacks(e, nothing)
+        for views in (false, true)
+            # Use an offset for views so the test also checks indexing.
+            buf(v) = views ? view(vcat(zero(T), v), 2:length(v)+1) : v
+            x, y = buf(m.meta.x0), buf(ones(T, e.ncon))
+            g, j = buf(zeros(T, e.nvar)), buf(zeros(T, e.nnzj))
+            w, h = buf(zeros(T, e.nnzh)), buf(zero(e.ohbuf))
+            for (f, ref, args) in ((obj.f, direct.obj, (x,)),
+                                   (obj.grad!, direct.grad, (g,x)),
+                                   (obj.hess!, direct.obj_hess, (h,x)),
+                                   (obj.hvp!, direct.hvp, (g,x,x)),
+                                   (ev.f!, direct.res, (y,x)),
+                                   (ev.jac!, direct.jac, (j,x)),
+                                   (ev.hess!, direct.hess, (w,x,y)))
+                expected = copy(ref(args...))
+                @test f(args...) == expected
+                callback_bytes(f, args)
+                callback_bytes(ref, args)
+                stable = minimum(callback_bytes(f, args) for _ in 1:3)
+                original = minimum(callback_bytes(ref, args) for _ in 1:3)
+                @test stable <= original
+            end
+        end
+    end
 end

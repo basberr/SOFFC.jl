@@ -215,6 +215,28 @@ editing them does not force a re-trace.
 `N`, `x0`, `P0` and the boxes are deliberately absent: none is baked into the
 generated code, which is why one trace serves many horizons.
 
+### Reusing compiled CPU callbacks
+
+A different plant can have a different `Engine` type even on the same grid.
+The CPU oracles capture a model-local `_CPUOracleContext` whose type is
+independent of the plant and generated code. Each bulk call dispatches
+to the kernel for its own engine. This allows models with the same scalar
+type, oracle features and solver configuration to share compiled ExaModels
+and MadNLP methods. Each model retains its own data, domain check and
+workspaces. Device models keep concrete captures.
+
+The CPU adapter returns the objective through a typed scalar slot. For
+contiguous unit-range views into Julia vectors, three reusable slots hold
+the input and output view descriptors during dispatch. Ordinary vectors
+pass through directly. The adapter adds no per-call allocation for these
+inputs. The underlying threaded Polyester launch, covariance domain checks
+and ExaModels indexing can still allocate. The backend tests compare the
+registered callbacks against the same kernels with concrete captures.
+
+This complements both trace caches. A new plant can still require tracing,
+kernel compilation and solver setup. For repeated solves of the same model,
+use [`resolve!`](@ref) to reuse the existing model and solver as well.
+
 ## Tracing and solve cost
 
 The constraint Hessian is assembled as the sum of the individual row Hessians,
