@@ -219,7 +219,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
         idxHH_var, _ = classify_entries(vec(HHt), par_array)
         HH_is_constant = isempty(idxHH_var)
         # symbolic inverse (lower triangle) when HHᵀ depends on the parameters only
-        invHH_tril = HH_is_constant ? tril(sparse(inv(Matrix(HHt)))) : nothing
+        invHH_tril = HH_is_constant ? _weight_inverse_tril(HHt) : nothing
     else
         HH_is_constant = true
         invHH_tril = nothing
@@ -269,7 +269,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     # gains, which need outputs)
     idxR_var, _ = classify_entries(R_expr.nzval, par_array)
     R_is_constant = isempty(idxR_var)
-    invR_tril = has_outputs && R_is_constant ? tril(sparse(inv(Matrix(R_expr)))) : nothing
+    invR_tril = has_outputs && R_is_constant ? _weight_inverse_tril(R_expr) : nothing
 
     # ---- Non-zero index sets ----
     if has_outputs
@@ -356,6 +356,13 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
         has_mass, xref_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
         (; dynamics, costs, outputs, xref_mean, has_cost_mean, N_fun))
+end
+
+# Symbolics' dense inverse expands minors even for a diagonal weight. Keep
+# parameter-dependent diagonal entries symbolic and invert them independently.
+function _weight_inverse_tril(W)
+    isdiag(W) && return spdiagm(inv.(diag(W)))
+    return tril(sparse(inv(Matrix(W))))
 end
 
 """

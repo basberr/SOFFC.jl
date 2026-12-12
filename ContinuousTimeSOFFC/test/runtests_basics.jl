@@ -7,6 +7,22 @@ import JuMP
 # Alias for brevity — avoids polluting Main with internal symbols
 const CT = ContinuousTimeSOFFC
 
+@testset "Diagonal feedback weights with symbolic parameters" begin
+    dim = Dimensions(N=5, ns=1, nu=11, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([sum(u)], [0.2;;])
+    cost(s, u, t, ξ, xr; ocp) = (ocp.par.rho * sum(abs2, u), s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [ocp.par.eta;;])
+    settings = Settings(dim; T=1.0, symb=(:rho, :eta))
+    ocp = Ocp(dim, (rho=2.0, eta=0.5), settings)
+    fun = build_funcs(dyn, cost, out, ocp)
+    @test fun.i_nnzinvR == [CartesianIndex(i, i) for i in 1:11]
+    for (rho, eta) in ((2.0, 0.5), (4.0, 0.25))
+        p = CT.get_par_array(Ocp(dim, (; rho, eta), settings).par)
+        @test fun.invR_fun([0.0], zeros(11), 0.0, [0.0], p) ≈ fill(inv(rho), 11)
+        @test fun.invHH_fun([0.0], 0.0, p) ≈ [inv(eta^2)]
+    end
+end
+
 @testset "Deferred SOFFC setup with a restricted mass matrix" begin
     dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
     dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;], [s[1] - 1e-6;;])

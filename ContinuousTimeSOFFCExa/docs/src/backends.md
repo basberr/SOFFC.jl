@@ -225,6 +225,24 @@ dual regularisation and elastic restoration, uses the direct solver
 immediately. A nonpositive curvature direction signals a need for
 regularisation.
 
+**Diagnosing slow sweeps.** Start with `print_level=MadNLP.INFO` and
+`sweep_verbose=true` on a short run. Compare MadNLP's linear solver time
+with its NLP evaluation time. If `maxit_fallbacks` is positive, look for the
+first PCG solve that reaches `sweep_maxit`. A single full factorisation can
+dominate the solve on a large grid. Raising the cap gives PCG more time
+without changing the residual tolerance.
+
+If this happens on the first Newton step, check the initial dual
+infeasibility. MadNLP's least-squares initialisation discards the constraint
+multipliers when their infinity norm exceeds `constr_mult_init_max`. For
+descriptor models with large multipliers, try a higher limit and compare
+the initial dual infeasibility and PCG counts. If repeated preconditioner
+shifts lead to expensive negative-curvature tests, try `sweep_mreg=false`.
+This lets MadNLP regularise the Newton system as soon as the inner inertia
+is wrong. It can also introduce unnecessary regularisation when the moment
+curvature makes the full reduced Hessian positive definite. Check the final
+status, residuals, objective and [`psd_report`](@ref) for each run.
+
 **Accuracy.** Projected CG uses the reduced KKT residual ratio
 `‖b − Kx‖∞ / (min(‖x‖∞, 10⁶‖b‖∞) + ‖b‖∞)`. It checks the ratio with a
 matrix-vector product against half of `sweep_rtol`. The projection subtracts
