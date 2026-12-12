@@ -86,9 +86,16 @@ end
     pk = SOFFCProblem(d, fk, Gk, gk, Hk, lk, phik; formulation=:covariance, noise_order=1)
     ek = Engine(pk; backend=KernelAbstractions.CPU(), codegen=:eval)
     @test ContinuousTimeSOFFCExa._closed_loop_domain(ek) !== nothing
-    sk = solve(pk; engine=ek, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
-    sh = solve(pk; linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    # Compare backends from the same converged mean trajectory. MUMPS can
+    # reach its iteration limit from the default start on this problem.
+    p0 = SOFFCProblem(d, fk, Gk, gk, Hk, lk, phik; formulation=:covariance, noise_order=0)
+    s0 = solve(p0; linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    @test s0.status == :SOLVE_SUCCEEDED
+    sk = solve(pk; engine=ek, guess=s0, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    sh = solve(pk; guess=s0, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
     @test sk.status == :SOLVE_SUCCEEDED
+    @test sh.status == :SOLVE_SUCCEEDED
+    @test psd_report(sk).ok && psd_report(sh).ok
     @test sk.objective ≈ sh.objective rtol=1e-10
     @test restoration_stats(ek).gain_start.converged
 end

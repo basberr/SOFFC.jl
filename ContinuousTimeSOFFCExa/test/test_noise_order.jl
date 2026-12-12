@@ -191,9 +191,18 @@ end
     gd = CTC._gain_map(ec); gd.ml = nothing
     wd = CTC._sigma_newton!(gd, ec, copy(vc))
     @test maximum(abs, ws - wd) <= 1e-12 * maximum(abs, wd)
-    t1 = solve(pc; engine=ec, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
-    t2 = solve(pc; engine=ec, linear_solver=:sweeps, tol=1e-9, print_level=MadNLP.ERROR)
+    # Keep a default-start check for sweeps, then compare both solvers from
+    # the same noise-order-zero solution with the constant sensor noise Hc.
+    cold = solve(pc; engine=ec, linear_solver=:sweeps, tol=1e-9, print_level=MadNLP.ERROR)
+    @test cold.status == :SOLVE_SUCCEEDED
+    @test sweep_stats(ec.cache[].solver.kkt.linear_solver).fallbacks == 0
+    sc = solve(mk(Gm, Hc, 0); linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    @test sc.status == :SOLVE_SUCCEEDED
+    t1 = solve(pc; engine=ec, guess=sc, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    t2 = solve(pc; engine=ec, guess=sc, linear_solver=:sweeps, tol=1e-9, print_level=MadNLP.ERROR)
     @test t1.status == :SOLVE_SUCCEEDED && t2.status == :SOLVE_SUCCEEDED
+    @test psd_report(t1).ok && psd_report(t2).ok
+    @test cold.objective ≈ t2.objective rtol=1e-8
     @test t2.objective ≈ t1.objective rtol=1e-8
     @test sweep_stats(t2.engine.cache[].solver.kkt.linear_solver).fallbacks == 0
     # the structural projections under noise_order = 1: P, Σ (and W) re-solved on their own
