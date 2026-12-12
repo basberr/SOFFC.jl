@@ -232,13 +232,23 @@ relative preconditioned residual reaches the rounding floor of `1e-12`.
 MadNLP's iterative refinement then checks its full system, including the
 bound duals.
 
-**The preconditioner's shift.** A control nonlinearity, such as a smooth saturation
-`sat(u)`, can make the deterministic Hessian block `H_yy` indefinite while the full
-KKT is fine (its reduced Hessian also carries the `P`/`S` curvature). The
-preconditioner needs `H_yy` definite on the null space of `J_yy`, so it shifts `H_yy`
-by its own amount (`sweep_mreg`), along Ipopt's ladder of trial shifts, until it is.
-The shift changes the preconditioner. The Krylov iteration still uses the
-original KKT matrix.
+**Choosing who regularises the system.** Smooth control saturation can make
+`H_yy` indefinite on the null space of `J_yy` even when the moment curvature
+keeps the full reduced Hessian positive definite. With `sweep_mreg=true`
+(the default), the preconditioner shifts its own `H_yy` along Ipopt's ladder
+of trial shifts. PCG still operates on MadNLP's original KKT matrix. MadNLP
+can apply its own regularisation if PCG detects negative curvature.
+
+With `sweep_mreg=false`, MadNLP's inertia-based method sees the unshifted
+inner inertia and can regularise the Newton system before starting PCG.
+This can save many Krylov iterations when the full system also needs a
+shift. It can also slow or stall convergence when the inner inertia gives
+an overly conservative estimate, as in the double cart-pole swing-up.
+Compare the final residuals and objective as well as iteration counts when
+trying this option. Keep `sweep_mreg=true` with `MadNLP.InertiaFree` or
+`MadNLP.InertiaIgnore`. These methods skip the inertia check before the
+solve, so an indefinite preconditioner can cause PCG breakdown and a full
+direct factorisation.
 
 **What the curvature test cannot see.** CG only meets the directions its right-hand side
 excites: it can converge on a `K` whose reduced Hessian has a negative direction.

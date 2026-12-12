@@ -103,6 +103,16 @@ end
     @test !haskey(st.inertia_check, :converged_inertia_wrong)
     @test !haskey(st.inertia_check, :negcurv_false_alarm)
 
+    # With inertia-based regularization, MadNLP can also handle the indefinite
+    # inner block itself. The steps may change, but the optimum should agree.
+    unshifted = solve_with(mk(), :sweeps; sweep_mreg=false, max_iter=300)
+    @test unshifted.status === :SOLVE_SUCCEEDED
+    @test unshifted.objective ≈ ref.objective rtol=1e-8
+    @test psd_report(unshifted).ok
+    stats = sweep_stats(unshifted.engine)
+    @test stats.m_shifts == 0
+    @test stats.fallbacks == stats.direct_factorizations == 0
+
     # inertia-free: no inertia needed; its dual regularisation is turned off for
     # :sweeps (otherwise the direct fallback at every factorisation), unless set explicitly
     ifree = (; inertia_correction_method=MadNLP.InertiaFree)
