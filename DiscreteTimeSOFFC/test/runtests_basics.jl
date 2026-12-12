@@ -291,9 +291,10 @@ end
     det = build_det(ocp, fun);  solve!(det; init=0.0, print_iter=false)
     so  = build_soffc(ocp, fun); solve!(so; init=det.sol, print_iter=false)
     @test is_solved(so)
-    Random.seed!(7); t1 = Traj(so; n=4000); c_def, se_def = simulate!(t1, so)
+    Random.seed!(7); t1 = Traj(so; n=4000); c_def, cost_std = simulate!(t1, so)
     Random.seed!(7); t2 = Traj(so; n=4000); c_true, _ = simulate!(t2, so; cost_approx=false)
-    @test abs(c_def - so.cost) < 5se_def
+    @test cost_std ≈ std(t1.costs)
+    @test abs(c_def - so.cost) < 5cost_std / sqrt(t1.n)
     @test c_true - c_def ≈ mean(t2.xs[1, end, :] .^ 4) rtol=1e-8
 end
 
@@ -341,4 +342,37 @@ end
     tr_sc = Traj(sc; n=100)
     simulate!(tr_sc, sc)
     @test tr_sc.P⁻ == tr_sc.P⁺ && all(isfinite, tr_sc.P⁻) && all(isnan, tr_sc.Σ)
+end
+
+@testset "Initial uncertainty and Monte Carlo cost standard deviation" begin
+    mod = DiscreteTimeSOFFC
+    for P in (diagm([1e-14, 1e-10]), diagm([0.0, 1e-14]), [1.0 1.0; 1.0 1.0])
+        F = mod._initial_factor(P)
+        @test F * F' ≈ P
+    end
+    μ, cost_std = mod._cost_stats([1., 3., NaN], [true, true, false])
+    @test μ == 2.0 && cost_std ≈ sqrt(2.0)
+    @test mod._cost_stats([3.0], [true]) == (3.0, 0.0)
+    @test all(isnan, mod._cost_stats([NaN], [false]))
+end
+
+@testset "Reused SOFFC trajectory and failed inner SOOC solve" begin
+    dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
+    cost(s, u, t, ξ, xr; ocp) = (u[1]^2, s[1]^2)
+    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
+    ocp = Ocp(dim, (T=1.0,), Settings(dim; s0=[1.0], P0=zeros(1, 1)))
+    sf = build_soffc(ocp, build_funcs(dyn, cost, out, ocp))
+    traj = Traj(sf; n=4)
+    for T in (1.0, 2.0)
+        set_par!(sf; T)
+        solve!(sf; init=0.0, print_iter=false)
+        @test is_solved(sf)
+        simulate!(traj, sf)
+        @test traj.t == sf.sol.t && traj.t[end] == T
+        @test all(==(sf.sol.x[1, 1]), traj.xs[1, 1, :])
+    end
+    @test_throws "Bi-level SOOC solve failed" solve!(sf; bilevel_approx=true,
+        init=0.0, max_iter=0, print_iter=false)
+    @test !is_solved(sf)
 end

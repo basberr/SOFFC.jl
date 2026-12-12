@@ -44,13 +44,15 @@ using ContinuousTimeSOFFC
 To use `ExaBackend` this way, add `ContinuousTimeSOFFCExa` as well
 (`add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa`).
 
-### HSL linear solvers (optional)
+The discrete-time version can be installed similarly: 
 
-MUMPS is the default linear solver. On the CPU, `ExaBackend(linear_solver = :sweeps)`
-uses `:blocktridiag` as its default inner solver, with a sparse fallback to
-licensed HSL MA97 when available or MUMPS otherwise. [Exa linear solvers](ContinuousTimeSOFFCExa/docs/src/backends.md)
+```julia
+pkg> add https://github.com/basberr/SOFFC.jl:DiscreteTimeSOFFC
+```
 
-The HSL solvers (MA27, MA57, MA97, …) may be faster but need a licence from [HSL](https://licences.stfc.ac.uk/products/Software/HSL/LibHSL); follow the [Ipopt.jl instructions](https://github.com/jump-dev/Ipopt.jl), then load `MadNLPHSL` (MadNLP) or `HSL_jll` (Ipopt) before solving. HSL is always a separate, licensed installation: the `HSL_jll` that Julia's registry provides is only a placeholder without the HSL routines.
+```julia
+using DiscreteTimeSOFFC
+```
 
 ## Paper scripts
 
@@ -62,8 +64,7 @@ cd SOFFC.jl
 ```
 
 The first time, install the environment (this takes several minutes); then run a script.
-Each script reads and writes its files in its own folder, so it can be started from any
-directory.
+Each script reads and writes its files in its own folder, so it can be started from any directory.
 
 **From a terminal**, at the root of the repository:
 
@@ -91,11 +92,6 @@ julia> include("inverted_forearm/run.jl")
 3. Open a script, e.g. `inverted_forearm/run.jl`, and run it with
    *Julia: Execute File in REPL* (the ▶ button at the top right of the editor).
    The figures appear in the plot pane and are also saved to the script's `figures/` folder.
-
-Scripts that use `LINEAR_SOLVER` select MA97 when licensed HSL is available and
-MUMPS otherwise. The planar-arm script also shows how to select
-`ExaBackend(linear_solver = :sweeps)`. To install HSL, run
-`Pkg.develop(path="<path to your licensed HSL_jll.jl>")` once in the `papers` environment.
 
 ## References
 

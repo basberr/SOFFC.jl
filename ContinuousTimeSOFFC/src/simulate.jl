@@ -1,5 +1,5 @@
 """
-    simulate!(traj, soffc; cost_approx=true, kwargs...) -> (expected_cost, expected_cost_std)
+    simulate!(traj, soffc; cost_approx=true, kwargs...) -> (expected_cost, cost_std)
  
 Simulate `traj.n` closed-loop roll-outs of the SOFFC-controlled stochastic
 system and store the results in `traj`.
@@ -72,8 +72,8 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            `nothing` (default): plant = model.
 
 # Returns
-`expected_cost_std` is the sample standard deviation over successful trials
-divided by the square root of their count. It is zero for one successful trial.
+`cost_std` is the sample standard deviation of costs over successful trials.
+It is zero for one successful trial.
 
 A trajectory whose SDE solve fails (e.g. Newton divergence with `adaptive=false`) does
 not throw: its samples after the failure and its cost are `NaN`, a warning is issued, and
@@ -168,8 +168,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     # ---- Initial condition distribution -----------------------------------------
     xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
     Σ0 = Symmetric(@view P0[1:nx, 1:nx])
-    init_dist = isnothing(ξ0) ? MvNormal(xₙ₀, make_psd(Σ0)) :
-                MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns]))
+    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
 
     # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
     method = _sde_method(soffc.discretization, force_discretization)
@@ -193,13 +192,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     Threads.@threads for i in 1:traj.n
         rng = Random.Xoshiro(seeds[i])
-        x₀ = if isnothing(ξ0)
-            rand(rng, init_dist)
-        else
-            s₀ = rand(rng, init_dist)
-            ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
-            vcat(s₀, ξ0_i)
-        end
+        x₀ = _draw_initial(rng, xₙ₀, F0, ξ0, i)
         z = vcat(fix_x(x₀), xₙ₀)
         z_next = similar(z)
         dW = Vector{Float64}(undef, n_noise)
@@ -351,7 +344,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 end
 
 """
-    simulate!(traj, sooc; kwargs...) -> (expected_cost, expected_cost_std)
+    simulate!(traj, sooc; kwargs...) -> (expected_cost, cost_std)
 
 Open-loop Monte-Carlo simulation: `traj.n` rollouts of the stochastic system
 driven by the nominal feedforward control `ū*(t)` from a solved `Sooc`.
@@ -374,7 +367,7 @@ SOOC rollout.
                            rounded to T/n so that the grid ends at T.
 
 # Returns
-`expected_cost_std` uses the successful trial count, as in `simulate!(traj, soffc)`.
+`cost_std` is the sample standard deviation over successful trials, as in `simulate!(traj, soffc)`.
 
 A trajectory whose SDE solve fails (e.g. Newton divergence with `adaptive=false`) does
 not throw: its samples after the failure and its cost are `NaN`, a warning is issued, and
@@ -427,8 +420,7 @@ function simulate!(traj::Traj, sooc::Sooc;
     xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
     cₙ₀ = @view sol.p[:, 1]
     Σ0 = vech2symm(cₙ₀)
-    init_dist = isnothing(ξ0) ? MvNormal(xₙ₀, make_psd(Σ0)) :
-                MvNormal(xₙ₀[1:ns], make_psd(Σ0[1:ns, 1:ns]))
+    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
 
     # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
     method = _sde_method(sooc.discretization, force_discretization)
@@ -445,13 +437,7 @@ function simulate!(traj::Traj, sooc::Sooc;
 
     Threads.@threads for i in 1:traj.n
         rng = Random.Xoshiro(seeds[i])
-        x₀ = if isnothing(ξ0)
-            rand(rng, init_dist)
-        else
-            s₀ = rand(rng, init_dist)
-            ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
-            vcat(s₀, ξ0_i)
-        end
+        x₀ = _draw_initial(rng, xₙ₀, F0, ξ0, i)
         z = Vector{Float64}(fix_x(x₀))
         z_next = similar(z)
         dW = Vector{Float64}(undef, nw)
@@ -531,7 +517,7 @@ Noise-free simulation of the deterministic solution: integrate the drift
 `ẋ = f(x, u, t)` from the nominal initial state `det.sol.x[:, 1]` under the
 open-loop controls `det.sol.u` (interpolated), and evaluate `∫ℓ + ϕ` along the
 result. There is a single trajectory (`traj.n == 1`, see `Traj(det)`); the
-returned standard error is `0.0`, for the same `(mean, std)` form as the
+returned standard deviation is `0.0`, for the same `(mean, std)` form as the
 stochastic methods.
 
 Results are written into `traj.xs` (nx × Nsim × 1), `traj.x̄` (nx × Nsim),
@@ -705,11 +691,11 @@ end
 # mean over the trajectories `ok` (3rd dimension); NaN if there are none
 _mean_ok(A, ok) = any(ok) ? dropdims(mean(A[:, :, ok]; dims=3); dims=3) : fill(NaN, size(A, 1), size(A, 2))
 
-# (expected cost, standard error) over the successful trajectories; NaN if there are none
+# (expected cost, standard deviation) over the successful trajectories; NaN if there are none
 function _cost_stats(costs, ok)
     c = costs[ok]
     isempty(c) && return NaN, NaN
-    return mean(c), length(c) > 1 ? std(c) / sqrt(length(c)) : 0.0
+    return mean(c), length(c) > 1 ? std(c) : 0.0
 end
 
 _fix_control(fb) = fb === true || fb === :control
@@ -725,3 +711,21 @@ _clamp_state_cb(idx, xmin, xmax) = SciMLBase.DiscreteCallback((u, t, integ) -> t
 # take steps spanning many output intervals, overshooting the bound before the projection runs.
 # Capping the step at the output grid keeps the projection at least as frequent as `dt`.
 _proj_dtmax(on::Bool, dt) = on ? (; dtmax=dt) : (;)
+
+# Factor once per simulation. Singular priors can contain exactly known states,
+# so clip negative eigenvalues without imposing the solver's positive floor.
+function _initial_factor(Σ)
+    S = Symmetric(Σ)
+    F = cholesky(S; check=false)
+    issuccess(F) && return Matrix(F.L)
+    E = eigen(S)
+    return E.vectors * Diagonal(sqrt.(max.(E.values, 0)))
+end
+
+function _draw_initial(rng, x0, F0, ξ0, i)
+    n = size(F0, 1)
+    x = F0 * randn(rng, n)
+    x .+= view(x0, 1:n)
+    isnothing(ξ0) && return x
+    return vcat(x, ξ0 isa Matrix ? view(ξ0, :, i) : ξ0)
+end

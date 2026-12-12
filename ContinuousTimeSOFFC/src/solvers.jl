@@ -414,6 +414,11 @@ function solve!(lqg::Lqg; lqg_method::Symbol=:ode_exact, chance_bounds::Union{Bo
 end
 
 
+function _check_lqg_integration(sol, name)
+    SciMLBase.successful_retcode(sol) ||
+        error("$name integration failed at t=$(last(sol.t)) with status $(sol.retcode).")
+end
+
 function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,Symbol}=false)
     cb = chance_bounds
     (; tspan, A, B, G, C, H, Q, R, P0, S, P, Σ, K, L, Qf) = lqg
@@ -476,16 +481,19 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,S
     @info "Using robust scheme for Lqg ODEs"
 
     s_sol = SciMLBase.solve(SciMLBase.ODEProblem(control_dre!, vech(Qf), (tf, t0), (A=A, B=B, R=R, Q=Q)), alg; dt, kw...)
+    _check_lqg_integration(s_sol, "Control Riccati")
     S_sol = t -> vech2symm(t >= tf ? s_sol(tf) : s_sol(t))
     L_fun(t) = R(t) \ (B(t)' * S_sol(t))
 
     p_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre!, vech(P0), (t0, tf), (A=A, G=G, C=C, H=H)), alg; dt, kw...)
+    _check_lqg_integration(p_sol, "Estimation Riccati")
     P_sol = t -> vech2symm(t >= tf ? p_sol(tf) : p_sol(t))
     K_fun(t) = P_sol(t) * C(t)' / (H(t) * H(t)')
 
     if _chance_any(cb)
         σ_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
                 (A=A, B=B, C=C, H=H, P=P_sol, L=L_fun)), alg; dt, kw...)
+        _check_lqg_integration(σ_sol, "Estimate covariance")
         Σ_sol = t -> vech2symm(t >= tf ? σ_sol(tf) : σ_sol(t))
     end
 

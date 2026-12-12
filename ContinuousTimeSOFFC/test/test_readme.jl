@@ -98,7 +98,7 @@ soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
 soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 
 traj = Traj(soffc; n=200)
-expected_cost, std_cost = simulate!(traj, soffc; dt=0.001)
+expected_cost, cost_std = simulate!(traj, soffc; dt=0.001)
 
 traj.xs    # nx × Nsim × n — simulated state trajectories
 traj.us    # nu × Nsim × n — applied controls

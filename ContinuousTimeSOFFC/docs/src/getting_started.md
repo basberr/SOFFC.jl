@@ -186,12 +186,15 @@ Run closed-loop stochastic roll-outs to evaluate the controller in practice:
 
 ```julia
 traj = Traj(soffc; n=200)
-expected_cost, cost_se = simulate!(traj, soffc; cost_approx=true)
+expected_cost, cost_std = simulate!(traj, soffc; cost_approx=true)
 
 traj.xs    # nx × Nsim × n — simulated state trajectories
 traj.us    # nu × Nsim × n — applied controls
 traj.costs # n — per-trajectory cost
 ```
+
+`cost_std` is the sample standard deviation of individual costs over successful
+trials. It is zero for one successful trial. If all trials fail, both results are `NaN`.
 
 The default `cost_approx=true` scores the rollouts with the nominal cost plus
 quadratic deviations. Use `cost_approx=false` to evaluate the original cost

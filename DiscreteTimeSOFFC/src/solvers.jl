@@ -75,6 +75,7 @@ The bi-level approximation supports explicit sensory delays (`par.δ > 0`, handl
 by a delay-augmented LQG); the complete SOFFC problem requires `par.δ = 0`.
 Chance constraints (`chance_bounds`) are supported by the complete SOFFC problem
 only: `λ` or `bilevel_approx` with a `chance_bounds` backend throws an `ArgumentError`.
+A failed inner SOOC solve stops the bi-level solve with an error identifying `λ`.
 """
 function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kwargs...)
     opts = SolveOptions(; kwargs...)
@@ -512,11 +513,14 @@ function _solve_soffc_lambda!(soffc, b, opts, λ; chol, fix_λ, sync_guess::Bool
 
     # The λ-weighted open-loop solve is not a SOOC solution of the problem: it is
     # never written to the SOOC warm-start file, whatever `save_inifile` says.
+    soffc.solved = false
     _solve_sooc!(sooc, b, _without_save(opts); chol)
+    is_solved(sooc) || error("Bi-level SOOC solve failed at λ=$λ ($(JuMP.termination_status(sooc.mod))).")
     soffc.lqg = build_lqg(sooc)          # delay-augmented when par.δ > 0
     solve!(soffc.lqg)                     # no chance_bounds on this path (rejected by solve!)
 
     cost = _mean_cost(sooc.ocp, sooc.fun, sooc.sol.x, sooc.sol.u, sooc.sol.t) + soffc.lqg.cost
+    isfinite(cost) || error("Non-finite bi-level cost at λ=$λ.")
     _store_bilevel_solution!(soffc, sooc, cost, λ)
     @info "Solved with βsooc=$(βsooc), βlqg=$(βlqg). Total cost for λ=$λ: $cost"
     return cost

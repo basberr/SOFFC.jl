@@ -1168,8 +1168,32 @@ end
     det = build_det(ocp, fun, JuMPBackend(; discretization=:trapz));  solve!(det; init=0.0, print_iter=false)
     so  = build_soffc(ocp, fun, JuMPBackend(; discretization=:trapz)); solve!(so; init=det.sol, print_iter=false)
     @test is_solved(so)
-    Random.seed!(7); t1 = Traj(so; n=4000); c_def, se_def = simulate!(t1, so)
+    Random.seed!(7); t1 = Traj(so; n=4000); c_def, cost_std = simulate!(t1, so)
     Random.seed!(7); t2 = Traj(so; n=4000); c_true, _ = simulate!(t2, so; cost_approx=false)
-    @test abs(c_def - so.cost) < 5se_def
+    @test cost_std ≈ std(t1.costs)
+    @test abs(c_def - so.cost) < 5cost_std / sqrt(t1.n)
     @test c_true - c_def ≈ mean(t2.xs[1, end, :] .^ 4) rtol=1e-8
+end
+
+@testset "Initial uncertainty and Monte Carlo cost standard deviation" begin
+    mod = ContinuousTimeSOFFC
+    for P in (diagm([1e-14, 1e-10]), diagm([0.0, 1e-14]), [1.0 1.0; 1.0 1.0])
+        F = mod._initial_factor(P)
+        @test F * F' ≈ P
+    end
+    μ, cost_std = mod._cost_stats([1., 3., NaN], [true, true, false])
+    @test μ == 2.0 && cost_std ≈ sqrt(2.0)
+    @test mod._cost_stats([3.0], [true]) == (3.0, 0.0)
+    @test all(isnan, mod._cost_stats([NaN], [false]))
+end
+
+@testset "LQG ODE integration status" begin
+    t = collect(0.0:0.25:1.0)
+    mats = fill([1.0;;], length(t))
+    lqg = CT.Lqg(t, mats, mats, mats, mats, mats, mats, mats, [1.0;;], [1.0;;], :trapz)
+    solve!(lqg; lqg_method=:ode, chance_bounds=true)
+    @test isfinite(lqg.cost) && all(isfinite, lqg.Σ[end])
+    prob = CT.SciMLBase.ODEProblem((du, u, p, t) -> (du .= u), [1.0], (0.0, 1.0))
+    failed = CT.SciMLBase.solve(prob, CT.ODER.Rodas5P(); dt=0.01, maxiters=1)
+    @test_throws "Control Riccati integration failed" CT._check_lqg_integration(failed, "Control Riccati")
 end

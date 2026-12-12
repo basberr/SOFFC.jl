@@ -199,18 +199,22 @@ with, so `λ` or `bilevel_approx` with a `chance_bounds` backend throws an error
 ### Monte-Carlo simulation
 
 When changing the horizon `T` with `set_par!`, run `solve!` before simulating
-so the policy and simulation use the same time grid.
+so the policy and simulation use the same time grid. You can reuse `traj`.
+Each call to `simulate!` refreshes `traj.t` from the solution.
 
 Run closed-loop stochastic roll-outs to evaluate the controller in practice:
 
 ```julia
 traj = Traj(soffc; n=200)
-expected_cost, cost_se = simulate!(traj, soffc; cost_approx=true)
+expected_cost, cost_std = simulate!(traj, soffc; cost_approx=true)
 
 traj.xs    # nx × N × n — simulated state trajectories
 traj.us    # nu × N × n — applied controls
 traj.costs # n — per-trajectory cost
 ```
+
+`cost_std` is the sample standard deviation of individual costs over successful
+trials. It is zero for one successful trial. If all trials fail, both results are `NaN`.
 
 The default `cost_approx=true` scores the rollouts with the nominal cost plus
 quadratic deviations. Use `cost_approx=false` to evaluate the original cost

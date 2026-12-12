@@ -1483,12 +1483,14 @@ end
 
 # P recursion of the SOOC, vech(P[j+1]) = vech(A P Aᵀ + GGᵀ). With `row_scale` (AUTOSCALE),
 # each row is divided by its scale, i.e. written in the units of the scaled variables.
+# With tunable dt, GG can be sparse nonlinear while A P Aᵀ is dense affine.
+# Dense addition lets JuMP promote both terms to nonlinear expressions.
 function _add_covariance_recursion_sooc!(model, N::Int, pc, A, P, GG; row_scale=nothing)
     if row_scale === nothing
-        JuMP.@constraint(model, [j = 1:N-1], pc[:, j+1] .== vech(Symmetric(A[j] * P[j] * A[j]' + GG[j])))
+        JuMP.@constraint(model, [j = 1:N-1], pc[:, j+1] .== vech(Symmetric(A[j] * P[j] * A[j]' + Matrix(GG[j]))))
     else
         JuMP.@constraint(model, [j = 1:N-1],
-            pc[:, j+1] ./ row_scale .== vech(Symmetric(A[j] * P[j] * A[j]' + GG[j])) ./ row_scale)
+            pc[:, j+1] ./ row_scale .== vech(Symmetric(A[j] * P[j] * A[j]' + Matrix(GG[j]))) ./ row_scale)
     end
     return nothing
 end

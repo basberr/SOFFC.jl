@@ -1,5 +1,5 @@
 """
-    simulate!(traj, soffc; ff_control, fix_bounds, cost_approx=true, ξ0, sim_par) -> (expected_cost, expected_cost_std)
+    simulate!(traj, soffc; ff_control, fix_bounds, cost_approx=true, ξ0, sim_par) -> (expected_cost, cost_std)
 
 Run `traj.n` Monte-Carlo closed-loop trajectories in parallel.
 
@@ -42,8 +42,8 @@ from the most-delayed block.
                     use `soffc.ocp.par`. `nothing` (default): plant = model.
 
 # Returns
-`expected_cost_std` is the sample standard deviation over successful trials
-divided by the square root of their count. It is zero for one successful trial.
+`cost_std` is the sample standard deviation of costs over successful trials.
+It is zero for one successful trial.
 
 A trajectory that diverges (non-finite samples, or a `DomainError` in the model
 functions) does not throw: its samples after the failure and its cost are `NaN`, a
@@ -122,15 +122,9 @@ function simulate!(traj::Traj, soffc::Soffc;
     # reference: ref(t, T), or with xref_mean the nominal mean trajectory
     xr = _xr_traj(fun, ref, x̄, sol.t, T)
 
-    # Per-thread initial conditions (augmented for delays)
-    χ = if isnothing(ξ0)
-        [repeat(rand(MvNormal(x0, make_psd(Σ0))), δ + 1) for _ in 1:n]
-    else
-        [let s₀ = rand(MvNormal(x0[1:ns], make_psd(Σ0[1:ns, 1:ns])))
-             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
-             repeat(vcat(s₀, ξ0_i), δ + 1)
-         end for i in 1:n]
-    end
+    # Per-trajectory initial conditions (augmented for delays)
+    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
+    χ = [repeat(_draw_initial(x0, F0, ξ0, i), δ + 1) for i in 1:n]
     χ̂  = [repeat(x0, δ + 1)                     for _ in 1:n]
     χ̄  = [repeat(x0, δ + 1)                     for _ in 1:n]
 
@@ -217,6 +211,7 @@ function simulate!(traj::Traj, soffc::Soffc;
     _warn_diverged(ok)
 
     # ---- Sample means and empirical covariances (over finite trajectories) ---
+    traj.t = copy(sol.t)
     traj.x̄  .= _mean_ok(traj.xs, ok)
     traj.x̂̄  .= _mean_ok(traj.x̂s, ok)
     traj.ū  .= _mean_ok(traj.us, ok)
@@ -299,7 +294,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 end
 
 """
-    simulate!(traj, sooc; fix_bounds=false, ξ0=nothing) -> (expected_cost, expected_cost_std)
+    simulate!(traj, sooc; fix_bounds=false, ξ0=nothing) -> (expected_cost, cost_std)
 
 Open-loop Monte-Carlo simulation: `traj.n` rollouts driven by the nominal
 feedforward control `ū*(t)` from a solved `Sooc`, with no filter or feedback.
@@ -316,7 +311,7 @@ set by `Traj(sooc)`. Cost is always evaluated with the true nonlinear `ℓ/ϕ`.
                  (same semantics as `simulate!(traj, soffc)`).
 
 # Returns
-`expected_cost_std` uses the successful trial count, as in `simulate!(traj, soffc)`.
+`cost_std` is the sample standard deviation over successful trials, as in `simulate!(traj, soffc)`.
 Diverged trajectories are handled in the same way.
 """
 function simulate!(traj::Traj, sooc::Sooc;
@@ -355,14 +350,8 @@ function simulate!(traj::Traj, sooc::Sooc;
     xr = _xr_traj(fun, ref, x̄_nom, sol.t, T)
 
     # Initial conditions (no delay augmentation needed for open-loop)
-    x_init = if isnothing(ξ0)
-        [rand(MvNormal(x0, make_psd(Σ0))) for _ in 1:n]
-    else
-        [let s₀ = rand(MvNormal(x0[1:ns], make_psd(Σ0[1:ns, 1:ns])))
-             ξ0_i = ξ0 isa Matrix ? ξ0[:, i] : ξ0
-             vcat(s₀, ξ0_i)
-         end for i in 1:n]
-    end
+    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
+    x_init = [_draw_initial(x0, F0, ξ0, i) for i in 1:n]
 
     # Open-loop control trajectory (clamped once if requested, so dynamics, traj.ū, and cost agree)
     ū_eff = _fix_control(fix_bounds) ? clamp.(ū, umin, umax) : copy(ū)
@@ -442,7 +431,7 @@ Noise-free simulation of the deterministic solution: roll the discrete mean
 dynamics `x_{k+1} = f(x_k, u_k)` out from `det.sol.x[:, 1]` under the open-loop
 controls `det.sol.u`, and evaluate `Σℓ + ϕ` along the result (equal to
 `det.cost` up to the solver's feasibility tolerance, since the NLP uses the same step). There is a single
-trajectory (`traj.n == 1`, see `Traj(det)`); the returned standard error is
+trajectory (`traj.n == 1`, see `Traj(det)`); the returned standard deviation is
 `0.0`, for the same `(mean, std)` form as the stochastic methods.
 
 Results are written into `traj.xs` (nx × N × 1), `traj.x̄`, `traj.ū`, `traj.t`
@@ -500,12 +489,30 @@ end
 # mean over the trajectories `ok` (3rd dimension); NaN if there are none
 _mean_ok(A, ok) = any(ok) ? dropdims(mean(A[:, :, ok]; dims=3); dims=3) : fill(NaN, size(A, 1), size(A, 2))
 
-# (expected cost, standard error) over the successful trajectories; NaN if there are none
+# (expected cost, standard deviation) over the successful trajectories; NaN if there are none
 function _cost_stats(costs, ok)
     c = costs[ok]
     isempty(c) && return NaN, NaN
-    return mean(c), length(c) > 1 ? std(c) / sqrt(length(c)) : 0.0
+    return mean(c), length(c) > 1 ? std(c) : 0.0
 end
 
 _fix_control(fb) = fb === true || fb === :control
 _fix_state(fb) = fb === true || fb === :state
+
+# Factor once per simulation. Singular priors can contain exactly known states,
+# so clip negative eigenvalues without imposing the solver's positive floor.
+function _initial_factor(Σ)
+    S = Symmetric(Σ)
+    F = cholesky(S; check=false)
+    issuccess(F) && return Matrix(F.L)
+    E = eigen(S)
+    return E.vectors * Diagonal(sqrt.(max.(E.values, 0)))
+end
+
+function _draw_initial(x0, F0, ξ0, i)
+    n = size(F0, 1)
+    x = F0 * randn(n)
+    x .+= view(x0, 1:n)
+    isnothing(ξ0) && return x
+    return vcat(x, ξ0 isa Matrix ? view(ξ0, :, i) : ξ0)
+end
