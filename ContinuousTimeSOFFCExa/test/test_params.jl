@@ -131,7 +131,10 @@ end
     # a converged state is restored after each direct call)
     update_params!(e; kk=3.03)
     bm = ips.opt.barrier.mu_min
-    @test bm <= CTE._warm_barrier(ips) < mu_user              # a small barrier near the solution
+    μ = CTE._warm_barrier(ips)
+    @test bm <= μ < mu_user
+    @test μ == clamp(min(max(ips.inf_pr, ips.inf_du), MadNLP.get_inf_compl(ips)), bm, mu_user)
+    @test μ < max(ips.inf_pr, ips.inf_du)
     update_params!(e; kk=3.0); resolve!(e; warm_barrier=false)
     update_params!(e; kk=3.03)
     near = resolve!(e)

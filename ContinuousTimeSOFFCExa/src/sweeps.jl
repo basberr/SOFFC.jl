@@ -224,6 +224,7 @@ Base.@kwdef mutable struct _SweepCounts
     ndelegate::Int = 0                   # indefinite inner factorisations left to MadNLP
     nrecover::Int = 0                    # switches to local shifts after stalled Newton steps
     nretry::Int = 0                      # early PCG exits requesting regularisation
+    nrestart::Int = 0                    # PCG restarts with a recomputed residual
     chk::Dict{Symbol,Int} = Dict{Symbol,Int}()    # sweep_check_inertia
 end
 
@@ -618,6 +619,7 @@ sent back to MadNLP), the factorisations where the preconditioner shifted `H_yy`
 its last shift. Under `sweep_mreg=:auto`, `delegated` counts indefinite inner
 factorisations passed to MadNLP, `recoveries` counts switches due to stalled steps
 and `pcg_retries` counts early exits requesting another regularisation.
+`pcg_restarts` counts residual replacements on the same KKT matrix.
 With `sweep_check_inertia = true`, the report also compares inertia verdicts
 with MUMPS. Returns `nothing` for any other linear solver and for an engine
 that has not been solved yet. `dual_init` records the adjoint's acceptance,
@@ -630,7 +632,7 @@ function sweep_stats(S::SweepSolver)
     (; solves=c.nsolve, iterations=c.nit, per_solve=c.nsolve == 0 ? 0.0 : round(c.nit / c.nsolve; digits=1),
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
         direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,
-        delegated=c.ndelegate, recoveries=c.nrecover, pcg_retries=c.nretry,
+        delegated=c.ndelegate, recoveries=c.nrecover, pcg_retries=c.nretry, pcg_restarts=c.nrestart,
         negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk), dual_init=c.dual_init)
 end

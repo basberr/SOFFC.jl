@@ -367,11 +367,17 @@ structure. Only the numbers differ.
 ```julia
 sol = solve(prob; engine = e)      # builds once
 update_params!(e; sigma = 2.0)
-sol2 = resolve!(e)                 # warm = true restarts at the previous solution,
-                                   # with its multipliers and a barrier set to the
-                                   # restart's KKT error (warm_barrier = true)
+sol2 = resolve!(e)                 # reuse the previous solution and multipliers
 sol3 = resolve!(e; warm = false)   # skips that copy -- see the note below
 ```
+
+With the default `warm_barrier=true` and a monotone barrier, a warm restart
+after convergence measures the larger of the primal and dual errors `E` on
+the updated problem. When `E < mu_init`, `:sweeps` with `sweep_mreg=:auto`
+uses the smaller of `E` and the complementarity error. A change in the moment
+equations can leave the bound slacks and multipliers well centred. This rule
+keeps the barrier small in that case. The result is always clamped to
+`[mu_min, mu_init]`. Use `warm_barrier=false` to restart with `mu_init`.
 
 `resolve!` mutates the engine's cached starting vector (`meta.x0`) in place: a warm call overwrites it with
 the solution it just found, and that overwrite persists.  So `warm = false`

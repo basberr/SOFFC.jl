@@ -227,10 +227,23 @@ regularisation.
 
 **Accuracy.** Projected CG uses the reduced KKT residual ratio
 `‖b − Kx‖∞ / (min(‖x‖∞, 10⁶‖b‖∞) + ‖b‖∞)`. It checks the ratio with a
-matrix-vector product against half of `sweep_rtol`. It can also stop when the
-relative preconditioned residual reaches the rounding floor of `1e-12`.
-MadNLP's iterative refinement then checks its full system, including the
-bound duals.
+matrix-vector product against half of `sweep_rtol`. The projection subtracts
+a multiplier contribution that can nearly cancel the residual. Its computed
+product `r'g` can then be negative or zero even with a definite preconditioner.
+
+With the default residual test, a negative product or a relative preconditioned
+residual at the rounding floor (`1e-12` in Float64) triggers a check of the
+original equations. When the product is nonnegative and the stationarity
+part of the ratio is at most `sqrt(eps(T))`, MadNLP's full-system refinement
+handles any remaining error. This matters for feasibility drift because
+the projected directions satisfy `Jp = 0` and cannot correct it.
+
+If the check fails and the inner inertia is correct, PCG recomputes the
+residual, projects it again and restarts once on the same matrix within
+`sweep_maxit`. A second failure uses the usual fallback. Negative curvature
+of the Newton system still requests regularisation. `sweep_stats` reports
+these restarts as `pcg_restarts`. The explicit `sweep_rtol=nothing` mode uses
+`sweep_tol` alone.
 
 **Choosing who regularises the system.** Smooth control saturation can make
 `H_yy` indefinite on the null space of `J_yy` even when the moment curvature

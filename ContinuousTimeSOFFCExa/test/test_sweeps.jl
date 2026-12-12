@@ -259,6 +259,38 @@ end
     @test lsopt(build_solver(build_soffc(21); linear_solver=:sweeps, sweep_rtol=1e-9)).sweep_rtol == 1e-9
 end
 
+@testset "sweeps: cancellation in the projected residual" begin
+    cte = ContinuousTimeSOFFCExa
+    # One free variable y and a scalar moment z with c*y + d*z = 0.
+    # Dropping the large z curvature in M produces an enormous initial
+    # residual. The first projection can then give a negative or zero
+    # product while the original equations are still far from solved.
+    L = cte.SweepLayout(false, 5, 3, 1, 1, 1, 3, 2, 1:0, [3:3], [5:5],
+        UnitRange{Int}[], UnitRange{Int}[], 1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+    function system(c, d, h; maxit=10)
+        A = [1.0 0 0 0 0; 0 1 0 0 0; 0 0 h 0 0; 1 0 0 0 0; 0 c d 0 0]
+        opt = cte.SweepOptions(sweep_layout=L, sweep_inner=:mumps, sweep_threads=1,
+            sweep_rtol=1e-12, sweep_maxit=maxit)
+        S = cte.SweepSolver(SparseMatrixCSC{Float64,Int32}(sparse(A)); opt)
+        MadNLP.factorize!(S)
+        S, Symmetric(A, :L)
+    end
+    b = [0., 1., 0., 0., 0.]
+    for (c, d) in ((0.1, 9.7), (1., 1.))
+        S, K = system(c, d, 1e16)
+        x = MadNLP.solve_linear_system!(S, copy(b))
+        @test norm(K * x - b, Inf) < 1e-12
+        @test sweep_stats(S).pcg_restarts == 1
+        @test sweep_stats(S).fallbacks == sweep_stats(S).pcg_retries == 0
+    end
+    S, _ = system(1., 1., 1e16; maxit=1)
+    @test cte._ppcg!(S, copy(b)) === :maxit
+    @test sweep_stats(S).iterations == 1 && sweep_stats(S).pcg_restarts == 0
+    S, _ = system(1., 1., -2.)
+    @test cte._ppcg!(S, copy(b)) === :negcurv
+    @test sweep_stats(S).pcg_restarts == 0
+end
+
 @testset "sweeps: det and guards" begin
     # The default deterministic layout goes straight to the block-tridiagonal solver.
     sol = solve_with(build_det(21), :sweeps)

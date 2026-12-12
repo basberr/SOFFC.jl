@@ -382,11 +382,10 @@ length `nvar` (not the initial state -- that is `update_boundary!`).
 
 MadNLP keeps its multipliers across solves and restarts only its barrier, at
 `mu_init`.  With `warm_barrier = true`, a warm restart after a converged solve
-(monotone barrier) starts the barrier at the KKT error `E` of the restart point on the
-new problem, measured by MadNLP itself in a zero-iteration pass, within MadNLP's
-`[mu_min, mu_init]`: on the central path the optimality error and the barrier are of
-the same order, so a restart near the new solution keeps a small barrier and one far
-from it gets MadNLP's own.
+(monotone barrier) sets the barrier from the larger of the primal and dual errors
+`E` on the new problem, measured by MadNLP in a zero-iteration pass. For automatic
+`:sweeps` with `E < mu_init`, complementarity caps this estimate. In all cases
+the initial barrier stays within MadNLP's `[mu_min, mu_init]`.
 
 MadNLP's counters are reset first, so every call gets the full `max_iter` and
 `sol.iter` (like `sol.time` and `sol.stats.counters`) is the work of this call.
@@ -464,6 +463,15 @@ function _warm_barrier(ips)
     _reset_counters!(ips.cnt)
     E = max(ips.inf_pr, ips.inf_du)
     isfinite(E) || return nothing
+    # A parameter change can disturb the moment equations while leaving
+    # the bound slacks and their multipliers on the central path. Raising
+    # μ to the stationarity error then pushes interior controls away from
+    # the warm point. Preserve complementarity on nearby sweep restarts.
+    S = _unwrap_ls(ips.kkt.linear_solver)
+    if S isa SweepSolver && S.opt.sweep_mreg === :auto && E < b.mu_init
+        compl = MadNLP.get_inf_compl(ips)
+        isfinite(compl) && (E = min(E, compl))
+    end
     clamp(E, b.mu_min, b.mu_init)
 end
 
