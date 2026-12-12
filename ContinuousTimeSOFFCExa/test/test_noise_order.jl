@@ -143,6 +143,7 @@ end
     @test S2 isa CTC.SweepSolver && S2.cpl !== nothing && S2.cpl.nw == 1
     @test sweep_stats(S2).fallbacks == 0
     ipw = build_solver(p1; engine=e1, linear_solver=:sweeps, max_iter=4, print_level=MadNLP.ERROR)
+    @test ipw.opt.dual_initialization_method === MadNLP.DualInitializeLeastSquares
     MadNLP.solve!(ipw)
     Sw = ipw.kkt.linear_solver
     MadNLP.factorize!(Sw)

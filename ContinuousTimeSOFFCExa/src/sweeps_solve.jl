@@ -155,8 +155,9 @@ _zsolve!(x, S::SweepSolver, r) = _zboth!(x, S, r, false)
 "y[z rows] = J_zz^-T d[z vars]."
 _ztsolve!(y, S::SweepSolver, d) = _zboth!(y, S, d, true)
 
-"out = M^-1 rhs (unscaled, KKT-indexed)."
-function _precond!(out, S::SweepSolver, rhs)
+# The dual components of M^-1 rhs and the y step. Multiplier initialization
+# needs just these two solves and can skip the forward moment sweep.
+function _sweep_adjoint!(out, S::SweepSolver, rhs)
     # 1. multipliers of the P/S rows:  J_zz' lambda_z = d_z
     _ztsolve!(out, S, rhs)
     # 2. the deterministic-size KKT, its dual right-hand side corrected by J_zy' lambda_z
@@ -175,12 +176,18 @@ function _precond!(out, S::SweepSolver, rhs)
     end
     MadNLP.solve_linear_system!(S.inner, wy)
     @inbounds for k in eachindex(Iy); out[Iy[k]] = wy[k]; end
+    out
+end
+
+"out = M^-1 rhs (unscaled, KKT-indexed)."
+function _precond!(out, S::SweepSolver, rhs)
+    _sweep_adjoint!(out, S, rhs)
     # 3. the P/S variables:  J_zz dz = r_z - J_zy dy - D_z lambda_z (by z row; D_z, the
     #    rows' diagonal, is nonzero only under a dual regularisation (then the solve is
     #    direct, so 0 here in practice) and
     #    lambda_z, from step 1, is still in out)
     rz, Zc, rp, rc, rw = S.w[6], S.Zc, S.zr_ptr, S.zr_col, S.zr_val
-    dreg, cdp, nvar = S.dualreg, S.cdp, S.L.nvar
+    dreg, cdp, nvar, nz = S.dualreg, S.cdp, S.L.nvar, S.csc.nzval
     _pfor(S.chZr) do lo, hi
         @inbounds for t in lo:hi
             zc = Zc[t]

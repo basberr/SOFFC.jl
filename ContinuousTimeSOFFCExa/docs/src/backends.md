@@ -166,6 +166,7 @@ for the linear residual ratio.
 
 | option | default | meaning |
 |---|---|---|
+| `sweep_dual_init` | `:auto` | try the moment adjoint for noise order zero unless a MadNLP multiplier limit was supplied. Use `:madnlp` for the previous behaviour or `:adjoint` to request the adjoint explicitly. |
 | `sweep_rtol` | `min(richardson_tol, 1e-12)` | target for the reduced KKT residual ratio. If omitted, `richardson_tol` defaults to `tol^(5/4)`. Set `sweep_rtol = nothing` to use `sweep_tol`. |
 | `sweep_tol` | `1e-8` | relative preconditioned residual tolerance when `sweep_rtol = nothing` |
 | `sweep_inner` | `:auto` | direct solver for the deterministic-size KKT. `:auto` selects `:blocktridiag`. Pass a solver symbol such as `:mumps` or `:ma27`, or a solver type, to override it. |
@@ -192,6 +193,29 @@ sweep_stats(sol.engine)    # solves, iterations, per_solve, max, unconverged, fa
 `fallbacks` and `direct_factorizations` in `sweep_stats` cover the full KKT,
 while `inner_fallbacks` counts how often `:blocktridiag` fell back to MA97 or
 MUMPS on the inner `K_y` block (allowing projected CG to continue).
+
+**Initial multipliers.** For a cold start, split the variables into moments
+`z` and the remaining variables `y`. At MadNLP's initial point, a transposed
+sweep solves `J_zz' λ_z = -g_z` for the moment multipliers, where `g` is the
+objective gradient. One inner solve then minimises
+`‖g_y + J_zy' λ_z + J_yy' λ_y‖₂`. This skips the forward sweep and the PCG
+iterations of a full least-squares initialisation. The unit bound multipliers
+that MadNLP sets at startup can dominate the moment adjoints, so they are
+excluded from this estimate. MadNLP retains them in its own convergence tests.
+
+`sweep_stats(sol.engine).dual_init` reports the infinity norms of `g`
+(`before`), `g + J'λ` (`after`) and `λ` (`magnitude`), plus `accepted`.
+These are in the model's coordinates after any `autoscale`. They differ from
+MadNLP's `inf_du`, which includes bound terms and multiplier scaling.
+The solver accepts a finite estimate if it strictly reduces this residual.
+Otherwise it reuses the initial factorisation for MadNLP's least-squares
+rule. Only that rule applies `constr_mult_init_max`. The report is `nothing`
+when no adjoint was attempted, including on a saved primal-dual warm start.
+An explicit `dual_initialization_method` takes precedence.
+
+For `noise_order=1`, `:auto` keeps MadNLP's initialisation. The coupled
+moment system can give a small adjoint residual and still fail to converge
+from the resulting multipliers. Explicit `:adjoint` is experimental there.
 
 **Fallback.** With `sweep_fallback = true`, Krylov breakdown or exhaustion of
 `sweep_maxit` triggers a direct factorisation of the full KKT matrix. That

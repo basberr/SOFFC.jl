@@ -145,3 +145,48 @@ function MadNLP.regularize_diagonal!(kkt::_SweepKKT, primal, dual)
     kkt.du_diag .-= dual
     return
 end
+
+# ---- Cold-start constraint multipliers -----------------------------------------
+struct _SweepAdjoint <: MadNLP.DualInitializeOptions end
+
+# At initialization MadNLP supplies the identity Hessian and zero dual diagonal.
+# Dropping the identity on the moment variables gives exactly the sweeps
+# preconditioner. Its dual solves satisfy Jzz' λz = -gz and minimize
+# ‖gy + Jzy' λz + Jyy' λy‖₂. Use the objective gradient alone because propagating
+# the initial unit bound multipliers through Jzz' can swamp the cost adjoint.
+function _initial_adjoint!(S::SweepSolver{T}, y, g) where T
+    nv = S.L.nvar
+    rhs, out = S.pw[1], S.pw[2]
+    fill!(rhs, zero(T))
+    fill!(out, zero(T))
+    view(rhs, 1:nv) .= .-g
+    _sweep_adjoint!(out, S, rhs)
+    candidate = view(out, nv+1:S.L.n)
+    before = norm(g, Inf)
+    _Jt_sub!(rhs, S, out)
+    after = _maxabs(rhs, nv)
+    magnitude = norm(candidate, Inf)
+    accepted = isfinite(magnitude) && isfinite(after) && after < before
+    S.cnt.dual_init = (; accepted, before, after, magnitude)
+    accepted && copyto!(y, candidate)
+    accepted
+end
+
+function MadNLP.initialize_dual(solver::MadNLP.AbstractMadNLPSolver{T},
+    ::Type{_SweepAdjoint}) where T
+    kkt = MadNLP.get_kkt(solver)
+    S = kkt.linear_solver
+    y = MadNLP.get_y(solver)
+    MadNLP.factorize_wrapper!(solver)
+    if !S.mode_direct && _inertia_ok(S, MadNLP.inertia(S))
+        _initial_adjoint!(S, y, MadNLP.primal(MadNLP.get_f(solver))) && return y
+    end
+    # Fall back to MadNLP's least-squares rule, reusing the factorization.
+    MadNLP.set_initial_rhs!(solver, kkt)
+    d = MadNLP.get_d(solver)
+    ok = MadNLP.solve_refine_wrapper!(d, solver, MadNLP.get_p(solver), MadNLP.get__w4(solver))
+    λ = MadNLP.dual(d)
+    m = norm(λ, Inf)
+    ok && isfinite(m) && m <= MadNLP.get_opt(solver).constr_mult_init_max ?
+        copyto!(y, λ) : fill!(y, zero(T))
+end

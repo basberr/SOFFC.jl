@@ -7,10 +7,56 @@
 
 using SparseArrays
 
-const MADNLP_RULE = (; sweep_reduced_regularization=false)
+const MADNLP_RULE = (; sweep_reduced_regularization=false, sweep_dual_init=:madnlp)
 
 solve_with(prob, ls; kw...) = solve(prob; linear_solver=ls, max_iter=200, tol=1e-8,
     print_level=MadNLP.ERROR, kw...)
+
+@testset "sweeps multiplier initialization" begin
+    cte = ContinuousTimeSOFFCExa
+    for prob in (build_sooc(11), build_soffc(11),
+        SOFFCProblem(plant_data(11; Qf=gn_weight((x, t) -> [x[1], x[2]])),
+            f_plant, G_plant, g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant),
+        SOFFCProblem(plant_data(11), f_plant, G_plant, g_plant, H_plant, ell_plant,
+            phi_plant; mass_matrix=M_plant, formulation=:covariance))
+        ips = build_solver(prob; linear_solver=:sweeps, sweep_dual_init=:adjoint, autoscale=true)
+        MadNLP.initialize!(ips)
+        S = ips.kkt.linear_solver
+        J = Matrix(ips.kkt.jac_com)
+        g = MadNLP.primal(MadNLP.get_f(ips))
+        yc, zc = S.Yc .- S.L.nvar, S.Zc .- S.L.nvar
+        # Independent dense reference for the moment equations and the
+        # rectangular least-squares problem on the remaining columns.
+        λz = J[zc, S.Zv]' \ -g[S.Zv]
+        λy = J[yc, S.Yv]' \ (-g[S.Yv] - J[zc, S.Yv]' * λz)
+        st = sweep_stats(S)
+        @test st.dual_init.accepted
+        @test st.solves == 0
+        @test ips.y[zc] ≈ λz
+        @test ips.y[yc] ≈ λy
+        @test st.dual_init.after ≈ norm(g + J' * ips.y, Inf)
+
+        # A large but exactly representable stationarity correction should
+        # survive the default least-squares cutoff. Reject a zero improvement.
+        λ = 1e5 .* randn(MersenneTwister(42), length(ips.y))
+        y = similar(λ)
+        @test cte._initial_adjoint!(S, y, -(J' * λ))
+        @test y ≈ λ
+        @test !cte._initial_adjoint!(S, y, zero(g))
+        @test y ≈ λ
+    end
+    prob = build_soffc(11)
+    init(; kw...) = build_solver(prob; linear_solver=:sweeps, kw...).opt.dual_initialization_method
+    @test init() === cte._SweepAdjoint
+    @test init(constr_mult_init_max=1e6) === MadNLP.DualInitializeLeastSquares
+    @test init(sweep_dual_init=:madnlp) === MadNLP.DualInitializeLeastSquares
+    @test init(dual_initialization_method=MadNLP.DualInitializeSetZero) === MadNLP.DualInitializeSetZero
+    @test_throws ArgumentError init(sweep_dual_init=:invalid)
+    sol = solve_with(prob, :sweeps)
+    restarted = solve_with(prob, :sweeps; warm=warm_state(sol))
+    @test restarted.status === :SOLVE_SUCCEEDED
+    @test sweep_stats(restarted.engine).dual_init === nothing
+end
 
 @testset "sweeps: same iterates as MUMPS" begin
     cases = [

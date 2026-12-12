@@ -130,6 +130,12 @@ everything `solve` takes; unrecognised keywords are forwarded to MadNLP.
 handed the P/S layout of the engine.  A problem without `P` has nothing to sweep
 and gets MA97 with a licensed HSL, MUMPS otherwise.
 
+`sweep_dual_init = :auto` tries a moment adjoint for cold starts with
+`:sweeps` at noise order zero unless `constr_mult_init_max` is supplied.
+Coupled first-order noise defaults to MadNLP's initialisation. Select `:madnlp` for
+MadNLP's own rule or `:adjoint` to try the adjoint even with an explicit
+least-squares limit. See `sweep_stats(engine).dual_init`.
+
 `structural_restoration = true` (the default, with `P`): when MadNLP's line search
 fails, the point is first projected onto the flow rows (P, S re-solved; then x rolled
 out too) and kept if it passes MadNLP's own test for leaving restoration; MadNLP's
@@ -172,8 +178,11 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
     structural_restoration::Bool=true, structural_order::Bool=true, gain_start::Symbol=:auto,
+    sweep_dual_init::Symbol=:auto,
     x_guess=nothing, u_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
+    sweep_dual_init in (:auto, :adjoint, :madnlp) ||
+        throw(ArgumentError("sweep_dual_init must be :auto, :adjoint or :madnlp"))
     if engine === nothing
         e = Engine(prob; code=code, verbose=verbose, backend=backend, eval_on=eval_on,
             codegen=codegen, eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
@@ -379,6 +388,14 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     ls === BlockTridiagSolver && (opts[:sweep_layout] = sweep_layout(e))
     if ls === SweepSolver
         opts[:sweep_layout] = sweep_layout(e)
+        # With coupled first-order noise, even a small adjoint residual can
+        # lead the next step outside the feasible covariance domain.
+        # An explicit least-squares limit requests MadNLP's initialization.
+        # Explicit dual_initialization_method and dual_initialized still win.
+        if sweep_dual_init === :adjoint ||
+           (sweep_dual_init === :auto && !_noise1(prob) && !haskey(kwargs, :constr_mult_init_max))
+            opts[:dual_initialization_method] = _SweepAdjoint
+        end
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
         # one (an unexpected layout) the fallback orders the KKT itself
         opts[:sweep_pairing] = try

@@ -204,6 +204,7 @@ end
 
 # The counts of a SweepSolver, which `sweep_stats` reports
 Base.@kwdef mutable struct _SweepCounts
+    dual_init::Union{Nothing,NamedTuple} = nothing
     nsolve::Int = 0; nit::Int = 0         # KKT solves, PCG iterations
     maxit_seen::Int = 0; nfail::Int = 0   # the most in one solve; solves short of sweep_tol
     nfallback::Int = 0; ndirect::Int = 0  # fallbacks to the direct solver, its factorisations
@@ -600,7 +601,9 @@ the factorisations it made, the inner `:blocktridiag` sparse fallbacks
 sent back to MadNLP), the factorisations where the preconditioner shifted `H_yy` and
 its last shift, and, under `sweep_check_inertia = true`, how the inertia verdicts
 compared with MUMPS's.  `nothing` for any other linear solver, and for an engine
-that has not been solved yet.
+that has not been solved yet. `dual_init` records the adjoint's acceptance,
+stationarity norms before and after the correction (excluding bound terms),
+and multiplier magnitude, or `nothing` when no adjoint was attempted.
 """
 function sweep_stats(S::SweepSolver)
     c = S.cnt
@@ -609,7 +612,7 @@ function sweep_stats(S::SweepSolver)
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
         direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,
         negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
-        inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk))
+        inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk), dual_init=c.dual_init)
 end
 _unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
 sweep_stats(e::Engine) = (c = e.cache[];
