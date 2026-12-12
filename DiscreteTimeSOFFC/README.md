@@ -9,7 +9,7 @@ $$\mathbf{x}_{t+1} = \mathbf{x}_{t} + \mathbf{f}_{t}(\mathbf{x}_{t}, \mathbf{u}_
 
 $$\mathbf{y}_{t} = \mathbf{g}_{t}(\mathbf{x}_{t})\,dt + \mathbf{H}_{t}(\mathbf{x}_{t})\sqrt{dt}\,\boldsymbol{\eta}_{t}, \qquad t = 1, 2, \dots, N$$
 
-$$\mathbb{J}(\mathbf{u}_{0:N-1}) = \mathbb{E}\!\left[ \phi_{N}(\mathbf{x}_{N}) + \sum_{t=0}^{N-1} \ell_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})\,dt \right] \rightarrow \min $$
+$$\mathbb{J}(\mathbf{u}_{0:N-1}) = \mathbb{E}\!\left[ \phi_{N}(\mathbf{x}_{N}) + \sum_{t=0}^{N-1} \ell_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})dt \right] \rightarrow \min $$
 
 where the controller is restricted to an affine estimate-basedfeedback form. **The `dynamics`, `costs`
 and `outputs` functions you implement return $\mathbf{f}$, $\mathbf{G}$, $\ell$, $\phi$,
