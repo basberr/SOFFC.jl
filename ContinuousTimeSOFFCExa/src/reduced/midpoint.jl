@@ -9,6 +9,7 @@ const Exa = CT.ExaModels
 include("mean.jl")
 include("moments.jl")
 include("adjoints.jl")
+include("covariance.jl")
 include("secant.jl")
 include("linear_controls.jl")
 include("replay.jl")
@@ -52,20 +53,33 @@ function coefficient_expr(p, lifted)
         N = CT._auto_N(p,x,u,t,par)
         blocks = (blocks...,free ? tf.*N : N)
     end
+    if CT._noise1(p)
+        # Differentiate M G = G_rhs locally, with the solved G as an independent input.
+        # The reverse pass sends the resulting G weight through the same mass solve.
+        gs = Sy.variables(:gs,1:length(G))
+        gr = G-M*reshape(gs,size(G))
+        gx,gu = CT._noise_jacobians(gr,x,u)
+        hx,_ = CT._noise_jacobians(H,x,Sy.Num[])
+        blocks = (blocks...,gx...,gu...,hx...)
+        z = vcat(z,gs)
+    end
     sizes = collect(map(size,blocks))
     edges = cumsum([0;collect(map(length,blocks))])
     raw = Sy.Num.(vcat(vec.(blocks)...))
     idx = findall(!iszero,raw)
     vals = raw[idx]
-    rows,cols,j = findnz(Sy.sparsejacobian(vals,z[1:nv]))
-    # Only the control columns contribute to the local curvature correction.
+    vars = CT._noise1(p) ? vcat(z[1:nv],gs) : z[1:nv]
+    rows,cols,j = findnz(Sy.sparsejacobian(vals,vars))
+    # Differentiate only the control columns of the raw Jacobian. Keep
+    # one triangle of each coefficient's local Hessian. For order-one
+    # noise gs is independent here: its coefficient -M_x is control-free.
     uj = findall(c -> n < c <= n+m, cols)
     hi,hj,h = isempty(uj) ? (Int[],Int[],Sy.Num[]) : findnz(Sy.sparsejacobian(j[uj],u))
     entries = [(idx[rows[uj[i]]],cols[uj[i]]-n,c) for (i,c) in zip(hi,hj)]
     keep = findall(t -> t[2] >= t[3],entries)
     curvature = entries[keep]
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
-    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),
+    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
@@ -128,10 +142,17 @@ optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,guess...)
-    CT._check_reduced_problem(p)
-    any(!isnothing,(L_guess,L_lb,L_ub)) &&
-        throw(ArgumentError("gain inputs require formulation=:covariance with method=:full_kkt"))
+    CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
+    !CT._covariance(p) && any(!isnothing,(L_guess,L_lb,L_ub)) &&
+        throw(ArgumentError("gain inputs require formulation=:covariance"))
     e = isnothing(nominal_engine) ? CT._reduced_engine(p;use_cache,cache_dir).nominal : nominal_engine
+    if CT._covariance(p)
+        isnothing(L_guess) || size(L_guess)==(e.nu,e.nx,e.M) ||
+            throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
+        for b in (L_lb,L_ub)
+            isnothing(b) || size(b)==(e.nu,e.nx) || throw(DimensionMismatch("gain bounds must be nu × nx"))
+        end
+    end
     base = CT.build_model(e;guess...)
     nominal = Midpoint.oracle(e)
     k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
@@ -142,10 +163,10 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
             v[clock(e,i)] = tf
         end
     end
-    # With a free clock, initialize the drift at the physical midpoint
-    # and at the transferred duration, which may differ from data.T.
-    if e.code.nxd > 0 && e.oclk != 0
-        tf = v[clock(e,0)]
+    # build_model initializes the descriptor lift at the Euler endpoint.
+    # A converged midpoint trajectory must remain feasible on transfer.
+    if e.code.nxd > 0 && (CT._covariance(p) || e.oclk != 0)
+        tf = e.oclk == 0 ? p.data.T : v[clock(e,0)]
         par = CT._with_tf(p.data,CT.params(e),tf)
         left = e.x0c
         for i in 1:e.M
@@ -163,10 +184,14 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
     initial = refresh!(w,e,k,v)
     if substeps === :auto
         counts = select_grid(w.r,e,initial)
+        CT._covariance(p) && refine_covariance_grid!(counts,w,k,e.dtau,L_guess,L_lb,L_ub)
         if any(>(1),counts)
             w = workspace(e,k,P0,Qf,counts)
             initial = refresh!(w,e,k,v)
         end
+    end
+    if CT._covariance(p)
+        return covariance_oracle(e,k,nominal,base.meta,counts,w,L_guess,L_lb,L_ub)
     end
     build_oracle(e,k,nominal,base.meta,counts,w,initial)
 end

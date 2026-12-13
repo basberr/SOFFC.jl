@@ -41,10 +41,10 @@ Define a problem, solve it, get a trajectory.
 The default `method=:full_kkt` uses implicit Euler. For Float64
 SOFFC on CPU, `method=:reduced_kkt` uses implicit midpoint with moment
 propagation and discrete adjoints inside the objective. It supports both
-fixed and free final time for `:cost_to_go`. Use `method=:full_kkt` for
-`:covariance` and first-order noise. Use `linear_solver=:auto`
+fixed and free final time for `:cost_to_go`. Reduced `:covariance` supports
+noise orders zero and one on fixed horizons. Use `linear_solver=:auto`
 or `:mumps` for this path. Its stochastic Hessian is approximate (local
-curvature and SR1). It recomputes moments from the nominal trajectory.
+curvature and SR1). It recomputes moments from the mean and gains.
 
 The keyword arguments are all optional:
 

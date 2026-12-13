@@ -3,7 +3,7 @@
 `SOFFCProblem` supports two formulations for the feedback law
 `u_applied = u − L * (x̂ − x)`, where `x` is the nominal state and `x̂` is the
 state estimate (the convention of `ContinuousTimeSOFFC`). Both optimize the nominal
-control `u` and propagate the estimation-error covariance `P`. The full KKT system stores `−L` internally. The public interfaces `sol.L`, `feedback_gain_cov`, `L_guess`, `L_lb` and `L_ub` all use `L`.
+control `u` and propagate the estimation-error covariance `P`. The full KKT system stores `−L` internally. The reduced KKT system, `sol.L`, `feedback_gain_cov`, `L_guess`, `L_lb` and `L_ub` all use `L`.
 
 | Constructor keyword | Feedback gain | Second matrix |
 |---|---|---|
@@ -15,7 +15,7 @@ See the [user guide](@ref "Feedback formulation") for solver calls and output sh
 ## Reduced midpoint transcription
 
 The equations in the following sections describe the default full KKT
-transcription. For `:cost_to_go`, `method=:reduced_kkt` uses the same
+transcription. The experimental `method=:reduced_kkt` uses the same
 continuous model with a different time discretization. Nominal states and
 controls determine the coefficients at each interval midpoint. The oracle
 integrates the continuous moment equations and differentiates the resulting
@@ -47,13 +47,37 @@ input gradient is `U⁻¹ Y U⁻ᵀ`. A forward filter sweep and a backward
 regulator sweep use this same routine. Both are reversed for the gradient.
 The regulator completes the square when a mixed weight is present.
 
-The oracle selects substep counts from the starting trajectory. On each
-interval it compares the integrated stochastic running cost with m and
-2m substeps, holding the incoming P and S fixed. It doubles m from 1
-up to 32 until the difference is at most 0.005 times the sum of the
-absolute finer integral and the absolute initial stochastic cost per
-interval. The counts stay fixed throughout the solve, so the adjoint
-differentiates a fixed map. Use `substeps=fill(2,N-1)` to check a fixed
+In the covariance formulation the estimated state uses a forward
+Lyapunov step. Write `F = A − B L`, `Pₘ = (P + P₊)/2` and `Bᵢ = Pₘ D Pₘ`.
+The oracle reuses the Padé step above for
+
+```
+Σ′ = F Σ + Σ Fᵀ + Bᵢ
+(X, A, V, D) = (Σ, F, Bᵢ, 0)
+```
+
+For frozen coefficients this leaves any stationary covariance unchanged.
+It preserves positive semidefiniteness in exact arithmetic when Σ and
+Bᵢ are positive semidefinite and the solves are nonsingular. The
+stochastic running cost uses averages of adjacent P and Σ values.
+For order-one noise, a half step with the initial effective noise
+covariances predicts the midpoint P and Σ. The full step starts again
+from the original moments and uses the predicted effective noise.
+The adjoint differentiates both steps, including the derivatives of
+`M G = G_rhs` for state-dependent mass. Rate and conditioning should be
+checked by grid refinement for stiff or saturated problems.
+
+The default substep counts use a cost-to-go quadrature estimate on the
+starting trajectory. The estimate can miss fast transients of Σ when
+the regulator is nearly stationary. For `:covariance`, the solver also
+computes the spectral radius ρ of `A − B L` at each stage using the initial
+bounded gain. It takes at least `ceil(h ρ)` substeps over the interval of
+length h, subject to a cap of 32. The counts stay fixed throughout the
+solve, so the adjoint differentiates a fixed map.
+
+These are heuristics. Neither the initial spectrum nor the quadrature
+estimate bounds the error for later gains or coupled first-order noise.
+Set `substeps=fill(2,N-1)` to override both rules and check a fixed
 subdivision without increasing the number of controls.
 
 ## Descriptor dynamics

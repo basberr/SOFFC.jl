@@ -17,16 +17,11 @@ _weight_node(::ReducedEngine,X,t,h) = ((X[:,t-1]+X[:,t])/2,(t-1.5)*h)
 scales_P(::ReducedEngine) = Float64[]
 scales_S(::ReducedEngine) = Float64[]
 
-function _check_reduced_problem(p)
-    p isa SOFFCProblem || throw(ArgumentError("method=:reduced_kkt requires SOFFCProblem"))
-    _covariance(p) && throw(ArgumentError(
-        "method=:reduced_kkt supports formulation=:cost_to_go. Use method=:full_kkt for :covariance."))
-end
-
 function _reduced_engine(p; code=nothing, backend=nothing, eval_on=:auto,
         codegen=:auto, eltype=nothing, engine=nothing, verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
-    _check_reduced_problem(p)
+    p isa SOFFCProblem || throw(ArgumentError("method=:reduced_kkt requires SOFFCProblem"))
+    _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&
         codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
         "reduced KKT uses the Float64 CPU oracle with automatic code generation"))
@@ -40,7 +35,8 @@ function _reduced_engine(p; code=nothing, backend=nothing, eval_on=:auto,
     det = DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
     b = Engine(det;verbose,use_cache,cache_dir)
-    ReducedEngine(p,b,Matrix(d.P0),b.nx,b.nu,b.M,b.nvar,b.ncon,Ref{Any}(nothing))
+    n = b.nvar + (_covariance(p) ? b.nx*b.nu*b.M : 0)
+    ReducedEngine(p,b,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
 end
 
 function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
@@ -65,6 +61,9 @@ function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_gues
     g = isnothing(guess) ? (;) : _guess_from(e.nominal,guess)
     x_guess === nothing && (x_guess = get(g,:x_guess,nothing))
     u_guess === nothing && (u_guess = get(g,:u_guess,nothing))
+    if _covariance(e.prob) && isnothing(L_guess) && hasproperty(guess,:L) && !isempty(guess.L)
+        L_guess = guess.L
+    end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
     Midpoint.problem(e.prob; nominal_engine=e.nominal, x_guess,u_guess,L_guess,tf_guess,
         L_lb,L_ub,substeps,use_cache,cache_dir,P0=e.P0)
@@ -100,23 +99,36 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     discretization === :implicit_midpoint && hessian === :sr1 || throw(ArgumentError(
         "reduced KKT currently supports discretization=:implicit_midpoint and hessian=:sr1"))
     nlp_scaling && throw(ArgumentError("reduced SR1 requires nlp_scaling=false"))
-    for (name,g) in (("P_guess",P_guess),("S_guess",S_guess))
+    for (name,g) in (("P_guess",P_guess),("S_guess",S_guess),("Σ_guess",Σ_guess))
         isnothing(g) || _spread(g,_np(e.nx),e.M+1,name)
     end
-    isnothing(Σ_guess) || throw(ArgumentError("Σ_guess requires :covariance with method=:full_kkt"))
+    !isnothing(Σ_guess) && !_covariance(e.prob) && throw(ArgumentError("Σ_guess requires :covariance"))
     if !isnothing(warm)
         isnothing(guess) || throw(ArgumentError("supply either warm or guess"))
         length(warm.x)==length(warm.zl)==length(warm.zu)==e.nvar && length(warm.y)==e.ncon &&
             isempty(warm.sP) && isempty(warm.sS) || throw(DimensionMismatch("incompatible warm state"))
         # Select automatic subdivisions on the restart trajectory too.
-        x_guess,u_guess = _unflatten(e.nominal,warm.x)
+        n = e.nominal.nvar
+        x_guess,u_guess = _unflatten(e.nominal,view(warm.x,1:n))
+        _covariance(e.prob) && (L_guess = reshape(view(warm.x,n+1:e.nvar),e.nu,e.nx,e.M))
     end
     # autoscale applies to explicit moments only. Accept it for shared option sets.
     tf_guess = isnothing(warm) || e.nominal.oclk == 0 ? nothing : warm.x[e.nominal.oclk+1]
     a = _reduced_model(e;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub,substeps,use_cache,cache_dir)
     isnothing(warm) || copyto!(a.meta.x0,warm.x)
     tol = something(tol,1e-8)
-    opts = merge(_warm_opts(warm_start,mu_init,tol),Dict{Symbol,Any}(kwargs))
+    # Preserve a feasible midpoint trajectory on transfer. For a nearly
+    # feasible start, MadNLP's second-order correction can accept enormous
+    # increases in covariance cost for tiny decreases in the mean defect.
+    transfer = _covariance(e.prob) && guess isa Solution && guess.engine isa ReducedEngine &&
+        guess.status in (:SOLVE_SUCCEEDED,:SOLVED_TO_ACCEPTABLE_LEVEL) &&
+        norm(a.cb.res!(zeros(e.ncon),a.meta.x0),Inf) <= sqrt(tol)
+    transfer && isnothing(warm_start) && (warm_start = true)
+    opts = _warm_opts(warm_start,mu_init,tol)
+    if transfer && warm_start
+        merge!(opts,Dict{Symbol,Any}(:max_soc=>0,:obj_max_inc=>-1.,:delta=>1e-4))
+    end
+    merge!(opts,Dict{Symbol,Any}(kwargs))
     isnothing(warm) || (opts[:dual_initialized]=true)
     ca = Midpoint.solver_model(a;tol,opts...)
     e.cache[] = ca
@@ -159,13 +171,17 @@ end
 _pack_nodes(X) = reduce(hcat,pack_vech.(X))
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
-    X,U = _unflatten(e.nominal,st.solution)
+    X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
     r = a.evaluate(st.solution)
     P = _pack_nodes(r.P)
-    S = _pack_nodes(r.S)
+    if _covariance(e.prob)
+        S,Σ,L = zeros(0,0),_pack_nodes(r.Σ),r.L
+    else
+        S,Σ,L = _pack_nodes(r.S),zeros(0,0),zeros(0,0,0)
+    end
     tf = e.nominal.oclk == 0 ? e.prob.data.T : st.solution[e.nominal.oclk+1]
     sol = Solution{typeof(e)}(e,X,U,P,S,tf,st.objective,Symbol(st.status),
-                             st.iter,t,st,params(e),zeros(0,0),zeros(0,0,0))
+                             st.iter,t,st,params(e),Σ,L)
     _check_solution(sol,check_psd,check_weights)
 end
 
@@ -175,6 +191,7 @@ _eltype(::ReducedEngine) = Float64
 # changed both the live parameters and the oracle's internal substep grid.
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
     p = s.engine.prob
+    _covariance(p) && return (;s.L,s.Σ)
     n,m,M = s.engine.nx,s.engine.nu,s.engine.M
     L = zeros(m,n,M)
     Σ = propagate_covariance ? zeros(_np(n),M+1) : zeros(0,0)
@@ -190,7 +207,7 @@ function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::B
         L[:,:,i] = K
         if propagate_covariance
             PC = unpack_P((s.P[:,i]+s.P[:,i+1])/2,n)*C'
-            Y = Midpoint.estimate_step(A-B*K,Y,PC*W*PC',h)
+            Y = Midpoint.estimate_step(A-B*K,Y,PC*W*PC',h).Ynext
             Σ[:,i+1] = pack_vech(Y)
         end
     end

@@ -152,10 +152,8 @@ O(nx²)-wide dense fronts. See [The structured solver](@ref).
 implicit Euler NLP. With `linear_solver = :sweeps`, the linear solver eliminates
 their Newton increments.
 
-For a Float64 SOFFC problem on the CPU with `formulation=:cost_to_go`,
-`method=:reduced_kkt` integrates the moments inside the objective.
-Use the default full method for `:covariance`, first-order noise, gain
-bounds, devices, deterministic problems and SOOC.
+For an SOFFC problem on the CPU, try the experimental
+`method = :reduced_kkt` to integrate the moments inside the objective instead.
 
 ```julia
 initial = solve(det)
@@ -169,25 +167,67 @@ The nominal dynamics use implicit midpoint. There are N state nodes and
 N−1 controls at interval midpoints. A mass matrix may add derivative
 variables. No midpoint states or moment variables are added. Node and
 control bounds still apply. The model fixes the internal moment subdivisions
-at construction. See the [subdivision rule](@ref "Reduced midpoint transcription").
+at construction. In `:covariance`, faster closed-loop modes can trigger
+additional substeps. See the [subdivision rule](@ref "Reduced midpoint transcription").
 Rebuild the model to select a new grid after a large parameter change.
 A new solve with a previous solution as its guess can select a different
 subdivision grid. For comparisons of exactly the same discretized objective,
 pass the same `substeps` vector to both solves or use `resolve!` on the
 existing engine.
 
+| Problem options | Variables besides the nominal trajectory | Propagation |
+|---|---|---|
+| `:cost_to_go`, order 0 | None | Forward P and backward S |
+| `:covariance`, order 0 | Feedback gains L | Forward P and Σ |
+| `:covariance`, order 1 | Feedback gains L | Coupled forward P and Σ |
+
 Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
 `T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
 call. Read `final_time(s)` and `times(s)` for the optimized duration and
 physical grid. A previous solution supplied as `guess` seeds the clock too.
+Reduced `:covariance` requires a fixed horizon.
 
-The oracle integrates P forward and S backward. It reverses these
-recurrences to differentiate the discretized objective. The reduced
-Hessian is approximate. It combines exact nominal curvature, local
-control curvature for nonlinear maps such as smooth saturation and
-positive SR1 updates. Check the solver status and `psd_report(s)`
-before using a solution. The accessor `feedback_gain_cov(s)` reconstructs
-the gains and estimate covariance from midpoint coefficients.
+Set `formulation`, `noise_order` and `cross_terms` on `SOFFCProblem` as usual.
+For example, to include multiplicative noise and optimize the gains, use
+
+```julia
+cov = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
+                   mass_matrix=M, formulation=:covariance, noise_order=1)
+sc = solve(cov; method=:reduced_kkt, guess=s)
+L, Σ = feedback_gain_cov(sc)
+```
+
+The covariance model uses the public sign convention for L. Pass
+`L_guess` of size `(nu,nx,N-1)` or a covariance solution. Otherwise the
+starting gains come from a regulator Riccati sweep at physical midpoints.
+First-order noise also contributes an initial gain correction using the
+process covariance adjoint.
+`L_lb` and `L_ub` are matrices of size `(nu,nx)`. The estimate covariance
+starts at zero. The total state covariance is P + Σ. For `:cost_to_go`,
+`feedback_gain_cov` reconstructs gains and Σ using midpoint coefficients.
+
+When a converged reduced solution already satisfies the new nominal
+constraints to within `sqrt(tol)`, a covariance solve preserves that
+start with a small bound push and barrier. It uses MadNLP's regular
+line search with `max_soc=0`, `obj_max_inc=-1` and `delta=1e-4` to
+limit objective jumps as feasibility improves. These are starting
+and line search options. The KKT stopping tolerance stays unchanged.
+Explicit settings override the defaults. Use `warm_start=false` to
+disable this automatic treatment.
+
+Both formulations differentiate the discretized objective by reversing the
+integration steps. The reduced Hessian is approximate. Both formulations
+reuse the moment adjoints to compute the local curvature of nonlinear
+control maps such as smooth saturation. This also covers the derivative
+maps of the diffusion for `noise_order=1`. The oracle skips this correction
+when all raw coefficients are affine in the controls. Positive SR1 updates
+approximate the remaining curvature. No additional solver option is needed.
+
+For the high-dimensional arm benchmarks, reduced covariance can fail
+to converge. The oracle rejects trial steps with indefinite P or Σ beyond
+roundoff, so a valid starting policy is important. Check the solver status
+and `psd_report(sol)` before using a solution. The full KKT formulation
+remains the safer choice for covariance on these models.
 
 The raw MadNLP multipliers belong to the nominal constraints.
 The moment adjoints are the multipliers of the eliminated discrete
@@ -204,7 +244,9 @@ Pass it consistently when supplying an engine. The returned solution
 supports `warm_state`, `update_params!`, `update_boundary!` and
 `resolve!(s.engine)`. Reuse a warm state only with the same method,
 formulation, dimensions and grid. To transfer a nominal trajectory across
-methods, use `guess=s`.
+methods, use `guess=s`. The reduced method currently requires Float64,
+host evaluation and a fixed horizon for covariance. Use the full method for
+devices, deterministic problems and SOOC.
 
 ## Reading the answer
 

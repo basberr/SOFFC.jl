@@ -124,7 +124,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
     n = length(a.meta.x0)
-    explicit = !local_midpoint(a.e)
+    explicit = !local_midpoint(a.e) || n != a.e.nvar
     explicit && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag requires fixed-time lifted descriptor dynamics and :cost_to_go"))
     # Save the stochastic gradient. Only form secants at Hessian evaluations.

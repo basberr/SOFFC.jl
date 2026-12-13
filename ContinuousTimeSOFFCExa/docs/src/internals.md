@@ -273,7 +273,12 @@ control Hessian at each interval.
 Here `G_j` is a column of the solved process diffusion and `W` is the
 adjoint of its process covariance. The first term comes from the quadratic
 map `G Gᵀ`. The second differentiates the coefficient maps themselves.
-The two terms share the same reverse pass.
+The two terms share the same reverse pass. For covariance with first-order
+noise, both predictor and corrector contribute to the adjoints. The raw
+coefficients include the Jacobians of the noise maps. The independent
+solved diffusion in the descriptor derivative has a control-independent
+coefficient, so its adjoint can be folded back into the diffusion weight
+before the contraction.
 
 The symbolic trace retains only nonzero lower-triangular entries from
 differentiating control columns of the coefficient Jacobian. This can
@@ -281,8 +286,10 @@ require selected third derivatives of drift and diffusion when their
 linearizations are nonlinear in controls. For weights derived from a
 nonquadratic running cost, differentiating its second derivatives twice
 can require fourth derivatives. Each chunk reuses a numeric buffer.
-Positive SR1 updates approximate the remaining curvature, including
-changes in the moment adjoints. No full trajectory Hessian is formed.
+No full trajectory Hessian is formed. This is a local approximation,
+including for multiplicative noise. Changes of moment adjoints, mixed
+control and gain terms, and other omitted curvature are approximated
+through positive SR1 updates.
 
 ## Reduced CPU callbacks
 

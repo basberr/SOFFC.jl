@@ -25,7 +25,7 @@ function workspace(e,k,P0,weight,counts)
     copyto!(allP[1],P0)
     weight isa AbstractMatrix && copyto!(allS[end],weight)
     par = collect(Float64, values(CT.params(e)))
-    z = [[zeros(k.nv);e.dtau*(i-0.5);par] for i in 1:e.M]
+    z = [[zeros(k.nv);e.dtau*(i-0.5);par;zeros(k.noise ? n*nw : 0)] for i in 1:e.M]
     r = (;allP,allS,P=allP[grid.edge],S=allS[grid.edge],
         U=[lu_storage(n) for _ in 1:N],V=[lu_storage(n) for _ in 1:N],
         nodes,z,dt=grid.dt[parent],grid,
@@ -93,15 +93,6 @@ function step!(Y,fac,f,X)
     sym!(rdiv!(Y,factor!(fac)))
 end
 
-# Reconstruct the estimate covariance for feedback_gain_cov. This Lyapunov
-# flow uses the same graph step with a zero quadratic coefficient.
-function estimate_step(F,Y,B,h)
-    n = size(Y,1)
-    f = flow_storage(n)
-    refresh_flow!(f,h,F,zeros(n,n),B)
-    step!(similar(Y),lu_storage(n),f,Y)
-end
-
 function propagate!(w)
     r = w.r
     P,S = r.allP,r.allS
@@ -126,7 +117,7 @@ end
 
 # Refresh numeric coefficients without rebuilding the symbolic trace. The
 # flat workspace holds raw inputs in this pass and their adjoints later.
-function refresh_node!(node,work,k,z,h)
+function refresh_node!(node,work,k,z,h;regulator=true)
     c = node.c
     M,J,F,N,C,H,Q,R = work.blocks
     fill!(work.raw,0.)
@@ -144,6 +135,7 @@ function refresh_node!(node,work,k,z,h)
     mul!(work.sensor,H,H')
     ldiv!(cholesky!(Symmetric(work.sensor)),copyto!(c.WC,C))
     mul!(c.V,c.G,c.G')
+    regulator || return
     transpose!(work.BT,c.B)
     ldiv!(cholesky!(Symmetric(R)),work.BT)
     transpose!(c.BR,work.BT)

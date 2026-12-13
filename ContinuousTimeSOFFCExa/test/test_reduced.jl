@@ -8,15 +8,6 @@
     @test_throws ArgumentError solve(p;method,nlp_scaling=true)
     @test_throws ArgumentError solve(p;method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
-    @test_throws ArgumentError solve(p;method,L_guess=zeros(1,2,20))
-    @test_throws ArgumentError solve(p;method,Σ_guess=zeros(3,21))
-    for order in (0,1)
-        cov = SOFFCProblem(p.data,f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
-            mass_matrix=M_plant,formulation=:covariance,noise_order=order)
-        @test_throws ArgumentError Engine(cov;method)
-        @test_throws ArgumentError build_solver(cov;method)
-        @test_throws ArgumentError solve(cov;method)
-    end
     orig = solve(p;method=:full_kkt,autoscale=true)
     @test orig.engine isa Engine
     @test orig.status == :SOLVE_SUCCEEDED
@@ -115,7 +106,8 @@
         mp = ct.Midpoint
         @test isnothing(mp.problem(p).k.hess!)
         # No observation and constant drift linearization make the moment
-        # objective linear in GG'. The entire u-u block is then local.
+        # objective linear in GG'. The entire u-u block is then local, even
+        # for noise order one (there is no estimate covariance).
         f(x,u,t) = [u[1]+u[2]-x[1]]
         G(x,u,t) = fill(0.5+sin(u[1]+2u[2]),1,1)
         g(x,t) = [0*x[1]]
@@ -123,24 +115,26 @@
         phi(x,t) = x[1]^2
         data = ProblemData(problem_name="reduced_mixed_controls",nx=1,nu=2,nw=1,ny=1,
                            N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
-        prob = SOFFCProblem(data,f,G,g,nothing,l,phi)
-        a = mp.problem(prob;substeps=fill(2,4))
-        v = a.meta.x0 .+ 0.18
-        u = mp.ranges(a.e,2)[2]
-        @test length(a.k.curvature) >= 3
-        # Call the Hessian first to exercise its lazy gradient refresh.
-        O = a.cb.O
-        vals = a.cb.objh!(zeros(length(O.I)),v)
-        H = zeros(2,2)
-        for (i,j,y) in zip(O.I,O.J,vals)
-            i in u && j in u || continue
-            H[i-u[1]+1,j-u[1]+1] += y
-        end
-        grad(x) = a.cb.grad!(similar(x),x)[u]
-        for j in 1:2
-            d = zeros(length(v))
-            d[u[j]] = 1e-5
-            @test Symmetric(H,:L)[:,j] ≈ (grad(v+d)-grad(v-d))/2e-5 rtol=2e-8
+        for (formulation,noise_order) in ((:cost_to_go,0),(:covariance,0),(:covariance,1))
+            prob = SOFFCProblem(data,f,G,g,nothing,l,phi;formulation,noise_order)
+            a = mp.problem(prob;substeps=fill(2,4))
+            v = a.meta.x0 .+ 0.18
+            u = mp.ranges(a.e,2)[2]
+            @test length(a.k.curvature) >= 3
+            # Call the Hessian first to exercise its lazy gradient refresh.
+            O = a.cb.O
+            vals = a.cb.objh!(zeros(length(O.I)),v)
+            H = zeros(2,2)
+            for (i,j,y) in zip(O.I,O.J,vals)
+                i in u && j in u || continue
+                H[i-u[1]+1,j-u[1]+1] += y
+            end
+            grad(x) = a.cb.grad!(similar(x),x)[u]
+            for j in 1:2
+                d = zeros(length(v))
+                d[u[j]] = 1e-5
+                @test Symmetric(H,:L)[:,j] ≈ (grad(v+d)-grad(v-d))/2e-5 rtol=2e-8
+            end
         end
     end
 
@@ -149,19 +143,60 @@
         H(x,t) = reshape([0.3+0.01*x[1]^2],1,1)
         l(x,u,t) = ell_plant(x,u,t)+0.01*x[2]*u[1]
         rng = MersenneTwister(413)
-        prob = SOFFCProblem(plant_data(11),f_plant,G,g_plant,H,l,phi_plant;
-            mass_matrix=M_plant,cross_terms=true)
-        a = ct.Midpoint.problem(prob;substeps=fill(2,10))
-        v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
-        g = a.cb.grad!(similar(v),v)
-        f = a.cb.obj
-        for _ in 1:4
-            d = randn(rng,length(v))
-            @test dot(g,d) ≈ (f(v+1e-5*d)-f(v-1e-5*d))/2e-5 rtol=2e-7 atol=2e-8
+        for (formulation,noise_order) in ((:cost_to_go,0),(:covariance,0),(:covariance,1))
+            prob = SOFFCProblem(plant_data(11),f_plant,G,g_plant,H,l,phi_plant;
+                mass_matrix=M_plant,formulation,noise_order,cross_terms=true)
+            a = ct.Midpoint.problem(prob;substeps=fill(2,10))
+            v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
+            g = a.cb.grad!(similar(v),v)
+            if noise_order == 1
+                # The last reverse step leaves interval 1's adjoints in
+                # scratch. Check all raw maps (including Gx and Gu) against
+                # an independent second derivative with those weights fixed.
+                k,w = a.k,first(a.w.chunk)
+                z = a.w.r.z[1]
+                c = a.w.r.nodes[1].c
+                @test any(t->t[1]>k.edges[10], k.curvature)
+                function frozen(u)
+                    x = typeof(u).(z)
+                    x[3] = u
+                    raw = zeros(typeof(u),k.edges[end])
+                    k.values!(view(raw,k.idx),x)
+                    dg = c.fac \ reshape(raw[k.edges[4]+1:k.edges[5]],2,1) - c.G
+                    dot(w.raw,raw) + dot(w.adj[3],dg*dg')
+                end
+                fd = ct.ForwardDiff
+                expected = fd.derivative(t->fd.derivative(frozen,t),z[3])
+                h = zeros(length(a.cb.O.I))
+                a.cb.objh!(h,v)
+                @test h[length(a.nominal.O.I)+1] ≈ expected rtol=1e-9 atol=1e-11
+            end
+            f = a.cb.obj
+            for _ in 1:4
+                d = randn(rng,length(v))
+                @test dot(g,d) ≈ (f(v+1e-5*d)-f(v-1e-5*d))/2e-5 rtol=2e-7 atol=2e-8
+            end
+            s = solve(prob;method)
+            @test s.status == :SOLVE_SUCCEEDED
+            @test psd_report(s).ok && weights_report(s).ok
+            if formulation === :covariance
+                transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L)
+                @test norm(transferred.cb.res!(zeros(a.e.ncon),transferred.meta.x0),Inf) < 1e-6
+                @test transferred.evaluate(transferred.meta.x0).L == s.L
+                # Auto subdivision is selected from the starting policy.
+                # Compare the same discrete objective on both solves.
+                counts = s.engine.cache[].a.counts
+                restart = solve(prob;method,guess=s,substeps=counts)
+                @test restart.status == :SOLVE_SUCCEEDED
+                @test restart.objective ≈ s.objective rtol=1e-7
+                @test size(s.L)==(1,2,10)
+                @test size(s.Σ)==(3,11)
+                @test isempty(s.S)
+                @test iszero(s.Σ[:,1])
+                @test feedback_gain_cov(s).L == s.L
+                @test length(s.stats.solution)==70
+            end
         end
-        s = solve(prob;method)
-        @test s.status == :SOLVE_SUCCEEDED
-        @test psd_report(s).ok && weights_report(s).ok
     end
 
     @testset "Continuation changes both the nominal and stochastic maps" begin
@@ -179,11 +214,60 @@
         @test last(sols).S ≈ fresh.S rtol=1e-7
     end
 
-    @testset "Feedback reconstruction" begin
+    @testset "Covariance propagation and bounded feedback" begin
         # A stiff stationary Lyapunov solution should remain stationary even
         # when the substep is much longer than the fastest decay time.
         F = [-1.0 0.0; 0.0 -100.0]
         Y = Matrix{Float64}(I,2,2)
-        @test ct.Midpoint.estimate_step(F,Y,-F-F',0.2) ≈ Y atol=1e-13
+        @test ct.Midpoint.estimate_step(F,Y,-F-F',0.2).Ynext ≈ Y atol=1e-13
+
+        buffer = similar(Y)
+        @test ct.Midpoint.valid_covariance!(buffer,[1. 0.;0. -eps()])
+        @test !ct.Midpoint.valid_covariance!(buffer,[1. 0.;0. -0.01])
+        @test !ct.Midpoint.valid_covariance!(buffer,[NaN 0.;0. 1.])
+        # A scalar closed loop with fixed gains gives an independent mesh
+        # refinement check, including the first-order noise predictor.
+        f(x,u,t) = [u[1]-0.3x[1]]
+        G(x,u,t) = fill(0.35+0.2x[1]+0.1u[1],1,1)
+        g(x,t) = [x[1]]
+        H(x,t) = fill(0.4+0.05x[1],1,1)
+        l(x,u,t) = x[1]^2+u[1]^2
+        phi(x,t) = x[1]^2
+        function scalar(M,formulation,noise_order)
+            data = ProblemData(nx=1,nu=1,nw=1,ny=1,N=M+1,T=1.,x0=[0.],P0=fill(0.1,1,1))
+            SOFFCProblem(data,f,G,g,H,l,phi;formulation,noise_order)
+        end
+        # A pure control-dependent diffusion adds positive effort curvature
+        # without changing the state-gain numerator in the initial policy.
+        function gain_initial(noise_order)
+            q = SOFFCProblem(scalar(20,:covariance,0).data,f,
+                (x,u,t)->fill(0.35+u[1],1,1),g,H,l,phi;formulation=:covariance,noise_order)
+            a = ct.Midpoint.problem(q;substeps=ones(Int,20))
+            a.evaluate(a.meta.x0).L
+        end
+        @test all(0 .< gain_initial(1) .< gain_initial(0))
+        function rollout(M)
+            p = scalar(M,:covariance,1)
+            a = ct.Midpoint.problem(p;L_guess=fill(0.4,1,1,M),substeps=ones(Int,M))
+            r = a.evaluate(a.meta.x0)
+            [r.cost,r.P[end][1],r.Σ[end][1]]
+        end
+        x,y,z = rollout.((20,40,80))
+        @test all(3.6 .< abs.((x-y)./(y-z)) .< 4.4)
+        p = scalar(20,:covariance,0)
+        stiff = ct.Midpoint.problem(p;L_guess=fill(60.,1,1,20))
+        @test all(>=(4),stiff.counts)
+        s = solve(p;method,L_lb=fill(0.,1,1),L_ub=fill(0.3,1,1))
+        @test s.status == :SOLVE_SUCCEEDED
+        @test all(-1e-8 .<= s.L .<= 0.3+1e-8)
+        @test maximum(s.L) > 0.29
+        function gap(M)
+            a = scalar(M,:cost_to_go,0)
+            b = scalar(M,:covariance,0)
+            base = ct.Midpoint.problem(a;substeps=ones(Int,M))
+            cov = ct.Midpoint.problem(b;substeps=ones(Int,M))
+            abs(base.cb.obj(base.meta.x0)-cov.cb.obj(cov.meta.x0))
+        end
+        @test gap(80) < gap(40)/3.5
     end
 end
