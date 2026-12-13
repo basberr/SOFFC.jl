@@ -57,6 +57,14 @@ _weight_R(prob, x, u, t=0.0, p=prob.data.params) =
     0.5 .* ForwardDiff.hessian(
         z -> _u2(prob, prob.l, xf, z, t, p), collect(float.(u))))
 
+function _mass_drift(prob, x, u, t, p)
+    nx = prob.data.nx
+    Mm = prob.mass_matrix === nothing ? Matrix{Float64}(I, nx, nx) :
+         Matrix(float.(_u1(prob, prob.mass_matrix, x, t, p)))
+    fr = collect(float.(_u2(prob, prob.f_rhs, x, u, t, p)))
+    (Mm, Mm \ fr)
+end
+
 """
     _lift_mean(prob, x, u, t, p) -> (M, xdot, A)
 
@@ -66,10 +74,7 @@ The mean channel's lifting identities, solved numerically at one point:
 function _lift_mean(prob::AbstractOptimalControlProblem, x, u, t, p)
     nx = prob.data.nx
     p = _pnum(prob.data, p)
-    Mm = prob.mass_matrix === nothing ? Matrix{Float64}(I, nx, nx) :
-         Matrix(float.(_u1(prob, prob.mass_matrix, x, t, p)))
-    fr = collect(float.(_u2(prob, prob.f_rhs, x, u, t, p)))
-    xdot = Mm \ fr
+    Mm, xdot = _mass_drift(prob, x, u, t, p)
     Jr = ForwardDiff.jacobian(z -> collect(_u2(prob, prob.f_rhs, z, u, t, p)), x)
     T = prob.mass_matrix === nothing ? zeros(nx, nx) :
         ForwardDiff.jacobian(z -> Matrix(_u1(prob, prob.mass_matrix, z, t, p)) * xdot, x)
@@ -118,6 +123,18 @@ function _init_node(prob::AbstractOptimalControlProblem, x, u,
     end
     (xdot, A, B, G, C0, W0, R0, JG)
 end
+
+# Deterministic stages only need the drift. Avoid building A and B by AD
+# at every node of the initial trajectory.
+function _init_lifts!(v, o, c, prob::DetProblem, x, u, t, p)
+    c.nxd == 0 && return v
+    _, xdot = _mass_drift(prob, x, u, t, _pnum(prob.data, p))
+    copyto!(v, o + c.oxd + 1, xdot, 1, c.nxd)
+    v
+end
+
+_init_lifts!(v, o, c, prob, x, u, t, p) =
+    _write_lifted!(v, o, c, _init_node(prob, x, u, t, p))
 
 """
     _write_lifted!(v, o, c, (xdot, A, B, G, C, W, Ri))
@@ -344,7 +361,7 @@ Block `t` reads column `t+1` of `x`, `P`, and `Σ`, and column `t` of `u`, `S`,
 and `L`; column `N` of `S_guess` starts the tail.  `L_lb`/`L_ub` bound the
 feedback gain `L` under `formulation = :covariance` (passing `S_guess` there, or
 a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
-Lifted variables are never taken from a guess: `_init_node` recomputes them from
+Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
 the `(x, u)` actually stored.
 """
 function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
@@ -440,7 +457,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
             start = L_guess === nothing ? 0.0 : vec(.-view(L_guess, :, :, t) .* gain_scale)
             sv[gains] .= clamp.(start, view(lv, gains), view(uv, gains))
         end
-        _write_lifted!(sv, o, c, _init_node(prob, xs, us, t * nominal_step(d), params(e)))
+        _init_lifts!(sv, o, c, prob, xs, us, t * nominal_step(d), params(e))
         if c.ntf > 0
             lv[o+c.otf+1] = d.Tmin
             uv[o+c.otf+1] = d.Tmax

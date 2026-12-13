@@ -120,11 +120,15 @@ function _gpu_ls(name::Symbol)
 end
 
 """
-    build_solver(prob; kwargs...) -> MadNLPSolver
+    build_solver(prob; method=:full_kkt, kwargs...) -> MadNLPSolver
 
 `build_model` plus the solver options, returning a `MadNLPSolver` ready for
-`MadNLP.solve!`.  Applies `autoscale` before the model is built.  Takes
+`MadNLP.solve!`.  Full KKT applies `autoscale` before the model is built.  Takes
 everything `solve` takes; unrecognised keywords are forwarded to MadNLP.
+
+For `method=:reduced_kkt`, the solver applies SR1 updates outside the sparse
+Hessian and defaults to 400 iterations. See [`solve`](@ref) for restrictions.
+The options below describe the default full KKT system.
 
 `linear_solver = :sweeps` needs `nlp_scaling = false` and a CPU model; it is
 handed the P/S layout of the engine.  A problem without `P` has nothing to sweep
@@ -168,10 +172,10 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
+function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, linear_solver=:auto,
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
-    code=nothing, engine=nothing, max_iter=200, tol=nothing,
+    code=nothing, engine=nothing, max_iter=(method === :reduced_kkt ? 400 : 200), tol=nothing,
     print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=false,
     scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
     guess=nothing, verbose::Bool=false,
@@ -181,6 +185,14 @@ function build_solver(prob::AbstractOptimalControlProblem; linear_solver=:auto,
     sweep_dual_init::Symbol=:auto,
     x_guess=nothing, u_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
+    if method === :reduced_kkt
+        e = _reduced_engine(prob;engine,code,verbose,backend,eval_on,codegen,eltype,use_cache,cache_dir)
+        return _build_reduced_solver(e;guess,linear_solver,max_iter,tol,print_level,nlp_scaling,
+            autoscale,warm_start,mu_init,use_cache,cache_dir,x_guess,u_guess,L_guess,L_lb,L_ub,
+            P_guess,S_guess,Σ_guess,kwargs...)
+    end
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
+    engine isa ReducedEngine && throw(ArgumentError("a reduced engine needs method=:reduced_kkt"))
     sweep_dual_init in (:auto, :adjoint, :madnlp) ||
         throw(ArgumentError("sweep_dual_init must be :auto, :adjoint or :madnlp"))
     if engine === nothing

@@ -52,7 +52,7 @@ function _probe_point(e::Engine; seed::Int=20260905)
         end
         tf = c.ntf > 0 ? d.T + 0.05 * randn(rng) : d.T
         c.ntf > 0 && (v[o+c.otf+1] = tf)
-        _write_lifted!(v, o, c, _init_node(prob, xs, us, t * (tf / e.M), _with_tf(d, p, tf)))
+        _init_lifts!(v, o, c, prob, xs, us, t * (tf / e.M), _with_tf(d, p, tf))
     end
     e.oclk == 0 || (v[e.oclk+1] = d.T + 0.05 * randn(rng))
     if c.tail !== nothing

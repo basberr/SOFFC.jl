@@ -13,7 +13,8 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
   - `DetProblem`: Deterministic continuous-time optimal control.
   - `SOOCProblem`: Stochastic Optimal Open-Loop Control (covariance propagation via Lyapunov dynamics).
   - `SOFFCProblem` uses a nominal control and feedback on a Kalman-filtered estimate. The feedback gain comes from a regulator Riccati equation or is optimized directly in the covariance formulation.
-- **Block structure.** The Lagrangian Hessian is block-diagonal by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
+- **Block structure.** The default full KKT method has a block-diagonal Lagrangian Hessian by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
+- **Reduced KKT method.** For fixed or free final time with `formulation=:cost_to_go` on the CPU, `method=:reduced_kkt` combines implicit midpoint dynamics with moment integration inside the objective, analytic adjoints and an approximate Hessian. See the [user guide](docs/src/guide.md#full-and-reduced-kkt-systems).
 - **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. [Linear solver options](docs/src/backends.md)
 - **Scaling and terminal weights.** Optional automatic scaling of moment variables and support for state-dependent terminal cost weights.
 - **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
@@ -58,6 +59,9 @@ sol_det    = solve(det_prob)
 soffc_prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
 guess      = complete_guess(soffc_prob, states(sol_det), controls(sol_det))
 sol_soffc  = solve(soffc_prob; guess=guess, autoscale=true)
+
+# Optional experimental midpoint solve from the deterministic trajectory
+sol_mid = solve(soffc_prob; method=:reduced_kkt, guess=sol_det)
 
 println("Objective: ", sol_soffc.objective)
 ```

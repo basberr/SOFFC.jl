@@ -1,0 +1,189 @@
+@testset "Reduced KKT" begin
+    ct = ContinuousTimeSOFFCExa
+    method = :reduced_kkt
+    p = build_soffc(21)
+    @test_throws ArgumentError solve(p;method=:unknown)
+    @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
+    @test_throws ArgumentError solve(build_det(21);method)
+    @test_throws ArgumentError solve(p;method,nlp_scaling=true)
+    @test_throws ArgumentError solve(p;method,hessian=:exact)
+    @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
+    @test_throws ArgumentError solve(p;method,L_guess=zeros(1,2,20))
+    @test_throws ArgumentError solve(p;method,Σ_guess=zeros(3,21))
+    for order in (0,1)
+        cov = SOFFCProblem(p.data,f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
+            mass_matrix=M_plant,formulation=:covariance,noise_order=order)
+        @test_throws ArgumentError Engine(cov;method)
+        @test_throws ArgumentError build_solver(cov;method)
+        @test_throws ArgumentError solve(cov;method)
+    end
+    orig = solve(p;method=:full_kkt,autoscale=true)
+    @test orig.engine isa Engine
+    @test orig.status == :SOLVE_SUCCEEDED
+    eng = Engine(p;method)
+    sol = solve(p;method,engine=eng,guess=orig,autoscale=true)
+    @test sol.engine === eng
+    @test sol.status == :SOLVE_SUCCEEDED
+    @test length(sol.stats.solution)==eng.nvar < orig.engine.nvar
+    @test psd_report(sol).ok && weights_report(sol).ok
+    @test size(states(sol))==(2,21)
+    @test size(controls(sol))==(1,20)
+    @test psdstates_cov(sol,1) ≈ p.data.P0
+    @test psdstates_cost(sol,21) ≈ diagm([20.,2.])
+    fb = feedback_gain_cov(sol)
+    @test size(fb.L)==(1,2,20)
+    @test size(fb.Σ)==(3,21)
+    @testset "Barrier filter" begin
+        guard = ct.Midpoint.RoundoffFilter
+        # These accessors are shared by MadNLP 0.11 and 0.12.
+        solver = eng.cache[].solver
+        @test isfinite(MadNLP.get_varphi(solver))
+        entries = empty(copy(MadNLP.get_filter(solver)))
+        push!(entries,(1e5,-Inf),(0.,1.),(1e-10,nextfloat(1.)),(1e-6,1.),(0.,0.9))
+        @test guard.prune!(entries,1.,1e-8) == 2
+        @test entries == [(1e5,-Inf),(1e-6,1.),(0.,0.9)]
+    end
+    ws = warm_state(sol)
+    again = solve(p;method,warm=ws)
+    @test again.status == :SOLVE_SUCCEEDED
+    @test again.objective ≈ sol.objective
+    @test_throws DimensionMismatch solve(p;method,warm=warm_state(orig))
+    update_boundary!(eng;x0=[0.7,0.1],P0=2p.data.P0)
+    changed = resolve!(eng)
+    @test changed.status == :SOLVE_SUCCEEDED
+    @test changed.x[:,1] == [0.7,0.1]
+    @test psdstates_cov(changed,1) ≈ 2p.data.P0
+    @test feedback_gain_cov(sol).L == fb.L
+
+    @testset "Free final time" begin
+        mp = ct.Midpoint
+        # The optimal constant control reaches x(T)=1 with J=T+1/T.
+        d = ProblemData(nx=1,nu=1,nw=1,ny=1,N=11,T=1.5,Tmin=0.4,Tmax=2.,
+                        x0=[0.],xf=[1.],P0=ones(1,1))
+        maps = ((x,u,t)->[u[1]],(x,u,t)->fill(0.1,1,1),(x,t)->[x[1]],nothing,
+                (x,u,t)->1+u[1]^2,(x,t)->0*x[1])
+        q = SOFFCProblem(d,maps...)
+        @test_throws ArgumentError solve(SOFFCProblem(d,maps...;formulation=:covariance);method)
+        s = solve(q;method)
+        @test s.status == :SOLVE_SUCCEEDED
+        # Different plants, grids and clock layouts share solver types.
+        @test typeof(s.engine.nominal) !== typeof(eng.nominal)
+        @test typeof(s.engine.cache[].model) === typeof(eng.cache[].model)
+        @test typeof(s.engine.cache[].solver) === typeof(eng.cache[].solver)
+        @test final_time(s) ≈ 1 atol=2e-6
+        @test last(times(s)) == final_time(s)
+        @test s.objective ≈ 2 atol=2e-6
+        @test mp.Replay.simulate(q,s.u;tf=s.tf).X ≈ s.x atol=1e-6
+        @test maximum(abs,s.u .- 1) < 1e-5
+        @test solve(q;method,warm=warm_state(s)).tf ≈ s.tf atol=2e-6
+
+        # Different clocks at infeasible trial points exercise each column,
+        # including the terminal clock. Check physical time and p.tf together.
+        f(x,u,t,p) = [x[2],u[1]-3x[1]-0.5x[2]+t*p.k]
+        G(x,u,t,p) = reshape([0*x[1],0.1+0.03p.tf+t/5],2,1)
+        l(x,u,t,p) = ell_plant(x,u,t)+p.tf*x[1]^2+0.1*x[1]*u[1]
+        phi(x,t,p) = (1+t*p.tf)*phi_plant(x,t)
+        d = plant_data(11;Tmin=0.8,Tmax=3.,params=(;k=0.1))
+        q = SOFFCProblem(d,f,G,(x,t,p)->g_plant(x,t),(x,t,p)->H_plant(x,t),l,phi;
+                         mass_matrix=(x,t,p)->M_plant(x,t),cross_terms=true)
+        a = mp.problem(q;substeps=fill(2,10))
+        rng = MersenneTwister(33)
+        v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
+        δ = randn(rng,length(v))
+        g = a.cb.grad!(similar(v),v)
+        @test dot(g,δ) ≈ (a.cb.obj(v+1e-5δ)-a.cb.obj(v-1e-5δ))/2e-5 rtol=2e-7
+        J = a.cb.J
+        values = a.cb.jac!(zeros(length(J.I)),v)
+        jδ = zeros(a.e.ncon)
+        for (i,j,t) in zip(J.I,J.J,values)
+            jδ[i] += t*δ[j]
+        end
+        res(x) = a.cb.res!(similar(jδ),x)
+        @test jδ ≈ (res(v+1e-5δ)-res(v-1e-5δ))/2e-5 rtol=1e-8
+        s = solve(q;method)
+        @test s.status == :SOLVE_SUCCEEDED
+        @test d.Tmin < s.tf < d.Tmax
+        @test psd_report(s).ok && weights_report(s).ok
+        @test psdstates_cost(s,11) ≈ (1+s.tf^2)*diagm([20.,2.]) atol=1e-6
+        @test size(feedback_gain_cov(s).L)==(1,2,10)
+        restart = ct._reduced_model(s.engine;guess=s)
+        @test restart.meta.x0[restart.e.oclk+1] == s.tf
+        @test norm(restart.cb.res!(zeros(restart.e.ncon),restart.meta.x0),Inf) < 1e-6
+    end
+
+    @testset "Local control curvature" begin
+        mp = ct.Midpoint
+        @test isnothing(mp.problem(p).k.hess!)
+        # No observation and constant drift linearization make the moment
+        # objective linear in GG'. The entire u-u block is then local.
+        f(x,u,t) = [u[1]+u[2]-x[1]]
+        G(x,u,t) = fill(0.5+sin(u[1]+2u[2]),1,1)
+        g(x,t) = [0*x[1]]
+        l(x,u,t) = x[1]^2+u[1]^2+u[2]^2
+        phi(x,t) = x[1]^2
+        data = ProblemData(problem_name="reduced_mixed_controls",nx=1,nu=2,nw=1,ny=1,
+                           N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
+        prob = SOFFCProblem(data,f,G,g,nothing,l,phi)
+        a = mp.problem(prob;substeps=fill(2,4))
+        v = a.meta.x0 .+ 0.18
+        u = mp.ranges(a.e,2)[2]
+        @test length(a.k.curvature) >= 3
+        # Call the Hessian first to exercise its lazy gradient refresh.
+        O = a.cb.O
+        vals = a.cb.objh!(zeros(length(O.I)),v)
+        H = zeros(2,2)
+        for (i,j,y) in zip(O.I,O.J,vals)
+            i in u && j in u || continue
+            H[i-u[1]+1,j-u[1]+1] += y
+        end
+        grad(x) = a.cb.grad!(similar(x),x)[u]
+        for j in 1:2
+            d = zeros(length(v))
+            d[u[j]] = 1e-5
+            @test Symmetric(H,:L)[:,j] ≈ (grad(v+d)-grad(v-d))/2e-5 rtol=2e-8
+        end
+    end
+
+    @testset "Coefficient derivatives, descriptor noise and mixed weights" begin
+        G(x,u,t) = reshape([0.1*x[2],1+0.12*sin(u[1])+0.08*x[1]^2+0.03*x[1]*u[1]^2],2,1)
+        H(x,t) = reshape([0.3+0.01*x[1]^2],1,1)
+        l(x,u,t) = ell_plant(x,u,t)+0.01*x[2]*u[1]
+        rng = MersenneTwister(413)
+        prob = SOFFCProblem(plant_data(11),f_plant,G,g_plant,H,l,phi_plant;
+            mass_matrix=M_plant,cross_terms=true)
+        a = ct.Midpoint.problem(prob;substeps=fill(2,10))
+        v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
+        g = a.cb.grad!(similar(v),v)
+        f = a.cb.obj
+        for _ in 1:4
+            d = randn(rng,length(v))
+            @test dot(g,d) ≈ (f(v+1e-5*d)-f(v-1e-5*d))/2e-5 rtol=2e-7 atol=2e-8
+        end
+        s = solve(prob;method)
+        @test s.status == :SOLVE_SUCCEEDED
+        @test psd_report(s).ok && weights_report(s).ok
+    end
+
+    @testset "Continuation changes both the nominal and stochastic maps" begin
+        d = plant_data(11;params=(;k=1.))
+        prob = SOFFCProblem(d,(x,u,t,p)->p.k*f_plant(x,u,t),
+            (x,u,t,p)->p.k*G_plant(x,u,t),(x,t,p)->g_plant(x,t),
+            (x,t,p)->H_plant(x,t),(x,u,t,p)->ell_plant(x,u,t),
+            (x,t,p)->p.k*phi_plant(x,t))
+        sols = solve_continuation(prob,:k=>[1.,1.02];method,substeps=ones(Int,10))
+        @test length(sols)==2 && first(sols).engine === last(sols).engine
+        @test all(s->s.status==:SOLVE_SUCCEEDED,sols)
+        fresh = solve(ct._with_params(prob,(;k=1.02));method,substeps=ones(Int,10))
+        @test last(sols).objective ≈ fresh.objective rtol=1e-8
+        @test last(sols).P ≈ fresh.P rtol=1e-7
+        @test last(sols).S ≈ fresh.S rtol=1e-7
+    end
+
+    @testset "Feedback reconstruction" begin
+        # A stiff stationary Lyapunov solution should remain stationary even
+        # when the substep is much longer than the fastest decay time.
+        F = [-1.0 0.0; 0.0 -100.0]
+        Y = Matrix{Float64}(I,2,2)
+        @test ct.Midpoint.estimate_step(F,Y,-F-F',0.2) ≈ Y atol=1e-13
+    end
+end

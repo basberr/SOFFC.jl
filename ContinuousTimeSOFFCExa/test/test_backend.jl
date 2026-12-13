@@ -171,3 +171,27 @@ end
         end
     end
 end
+
+@testset "Reduced CPU callback types and allocations" begin
+    # Exercise the outer function barrier separately from the threaded
+    # moment kernels. Each callback must own its value and view slots.
+    wrap = ContinuousTimeSOFFCExa.Midpoint.Callback
+    firstval = wrap(x -> x[1])
+    lastval = wrap(x -> x[end])
+    copyval = wrap((o,x) -> copyto!(o,x))
+    addval = wrap((o,x,y) -> (o .= x .+ y))
+    @test typeof(firstval.f) !== typeof(lastval.f)
+    @test typeof(firstval) === typeof(lastval) === typeof(copyval) === typeof(addval)
+    for views in (false,true)
+        buf(v) = views ? view(vcat(0.0,v),2:length(v)+1) : v
+        x,y,o = buf([3.,5.]),buf([2.,4.]),buf(zeros(2))
+        @test firstval(x) == 3.
+        @test lastval(y) == 4.
+        @test firstval(y) == 2.
+        @test copyval(o,x) == x
+        @test addval(o,x,y) == x+y
+        for (f,args) in ((firstval,(x,)),(copyval,(o,x)),(addval,(o,x,y)))
+            @test callback_bytes(f,args) == 0
+        end
+    end
+end

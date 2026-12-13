@@ -53,6 +53,8 @@ include("momentblocks.jl")   # noise_order = 1: the moment Newton's stage blocks
 include("momentnewton.jl")   # the moment rows re-solved along given (x, u, L); the gain update
 include("gainstart.jl")      # :covariance: the start's gains from their own recursion
 include("api.jl")            # solve
+include("reduced/midpoint.jl")
+include("reduced/interface.jl")
 
 function __init__()
     _ka_extension_loaded[] =

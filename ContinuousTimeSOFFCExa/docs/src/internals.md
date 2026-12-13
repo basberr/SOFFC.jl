@@ -23,7 +23,7 @@ when `noise_order = 1` with a mass matrix). The same layout is stored in the on-
 compiled `NodeCode`, whose fields forward to it (`code.oS`). Stochastic
 problems carry `P`. SOFFC stores either the cost-to-go `S` or the estimate
 covariance `Σ` in the second moment block. When a mass row needs a solve,
-the stage stores the whole drift `ẋ`. The blocks `a`, `b` and `g` store
+the stage stores the whole drift `ẋ`. In stochastic problems the blocks `a`, `b` and `g` store
 lifted derivatives and diffusion only on the mass rows and the active
 columns. The blocks `c`, `w` and `R` hold the lifted observation Jacobian
 and inverse weights described in the [formulation](@ref "What is lifted").
@@ -247,3 +247,55 @@ reuses the generated functions and their compiled specialisations.
 During optimisation, the linear algebra cost depends on the KKT structure,
 the solver, and the number of factorisations. The [structured solver](@ref "The structured solver")
 can use a full KKT factorisation when the iterative solve falls back.
+
+## Reduced moment multipliers
+
+Write `z` for the retained variables and `m` for all eliminated moment
+values. Let `F(z,m) = 0` denote the discrete moment updates and boundary
+equations. With the convention `J + λᵀ F`, the adjoint sweep solves
+`Fₘᵀ λ = −Jₘ`. These multipliers give the reduced gradient
+`J_z + F_zᵀ λ` without storing the sensitivities of all moments to all
+variables. Reversing the sign of a residual reverses its multiplier.
+MadNLP returns multipliers for the retained constraints separately.
+
+## Reduced midpoint control curvature
+
+Let `cᵣ` denote a scalar raw coefficient before the descriptor solves,
+and `wᵣ` the derivative of the stochastic objective with respect to that
+coefficient. The reduced oracle adds the following block to the nominal
+control Hessian at each interval.
+
+```math
+2 \sum_j (\partial_u G_j)^\top W (\partial_u G_j)
+  + \sum_r w_r \nabla^2_{uu} c_r .
+```
+
+Here `G_j` is a column of the solved process diffusion and `W` is the
+adjoint of its process covariance. The first term comes from the quadratic
+map `G Gᵀ`. The second differentiates the coefficient maps themselves.
+The two terms share the same reverse pass.
+
+The symbolic trace retains only nonzero lower-triangular entries from
+differentiating control columns of the coefficient Jacobian. This can
+require selected third derivatives of drift and diffusion when their
+linearizations are nonlinear in controls. For weights derived from a
+nonquadratic running cost, differentiating its second derivatives twice
+can require fourth derivatives. Each chunk reuses a numeric buffer.
+Positive SR1 updates approximate the remaining curvature, including
+changes in the moment adjoints. No full trajectory Hessian is formed.
+
+## Reduced CPU callbacks
+
+The midpoint oracle wraps the generated nominal callbacks before composing
+them with the moment integrator and SR1 updates. This keeps plant-specific
+function types out of the outer solver. Each wrapper owns reusable slots
+for input and output views and for its scalar return value. Dispatch occurs
+once per bulk operation. The device kernels keep their concrete types.
+
+Near convergence, the default CPU callback can prune filter entries
+indistinguishable from the current barrier objective within roundoff.
+It runs only when the primal residual and barrier parameter are at most
+`tol` and the total KKT residual is between `tol` and `sqrt(tol)`. It
+leaves the stopping criteria unchanged. The callback checks the MadNLP
+filter representation before modifying it. Recheck this assumption when
+upgrading MadNLP.

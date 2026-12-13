@@ -13,6 +13,16 @@
 
     for (lbl, build) in (("det", build_det), ("sooc", build_sooc), ("soffc", build_soffc))
         c = build_node_code(build(11); use_cache=false)
+        @test c.nxd == c.nx
+        if lbl == "det"
+            @test c.na == c.nb == c.ng == 0
+            @test isempty(c.colsA) && isempty(c.colsB)
+            @test c.nnode == 2c.nx + c.nu
+            @test c.nflow == 2c.nx
+        else
+            @test c.na > 0 && c.ng > 0
+            lbl == "soffc" && @test c.nb > 0
+        end
         d = check_derivatives(build(11); code=c)
         @test d.ok
         @test d.jac_relerr < 1e-10

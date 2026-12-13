@@ -30,13 +30,21 @@ Base.show(io::IO, w::WarmState) = print(io, "WarmState(", length(w.x), " variabl
     length(w.y), " constraints, mu = ", w.mu, ")")
 
 """
-    solve(prob; kwargs...) -> Solution
+    solve(prob; method=:full_kkt, kwargs...) -> Solution
 
 Define a problem, solve it, get a trajectory.
 
     prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi)
     sol  = solve(prob)
     x, u = states(sol), controls(sol)
+
+The default `method=:full_kkt` uses implicit Euler. For Float64
+SOFFC on CPU, `method=:reduced_kkt` uses implicit midpoint with moment
+propagation and discrete adjoints inside the objective. It supports both
+fixed and free final time for `:cost_to_go`. Use `method=:full_kkt` for
+`:covariance` and first-order noise. Use `linear_solver=:auto`
+or `:mumps` for this path. Its stochastic Hessian is approximate (local
+curvature and SR1). It recomputes moments from the nominal trajectory.
 
 The keyword arguments are all optional:
 
@@ -50,7 +58,7 @@ The keyword arguments are all optional:
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
               `warm_start`, `mu_init`, and anything else, forwarded to MadNLP.
 
-`linear_solver` is `:mumps` by default; `:sweeps` is the package's structured solver
+For `:full_kkt`, `linear_solver` is `:mumps` by default; `:sweeps` is the package's structured solver
 for SOOC and SOFFC (P and S eliminated by Lyapunov sweeps; docs/src/backends.md).
 `engine` must be built for `prob` (up to `update_boundary!`/`update_params!`).
 `warm_start = true` claims the guess is essentially optimal; see `_warm_opts`.
@@ -63,7 +71,7 @@ starts from a previous solve's point WITH its multipliers and barrier, as a warm
 same problem structure (same `N`).  Its P/S scales are used (`autoscale` is ignored).
 `autoscale` divides `P` and `S` to O(1) (`true`, `:P` or `:S`); off by default.
 
-After a converged CPU first-order covariance solve, a gain jump with
+After a converged full KKT CPU first-order covariance solve, a gain jump with
 `norm(L₁ - L₂) > norm(L₂)` is eligible for replacement with the second stage's gain.
 The returned policy uses the recomputed moments and cost if the candidate is
 feasible, has positive semidefinite covariances, and changes the objective by at
@@ -71,13 +79,19 @@ most `tol * max(1, abs(objective))`. `sol.stats` and warm restarts use the raw r
 
 See docs/src/guide.md for all of this at length.
 """
-function solve(prob::AbstractOptimalControlProblem; code=nothing, engine=nothing,
+function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, code=nothing, engine=nothing,
     check_psd::Bool=true, check_weights::Bool=true,
     guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
     backend=nothing, eval_on::Symbol=:auto,
     codegen::Symbol=:auto, eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     verbose::Bool=false,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR, kwargs...)
+    if method === :reduced_kkt
+        return _solve_reduced(prob; engine, code, guess, warm, backend, eval_on, codegen,
+            eltype, use_cache, cache_dir, verbose, check_psd, check_weights, kwargs...)
+    end
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
+    engine isa ReducedEngine && throw(ArgumentError("a reduced engine needs method=:reduced_kkt"))
     if engine === nothing
         e = Engine(prob; code=code,
             verbose=verbose, backend=backend, eval_on=eval_on, codegen=codegen,
@@ -105,6 +119,7 @@ function _can_seed_covariance_duals(e, guess, kw)
     _covariance(e.prob) && guess isa Solution && get(kw, :warm_start, false) === true ||
         return false
     src = guess.engine
+    src isa Engine || return false  # only full KKT has transferable moment multipliers
     src.prob isa SOFFCProblem && !_covariance(src.prob) && !_free_time(e.prob) &&
         e.backend === nothing && src.backend === nothing &&
         guess.status === :SOLVE_SUCCEEDED || return false
@@ -238,7 +253,7 @@ function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights
     copyto!(MadNLP.full(ips.zu), eltype(zu) === T ? zu : T.(zu))
     ips.mu = T(mu)
     ips.status = MadNLP.SOLVE_SUCCEEDED
-    e.cache[] = (model=model, solver=ips, last=copy(model.meta.x0))
+    e.cache[] = merge(e.cache[], (last=copy(model.meta.x0),))
     resolve!(e; warm=true, check_psd=check_psd, check_weights=check_weights)
 end
 
@@ -370,6 +385,10 @@ function _finish(e::Engine, st, t, check_psd::Bool, check_weights::Bool=true)
         # Generated oracles may have been compiled during this solve (`codegen=:eval`).
         sol = Base.invokelatest(_stabilize_initial_gain, sol)::typeof(sol)
     end
+    _check_solution(sol, check_psd, check_weights)
+end
+
+function _check_solution(sol, check_psd, check_weights)
     if check_psd
         r = psd_report(sol)
         r.ok || @warn(
@@ -377,7 +396,7 @@ function _finish(e::Engine, st, t, check_psd::Bool, check_weights::Bool=true)
             "causes, in order: too few time points for the covariance dynamics; " *
             "a solve that stopped before convergence; a P0 or Qpsi that is not " *
             "itself PSD.  See `psd_report`.",
-            status=sol.status, nodes=size(X, 2),
+            status=sol.status, nodes=size(sol.x, 2),
             moments=r)
     end
     if check_weights

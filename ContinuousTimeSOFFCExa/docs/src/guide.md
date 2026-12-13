@@ -37,7 +37,7 @@ The box on the second moments is fixed by the theory and applied for you.
 
 The default `formulation=:cost_to_go` obtains the unconstrained feedback gain
 from a backward Riccati equation. Use `formulation=:covariance` to optimize
-the feedback matrix directly. Both use implicit Euler. With the convention
+the feedback matrix directly. The default full KKT method uses implicit Euler for both. With the convention
 `u_applied = u - L * (xhat - m)` (as in `ContinuousTimeSOFFC`), the estimation error has covariance `P`,
 the estimate has covariance `Σ`, and the physical state has covariance
 `P + Σ`. The covariance objective charges for state uncertainty through
@@ -146,11 +146,71 @@ handful of states, use `linear_solver = :sweeps`: it solves the `P`/`S` blocks b
 Lyapunov sweeps, O(nx³) per stage, rather than by a sparse factorisation of their
 O(nx²)-wide dense fronts. See [The structured solver](@ref).
 
+### Full and reduced KKT systems
+
+`method = :full_kkt` is the default. It keeps the moment equations in the
+implicit Euler NLP. With `linear_solver = :sweeps`, the linear solver eliminates
+their Newton increments.
+
+For a Float64 SOFFC problem on the CPU with `formulation=:cost_to_go`,
+`method=:reduced_kkt` integrates the moments inside the objective.
+Use the default full method for `:covariance`, first-order noise, gain
+bounds, devices, deterministic problems and SOOC.
+
+```julia
+initial = solve(det)
+s = solve(soffc; method=:reduced_kkt, guess=initial, tol=1e-8)
+x, u = states(s), controls(s)
+P = psdstates_cov(s)
+L, Σ = feedback_gain_cov(s)
+```
+
+The nominal dynamics use implicit midpoint. There are N state nodes and
+N−1 controls at interval midpoints. A mass matrix may add derivative
+variables. No midpoint states or moment variables are added. Node and
+control bounds still apply. The model fixes the internal moment subdivisions
+at construction. See the [subdivision rule](@ref "Reduced midpoint transcription").
+Rebuild the model to select a new grid after a large parameter change.
+A new solve with a previous solution as its guess can select a different
+subdivision grid. For comparisons of exactly the same discretized objective,
+pass the same `substeps` vector to both solves or use `resolve!` on the
+existing engine.
+
+Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
+`T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
+call. Read `final_time(s)` and `times(s)` for the optimized duration and
+physical grid. A previous solution supplied as `guess` seeds the clock too.
+
+The oracle integrates P forward and S backward. It reverses these
+recurrences to differentiate the discretized objective. The reduced
+Hessian is approximate. It combines exact nominal curvature, local
+control curvature for nonlinear maps such as smooth saturation and
+positive SR1 updates. Check the solver status and `psd_report(s)`
+before using a solution. The accessor `feedback_gain_cov(s)` reconstructs
+the gains and estimate covariance from midpoint coefficients.
+
+The raw MadNLP multipliers belong to the nominal constraints.
+The moment adjoints are the multipliers of the eliminated discrete
+moment equations. The oracle computes them internally. `autoscale` and moment
+guesses have no effect on the eliminated variables. Keep `nlp_scaling=false`.
+
+Use `linear_solver=:auto` (the default) for automatic selection. The reduced
+method uses a block-tridiagonal base solve for fixed-time lifted cost-to-go dynamics and
+MUMPS otherwise. You can explicitly select `:mumps`. The `:sweeps` solver
+applies only to the full KKT system.
+
+`Engine`, `build_solver` and `solve` accept the same `method` keyword.
+Pass it consistently when supplying an engine. The returned solution
+supports `warm_state`, `update_params!`, `update_boundary!` and
+`resolve!(s.engine)`. Reuse a warm state only with the same method,
+formulation, dimensions and grid. To transfer a nominal trajectory across
+methods, use `guess=s`.
+
 ## Reading the answer
 
 ```julia
 states(sol)             # nx x N      column 1 is x0
-controls(sol)           # nu x (N-1)  column t is the control at node t+1
+controls(sol)           # nu x (N-1)  stage t, midpoint for :reduced_kkt
 psdstates_cov(sol)      # np x N      vech(P); column 1 is P0
 psdstates_cost(sol)     # np x N      vech(S); column N is the terminal weight
 psdstates_cov(sol, t)   # nx x nx     the covariance at node t, unpacked
@@ -428,6 +488,9 @@ copied from `prob` into the engine first.  So `prob` is what gets solved: to sol
 with values set by `update_boundary!`/`update_params!` instead, call `resolve!(e)`.
 
 ## Scaling
+
+This section applies to `method=:full_kkt`. The reduced method accepts
+`autoscale` for compatibility and has no explicit moment variables to scale.
 
 `P` and `S` are second moments and nothing makes them O(1). `S` typically starts
 at `vech(Qf) ~ 1e4` and `P` at `vech(P0) ~ 1e-5`. With the PSD diagonal bound in

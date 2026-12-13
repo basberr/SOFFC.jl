@@ -171,7 +171,7 @@ const _SESSION_CODE = Dict{Any,NodeCode}()
 The stored AST on a hit, `nothing` on a miss or an unreadable file.
 """
 function load_cached_node_ast(prob::AbstractOptimalControlProblem;
-    cache_dir::String=DEFAULT_CACHE_DIR, verbose::Bool=false, key=nothing)
+    cache_dir::String=DEFAULT_CACHE_DIR, verbose::Bool=false, key=nothing, ast_type=NodeAST)
     say(s) = verbose && (println(s); flush(stdout))
     t0 = time()
     key = key === nothing ? compute_cache_key(prob) : key
@@ -189,7 +189,7 @@ function load_cached_node_ast(prob::AbstractOptimalControlProblem;
         say("  [cache miss] error reading $fpath: $e")
         return nothing
     end
-    if ast isa NodeAST
+    if ast isa ast_type
         say("  [cache hit] loaded NodeAST from $fpath in $(round(time() - t0, digits=4)) s")
         return ast
     end
@@ -200,7 +200,7 @@ end
 """
     save_cached_node_ast(prob, ast; cache_dir, verbose=false, key=nothing) -> path
 """
-function save_cached_node_ast(prob::AbstractOptimalControlProblem, ast::NodeAST;
+function save_cached_node_ast(prob::AbstractOptimalControlProblem, ast::Union{NodeAST,Tuple};
     cache_dir::String=DEFAULT_CACHE_DIR, verbose::Bool=false, key=nothing)
     mkpath(cache_dir)
     key = key === nothing ? compute_cache_key(prob) : key
@@ -259,6 +259,9 @@ Remove cached ASTs, and the matching compiled code held for this session; only
 those of `problem_name` when it is given.
 """
 function clear_cache!(problem_name::Union{Nothing,String}=nothing; cache_dir::String=DEFAULT_CACHE_DIR)
+    for k in collect(keys(Midpoint.traces))
+        (problem_name === nothing || k.problem_name == problem_name) && delete!(Midpoint.traces, k)
+    end
     for k in collect(keys(_SESSION_CODE))
         (problem_name === nothing || first(k).problem_name == problem_name) &&
             delete!(_SESSION_CODE, k)

@@ -1,0 +1,247 @@
+# One pivoted LU per Hamiltonian and one per graph step. Allocate the
+# factors and pivot buffers once. Each numeric pass overwrites both.
+lu_storage(n) = lu!(Matrix{Float64}(I,n,n))
+flow_storage(n) = (;T=zeros(2n,2n),E=zeros(2n,2n),den=lu_storage(2n))
+
+function workspace(e,k,P0,weight,counts)
+    length(counts) == e.M && all(m->m isa Integer && m > 0, counts) ||
+        throw(ArgumentError("provide a positive substep count per interval"))
+    n,m = e.nx,e.nu
+    ny,nw = k.sizes[5][1],k.sizes[4][2]
+    grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts)
+    parent = [i for i in 1:e.M for j in 1:counts[i]]
+    N = length(parent)
+    function node()
+        c = (;fac=lu_storage(n),A=zeros(n,n),B=zeros(n,m),G=zeros(n,nw),
+            WC=zeros(ny,n),BR=zeros(n,m),H=zeros(k.sizes[6]),Q=zeros(n,n),
+            D=zeros(n,n),V=zeros(n,n),L=zeros(n,n),C=zeros(ny,n),R=zeros(m,m),
+            N=zeros(n,m),Ac=zeros(n,n),Qc=zeros(n,n))
+        (;c,fp=flow_storage(n),fs=flow_storage(n))
+    end
+    # All subdivisions of one interval share the frozen coefficients.
+    nodes = [node() for _ in 1:e.M][parent]
+    mats(count) = [zeros(n,n) for _ in 1:count]
+    allP,allS = mats(N+1),mats(N+1)
+    copyto!(allP[1],P0)
+    weight isa AbstractMatrix && copyto!(allS[end],weight)
+    par = collect(Float64, values(CT.params(e)))
+    z = [[zeros(k.nv);e.dtau*(i-0.5);par] for i in 1:e.M]
+    r = (;allP,allS,P=allP[grid.edge],S=allS[grid.edge],
+        U=[lu_storage(n) for _ in 1:N],V=[lu_storage(n) for _ in 1:N],
+        nodes,z,dt=grid.dt[parent],grid,
+        terminal_nz=zeros(weight isa AbstractMatrix ? 0 : length(weight.rows)),
+        terminal=[zeros(n);e.prob.data.T;par],weight)
+    # Parallel chunks own disjoint scratch, even when tasks migrate.
+    function localwork()
+        raw = zeros(k.edges[end])
+        blocks = [reshape(view(raw,k.edges[i]+1:k.edges[i+1]),k.sizes[i]) for i in eachindex(k.sizes)]
+        (;raw,blocks,crossA=zeros(n,n),crossQ=zeros(n,n),sensor=zeros(ny,ny),BT=zeros(m,n),tmpG=zeros(n,m),
+          noise=zeros(n,m,nw),nz=zeros(length(k.rows)),hu=zeros(length(k.curvature)),
+          delta=zeros(2n,n),Z=zeros(2n,n),tmp=zeros(n,n),
+          weights=ntuple(_->zeros(n,n),6),adj=ntuple(_->zeros(n,n),5),x=zeros(n,n),y=zeros(n,n))
+    end
+    nch = min(e.M,Threads.nthreads())
+    (;r,seq=mats(6),lp=mats(N),ls=mats(N),
+      chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
+end
+
+function sym!(A)
+    @inbounds for j in axes(A,2), i in 1:j-1
+        A[i,j] = A[j,i] = (A[i,j]+A[j,i])/2
+    end
+    A
+end
+
+function factor!(fac)
+    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv)
+    iszero(info) || throw(SingularException(info))
+    fac
+end
+
+function refresh_flow!(f,h,A,D,Q)
+    T,E = f.T,f.E
+    n = size(A,1)
+    @views begin
+        T[1:n,1:n] .= (-h).*A'
+        T[1:n,n+1:end] .= h.*D
+        T[n+1:end,1:n] .= h.*Q
+        T[n+1:end,n+1:end] .= h.*A
+    end
+    B = f.den.factors
+    B .= -0.5 .* T
+    for i in axes(B,1)
+        B[i,i] += 1
+    end
+    # Padé [2/2] numerator = denominator + T, so E = I + B \ T.
+    mul!(B,T,T,1/12,1.0)
+    ldiv!(factor!(f.den),copyto!(E,T))
+    for i in axes(E,1)
+        E[i,i] += 1
+    end
+    nothing
+end
+
+function step!(Y,fac,f,X)
+    n = size(X,1)
+    U,E = fac.factors,f.E
+    @views begin
+        copyto!(U,E[1:n,1:n])
+        copyto!(Y,E[n+1:end,1:n])
+        mul!(U,E[1:n,n+1:end],X,1.,1.)
+        mul!(Y,E[n+1:end,n+1:end],X,1.,1.)
+    end
+    sym!(rdiv!(Y,factor!(fac)))
+end
+
+# Reconstruct the estimate covariance for feedback_gain_cov. This Lyapunov
+# flow uses the same graph step with a zero quadratic coefficient.
+function estimate_step(F,Y,B,h)
+    n = size(Y,1)
+    f = flow_storage(n)
+    refresh_flow!(f,h,F,zeros(n,n),B)
+    step!(similar(Y),lu_storage(n),f,Y)
+end
+
+function propagate!(w)
+    r = w.r
+    P,S = r.allP,r.allS
+    N = length(r.nodes)
+    for i in 1:N
+        step!(P[i+1],r.U[i],r.nodes[i].fp,P[i])
+        j = N+1-i
+        step!(S[j],r.V[j],r.nodes[j].fs,S[j+1])
+    end
+    X,Y,T,Z = w.seq
+    cost = dot(S[end],P[end])
+    for i in 1:N
+        c = r.nodes[i].c
+        X .= (P[i].+P[i+1])./2
+        Y .= (S[i].+S[i+1])./2
+        mul!(T,X,c.D)
+        mul!(Z,T,X)
+        cost += r.dt[i]*(dot(c.Q,X)+dot(Y,Z))
+    end
+    cost
+end
+
+# Refresh numeric coefficients without rebuilding the symbolic trace. The
+# flat workspace holds raw inputs in this pass and their adjoints later.
+function refresh_node!(node,work,k,z,h)
+    c = node.c
+    M,J,F,N,C,H,Q,R = work.blocks
+    fill!(work.raw,0.)
+    k.values!(view(work.raw,k.idx),z)
+    copyto!(c.C,C)
+    copyto!(c.R,R)
+    k.cross && copyto!(c.N,work.blocks[9])
+    copyto!(c.fac.factors,M)
+    factor!(c.fac)
+    ldiv!(c.fac,copyto!(c.A,J))
+    ldiv!(c.fac,copyto!(c.B,F))
+    ldiv!(c.fac,copyto!(c.G,N))
+    copyto!(c.Q,Q)
+    copyto!(c.H,H)
+    mul!(work.sensor,H,H')
+    ldiv!(cholesky!(Symmetric(work.sensor)),copyto!(c.WC,C))
+    mul!(c.V,c.G,c.G')
+    transpose!(work.BT,c.B)
+    ldiv!(cholesky!(Symmetric(R)),work.BT)
+    transpose!(c.BR,work.BT)
+    mul!(c.D,C',c.WC)
+    mul!(c.L,c.BR,c.B')
+    if k.cross
+        K = c.R \ c.N'
+        c.Ac .= c.A - c.B*K
+        c.Qc .= c.Q - c.N*K
+    else
+        copyto!(c.Ac,c.A)
+        copyto!(c.Qc,c.Q)
+    end
+    refresh_flow!(node.fp,h,c.A,c.D,c.V)
+    refresh_flow!(node.fs,h,c.Ac',c.L,c.Qc)
+    nothing
+end
+
+function refresh_stage!(z,e,v,i)
+    ix,iu,id = ranges(e,i)
+    n,m = e.nx,e.nu
+    if !local_midpoint(e)
+        for j in 1:n
+            left = i == 1 ? e.x0c[j] : v[ix[j]-e.nnode]
+            z[j] = (left+v[ix[j]])/2
+        end
+    else
+        for j in 1:n
+            z[j] = v[ix[j]] - (e.dtau/2)*v[id[j]]
+        end
+    end
+    isempty(id) || copyto!(z,n+m+1,v,first(id),n)
+    e.oclk == 0 || (z[n+m+length(id)+1] = v[clock(e,i)])
+    copyto!(z,n+1,v,first(iu),m)
+    # Time and declared parameters follow the local variables.
+    nothing
+end
+
+function refresh!(w,e,k,v)
+    r = w.r
+    e.oclk == 0 || (r.terminal[e.nx+1] = v[clock(e,e.M)])
+    copyto!(r.terminal,1,v,first(first(ranges(e,e.M))),e.nx)
+    if !(r.weight isa AbstractMatrix)
+        r.weight.values!(vec(r.allS[end]),r.terminal)
+    end
+    Threads.@threads for t in eachindex(w.chunk)
+        work = w.chunk[t]
+        for i in t:length(w.chunk):e.M
+            refresh_stage!(r.z[i],e,v,i)
+            refresh_node!(r.nodes[r.grid.edge[i]],work,k,r.z[i],r.grid.dt[i])
+        end
+    end
+    propagate!(w)
+end
+
+# Estimate the local integrated cost with the same incoming moments.
+# This setup calculation does not change the nominal collocation mesh.
+function local_integral(c,P0,S0,h,m)
+    n = size(P0,1)
+    dt = h/m
+    fp,fs = flow_storage(n),flow_storage(n)
+    refresh_flow!(fp,dt,c.A,c.D,c.V)
+    refresh_flow!(fs,dt,c.Ac',c.L,c.Qc)
+    fac = lu_storage(n)
+    P = [zeros(n,n) for _ in 1:m+1]
+    P[1] = P0
+    for j in 1:m
+        step!(P[j+1],fac,fp,P[j])
+    end
+    total,S = 0.0,S0
+    for j in m:-1:1
+        left = step!(zeros(n,n),fac,fs,S)
+        total += dt*running(c,P[j],P[j+1],left,S)
+        S = left
+    end
+    total
+end
+
+function running(c,P0,P1,S0,S1)
+    X,Y = (P0+P1)/2,(S0+S1)/2
+    dot(c.Q,X)+dot(Y,X*c.D*X)
+end
+
+function select_grid(r,e,cost)
+    h = e.dtau
+    floor = abs(cost)/e.M
+    sub = ones(Int,e.M)
+    Threads.@threads for i in 1:e.M
+        c = r.nodes[i].c
+        old = h*running(c,r.P[i],r.P[i+1],r.S[i],r.S[i+1])
+        m = 1
+        while m < 32
+            new = local_integral(c,r.P[i],r.S[i+1],h,2m)
+            abs(new-old) <= 0.005*(abs(new)+floor) && break
+            old = new
+            m *= 2
+        end
+        sub[i] = m
+    end
+    sub
+end

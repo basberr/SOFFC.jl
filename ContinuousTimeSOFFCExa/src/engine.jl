@@ -92,7 +92,11 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
     e.model_backend === e.backend ? "" : " model=" * string(e.model_backend), ")")
 
 """
-    Engine(prob; backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+    Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+
+For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
+CPU engine. Pass the same method to [`solve`](@ref) when reusing the engine.
+The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary
 data and the kernel parameter vector.  Traces the node code unless handed one.
@@ -110,11 +114,14 @@ A supplied `code` must match the problem's traced maps, dimensions, clock layout
 and parameter names in order. The horizon grid, boundary values, boxes and
 numerical parameter values may differ.
 """
-function Engine(prob::AbstractOptimalControlProblem;
+function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     code::Union{Nothing,NodeCode}=nothing,
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
+    method === :reduced_kkt && return _reduced_engine(prob;code,verbose,backend,eval_on,
+        codegen,eltype,use_cache,cache_dir)
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
     d = prob.data
     _check_initial_state_box(d.x0, d.x_lb, d.x_ub)
     M = d.N - 1
@@ -392,6 +399,10 @@ MadNLP's counters are reset first, so every call gets the full `max_iter` and
 """
 function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
     check_psd::Bool=true, check_weights::Bool=true)
+    _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+end
+
+function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
     ca = e.cache[]
     ca === nothing && error(
         "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
@@ -509,9 +520,9 @@ function _check_engine_problem(prob, e::Engine)
 end
 
 "Can `e`'s traced code and layout solve `prob`?  (See `_check_engine_problem`.)"
-function _engine_fits(prob, e::Engine)
-    prob === e.prob && return true
-    q = e.prob
+_engine_fits(prob, e::Engine) = _same_problem(prob, e.prob)
+function _same_problem(prob, q)
+    prob === q && return true
     a, b = prob.data, q.data
     _covariance(prob) == _covariance(q) || return false
     _noise1(prob) == _noise1(q) || return false

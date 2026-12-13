@@ -213,45 +213,54 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     _prescale_free_rows!(Msym, fr, G_rhs, xv, uv, nx)
     lift = _lift_rows(Msym, nx)
     nlift = length(lift)
-    massrows = Set(lift)
-
-    Jr = Symbolics.sparsejacobian(fr, xv)
-    Ju = Symbolics.sparsejacobian(fr, uv)
-
-    # Symmetry decouples the mass rows from identity rows. Lift only columns
-    # whose defining right-hand side can be nonzero on the mass rows.
-    dMcols = Msym === nothing ? Int[] :
-             _pat_cols_sp(Symbolics.sparsejacobian(vec(Msym), xv), Set(1:nx*nx))
-    colsA = nlift == 0 ? Int[] : sort!(union(_pat_cols_sp(Jr, massrows), dMcols))
-    colsB = nlift == 0 ? Int[] : _pat_cols_sp(Ju, massrows)
-    colsG = (nlift == 0 || !hasP) ? Int[] : _pat_cols_dn(G_rhs, massrows)
-
-    # `xdot` is lifted (on every row) only when some row actually needs a solve.
+    # The descriptor drift needs xdot even without moment equations.
     nxd = nlift == 0 ? 0 : nx
-    na, nb, ng = nlift * length(colsA), nlift * length(colsB), nlift * length(colsG)
     xdv = _vars(:xdot, nxd)
-    av, bv, gv = _vars(:a, na), _vars(:b, nb), _vars(:gl, ng)
 
-    # Lifted rows get variables on their active columns; identity rows keep the
-    # explicit derivative.
-    pos = Dict(r => k for (k, r) in enumerate(lift))
-    function _fill(Full, src, cols, vars)
-        for i in 1:nx
-            if haskey(pos, i)
-                k = pos[i]
-                Full[i, :] .= Num(0)
-                for (m, j) in enumerate(cols)
-                    Full[i, j] = vars[(k-1)*length(cols)+m]
+    # Only the moment rows consume the linearisation. In a deterministic
+    # model, forming these rows would also differentiate f_x twice in the Hessian.
+    if hasP
+        massrows = Set(lift)
+
+        Jr = Symbolics.sparsejacobian(fr, xv)
+        Ju = Symbolics.sparsejacobian(fr, uv)
+
+        # Symmetry decouples the mass rows from identity rows. Lift only columns
+        # whose defining right-hand side can be nonzero on the mass rows.
+        dMcols = Msym === nothing ? Int[] :
+                 _pat_cols_sp(Symbolics.sparsejacobian(vec(Msym), xv), Set(1:nx*nx))
+        colsA = nlift == 0 ? Int[] : sort!(union(_pat_cols_sp(Jr, massrows), dMcols))
+        colsB = nlift == 0 ? Int[] : _pat_cols_sp(Ju, massrows)
+        colsG = nlift == 0 ? Int[] : _pat_cols_dn(G_rhs, massrows)
+
+        na, nb, ng = nlift * length(colsA), nlift * length(colsB), nlift * length(colsG)
+        av, bv, gv = _vars(:a, na), _vars(:b, nb), _vars(:gl, ng)
+
+        # Lifted rows get variables on their active columns; identity rows keep the
+        # explicit derivative.
+        pos = Dict(r => k for (k, r) in enumerate(lift))
+        function _fill(Full, src, cols, vars)
+            for i in 1:nx
+                if haskey(pos, i)
+                    k = pos[i]
+                    Full[i, :] .= Num(0)
+                    for (m, j) in enumerate(cols)
+                        Full[i, j] = vars[(k-1)*length(cols)+m]
+                    end
+                else
+                    Full[i, :] = Num.(src[i, :])
                 end
-            else
-                Full[i, :] = Num.(src[i, :])
             end
+            Full
         end
-        Full
+        Afull = _fill(Matrix{Num}(undef, nx, nx), Jr, colsA, av)
+        Bfull = _fill(Matrix{Num}(undef, nx, nu), Ju, colsB, bv)
+        Gfull = _fill(Matrix{Num}(undef, nx, d.nw), G_rhs, colsG, gv)
+    else
+        colsA, colsB, colsG = Int[], Int[], Int[]
+        na = nb = ng = 0
+        av, bv, gv = Num[], Num[], Num[]
     end
-    Afull = _fill(Matrix{Num}(undef, nx, nx), Jr, colsA, av)
-    Bfull = _fill(Matrix{Num}(undef, nx, nu), Ju, colsB, bv)
-    Gfull = hasP ? _fill(Matrix{Num}(undef, nx, d.nw), G_rhs, colsG, gv) : Matrix{Num}(undef, nx, 0)
 
     nc, nwv2, nr2 = 0, 0, 0
     icC = Tuple{Int,Int}[]
@@ -262,9 +271,11 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     flowPS = Vector{Num}()
     append!(flowPS, Num.(xv .- dt .* (nxd > 0 ? xdv : fr)))
     if nlift > 0
+        append!(flow, Num.(Msym * xdv .- fr))
+    end
+    if hasP && nlift > 0
         # T[:, j] = (dM/dx_j) xdot, i.e. the Jacobian of M xdot in x (xdot independent).
         T = Matrix(Symbolics.sparsejacobian(Msym * xdv, xv))
-        append!(flow, Num.(Msym * xdv .- fr))
         RA = (Msym * Afull .- (Matrix(Jr) .- T))[lift, colsA]
         RB = (Msym * Bfull .- Matrix(Ju))[lift, colsB]
         append!(flow, Num.(vec(permutedims(RA))))

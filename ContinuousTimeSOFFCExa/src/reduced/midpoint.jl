@@ -1,0 +1,236 @@
+module Midpoint
+
+using LinearAlgebra, SparseArrays
+import ..ContinuousTimeSOFFCExa as CT
+import MadNLP as MN
+const Sy = CT.Symbolics
+const Exa = CT.ExaModels
+
+include("mean.jl")
+include("moments.jl")
+include("adjoints.jl")
+include("secant.jl")
+include("linear_controls.jl")
+include("replay.jl")
+
+# Generate only the nonzeros of the raw descriptor coefficients and their
+# Jacobian. Differentiate the small matrix solves separately, in reverse.
+function coefficient_expr(p, lifted)
+    d = p.data
+    n, m = d.nx, d.nu
+    free = CT._free_time(d)
+    nv = n+m+lifted*n+free
+    z = Sy.variables(:z,1:nv+1+CT._npar(d))
+    x,u,t = z[1:n],z[n+1:n+m],z[nv+1]
+    par = d.params === nothing ? nothing : NamedTuple{keys(d.params)}(Tuple(z[nv+2:end]))
+    if free
+        tf = z[nv]
+        t *= tf
+        par = CT._with_tf(d,par,tf)
+    end
+    f = collect(CT._u2(p,p.f_rhs,x,u,t,par))
+    M = isnothing(p.mass_matrix) ? Matrix{Float64}(I,n,n) :
+        Matrix(CT._u1(p,p.mass_matrix,x,t,par))
+    # M can be constant even if prescaling removed all the lifted rows.
+    r = lifted ? f - M*z[n+m+1:n+m+n] : f
+    J = Matrix(Sy.sparsejacobian(r,x))
+    B = Matrix(Sy.sparsejacobian(f,u))
+    G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
+    C = Matrix(Sy.sparsejacobian(collect(CT._u1(p,p.g,x,t,par)),x))
+    H = isnothing(p.H) ? Matrix{Float64}(I,d.ny,d.ny) : Matrix(CT._u1(p,p.H,x,t,par))
+    Q,R = CT._auto_QR(p,x,u,t,par)
+    # Integrate in tau=t/tf. Each Riccati RHS and running cost gains
+    # one factor tf. Scaling the noise amplitudes by sqrt(tf) also
+    # gives D_tau=tf*D. The Jacobian below includes the clock column.
+    if free
+        J,B,G = tf.*J,tf.*B,sqrt(tf).*G
+        C,H = tf.*C,sqrt(tf).*H
+        Q,R = tf.*Q,tf.*R
+    end
+    blocks = (M,J,B,G,C,H,Q,R)
+    if CT._cross_terms(p)
+        N = CT._auto_N(p,x,u,t,par)
+        blocks = (blocks...,free ? tf.*N : N)
+    end
+    sizes = collect(map(size,blocks))
+    edges = cumsum([0;collect(map(length,blocks))])
+    raw = Sy.Num.(vcat(vec.(blocks)...))
+    idx = findall(!iszero,raw)
+    vals = raw[idx]
+    rows,cols,j = findnz(Sy.sparsejacobian(vals,z[1:nv]))
+    # Only the control columns contribute to the local curvature correction.
+    uj = findall(c -> n < c <= n+m, cols)
+    hi,hj,h = isempty(uj) ? (Int[],Int[],Sy.Num[]) : findnz(Sy.sparsejacobian(j[uj],u))
+    entries = [(idx[rows[uj[i]]],cols[uj[i]]-n,c) for (i,c) in zip(hi,hj)]
+    keep = findall(t -> t[2] >= t[3],entries)
+    curvature = entries[keep]
+    hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
+    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),
+       val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
+end
+
+# Use exactly the same midpoint map for the mean dynamics and the moments.
+function ranges(e,i)
+    c,n,m,o = e.code,e.nx,e.nu,(i-1)*e.nnode
+    o+1:o+n,o+c.ou+1:o+c.ou+m,o+c.oxd+1:o+c.oxd+c.nxd
+end
+# The terminal weight affects both the terminal trace and the entire
+# backward Riccati sweep. Use the actual endpoint, never the midpoint.
+function terminal_expr(p)
+    fixed = CT._qf_const(p)
+    fixed === nothing || return fixed
+    d = p.data
+    z = Sy.variables(:xend,1:d.nx+1+CT._npar(d))
+    x = z[1:d.nx]
+    par = d.params === nothing ? nothing : NamedTuple{keys(d.params)}(Tuple(z[d.nx+2:end]))
+    tf = z[d.nx+1]
+    Q = CT._qf_sym(p,x,tf,CT._with_tf(d,par,tf))
+    vars = CT._free_time(d) ? z[1:d.nx+1] : x
+    rows,cols,j = findnz(Sy.sparsejacobian(vec(Q),vars))
+    (;rows,cols,val=CT._emit_expr(:iip,vec(Q),z),jac=CT._emit_expr(:iip,j,z))
+end
+
+materialize(a::AbstractMatrix) = a
+function materialize(a)
+    data = Base.structdiff(a,(;val=nothing,jac=nothing,hess=nothing))
+    merge(data,(;values! = CT._compile_expr(a.val,:rgf), jac! = CT._compile_expr(a.jac,:rgf),
+                 hess! = CT._compile_expr(get(a,:hess,nothing),:rgf)))
+end
+trace_coefficients(p, lifted) = materialize(coefficient_expr(p,lifted))
+terminal_weight(p) = materialize(terminal_expr(p))
+const traces = Dict{Any,Any}()
+const trace_version = CT._code_fingerprint(@__FILE__)
+function coefficients(p,lifted,use_cache,cache_dir)
+    generate() = (coefficient_expr(p,lifted),terminal_expr(p))
+    use_cache || return map(materialize,generate())
+    key = merge(CT.compute_cache_key(p),(;midpoint=trace_version,lifted))
+    get!(traces,key) do
+        ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
+        if isnothing(ast)
+            ast = generate()
+            CT.save_cached_node_ast(p,ast;key,cache_dir)
+        end
+        map(materialize,ast)
+    end
+end
+
+function terminal_pullback!(out,r,W)
+    weight,nz = r.weight,r.terminal_nz
+    weight.jac!(nz,r.terminal)
+    for i in eachindex(nz)
+        out[weight.cols[i]] += nz[i]*W[weight.rows[i]]
+    end
+end
+
+"""Build a CPU problem with one control per interval.
+Automatic moment subdivision uses the initial guess and stays fixed during
+optimization. The returned callbacks share scratch space within this model."""
+function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
+        cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
+        L_lb=nothing,L_ub=nothing,tf_guess=nothing,guess...)
+    CT._check_reduced_problem(p)
+    any(!isnothing,(L_guess,L_lb,L_ub)) &&
+        throw(ArgumentError("gain inputs require formulation=:covariance with method=:full_kkt"))
+    e = isnothing(nominal_engine) ? CT._reduced_engine(p;use_cache,cache_dir).nominal : nominal_engine
+    base = CT.build_model(e;guess...)
+    nominal = Midpoint.oracle(e)
+    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
+    v = base.meta.x0
+    if e.oclk != 0 && !isnothing(tf_guess)
+        tf = clamp(tf_guess,p.data.Tmin,p.data.Tmax)
+        for i in 0:e.M
+            v[clock(e,i)] = tf
+        end
+    end
+    # With a free clock, initialize the drift at the physical midpoint
+    # and at the transferred duration, which may differ from data.T.
+    if e.code.nxd > 0 && e.oclk != 0
+        tf = v[clock(e,0)]
+        par = CT._with_tf(p.data,CT.params(e),tf)
+        left = e.x0c
+        for i in 1:e.M
+            ix,iu,id = ranges(e,i)
+            right = v[ix]
+            _,xd = CT._mass_drift(p,(left+right)/2,v[iu],(i-0.5)*tf/e.M,par)
+            v[id] .= xd
+            left = right
+        end
+    end
+    counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
+    length(counts)==e.M && all(x->x isa Integer && x>0,counts) ||
+        throw(ArgumentError("expected one positive subdivision count per interval"))
+    w = workspace(e,k,P0,Qf,counts)
+    initial = refresh!(w,e,k,v)
+    if substeps === :auto
+        counts = select_grid(w.r,e,initial)
+        if any(>(1),counts)
+            w = workspace(e,k,P0,Qf,counts)
+            initial = refresh!(w,e,k,v)
+        end
+    end
+    build_oracle(e,k,nominal,base.meta,counts,w,initial)
+end
+
+function build_oracle(e,k,nominal,meta,counts,w,initial)
+    last = copy(meta.x0)
+    cost = Ref(initial)
+    function update!(v)
+        if last != v
+            last[1] = NaN  # Invalidate before any in-place work.
+            cost[] = refresh!(w,e,k,v)
+            copyto!(last,v)
+        end
+        cost[]
+    end
+    # Return independent snapshots so later solver calls cannot mutate them.
+    function evaluate(v)
+        value = update!(v)
+        r = w.r
+        allP,allS = copy.(r.allP),copy.(r.allS)
+        (;cost=value,P=allP[r.grid.edge],S=allS[r.grid.edge],allP,allS)
+    end
+    obj(v) = nominal.obj(v)+update!(v)
+    Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
+    prev = fill(NaN,e.nvar)
+    function grad!(out,v)
+        update!(v)
+        nominal.grad!(out,v)
+        prev[1] = NaN
+        workspace_gradient!(out,e,k,w,Hu)
+        copyto!(prev,v)
+        out
+    end
+    O = (;I=copy(nominal.O.I),J=copy(nominal.O.J))
+    for i in 1:e.M
+        _,iu,_ = ranges(e,i)
+        for j in iu, r in j:iu[end]
+            push!(O.I,r); push!(O.J,j)
+        end
+    end
+    function objh!(out,v)
+        prev == v || grad!(similar(prev),v)
+        j = length(nominal.O.I)
+        nominal.objh!(view(out,1:j),v)
+        for H in Hu, col in 1:e.nu, row in col:e.nu
+            j += 1
+            out[j] = H[row,col]
+        end
+        out
+    end
+    cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))
+    invalidate!() = (last[1] = prev[1] = NaN)
+    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!)
+end
+
+"""Extract physical trajectories and a bounded continuous control interpolant."""
+function trajectory(a,s)
+    s.status == MN.SOLVE_SUCCEEDED || error("midpoint solve stopped with $(s.status)")
+    X,U = CT._unflatten(a.e,s.solution)
+    d = a.e.prob.data
+    r = a.evaluate(s.solution)
+    tf = a.e.oclk == 0 ? d.T : s.solution[a.e.oclk+1]
+    control = LinearControls.reconstruct(U,tf;lower=d.u_lb,upper=d.u_ub)
+    (;X,U,P=r.P,S=r.S,control,tf)
+end
+
+end

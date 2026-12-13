@@ -12,10 +12,12 @@ Three problem kinds, in order of how much they know about the noise:
 | `SOOCProblem`  | a covariance `P`            | mean + open-loop covariance (stochastic optimal open-loop control) |
 | `SOFFCProblem` | a covariance and cost-to-go | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
 
-The dynamics are written in **descriptor form**, `M(x) ẋ = f_rhs(x, u)`, and no
-symbolic inverse of `M` is ever formed: the identities that define `ẋ`, `A`, `B`
-and `G` are *lifted* into the NLP as variables and constraints. See
-[formulation.md](formulation.md).
+The dynamics support **descriptor form**, `M(x) ẋ = f_rhs(x, u)`. Both methods
+avoid a symbolic inverse of `M`. The default `method=:full_kkt` uses implicit
+Euler and lifts the required identities into the NLP. For cost-to-go SOFFC
+on the CPU, `solve(prob; method=:reduced_kkt)` uses implicit midpoint and
+computes the coefficients and moments inside the objective. See
+[Full and reduced KKT systems](@ref).
 
 ## Documentation
 

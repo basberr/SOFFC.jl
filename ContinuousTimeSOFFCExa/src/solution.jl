@@ -8,7 +8,7 @@
 What `solve` returns, already un-flattened out of the node blocks:
 
     x   nx x N          states, NODE-indexed; column 1 is `x0`
-    u   nu x (N-1)      controls, STAGE-indexed: column t is the control at node t+1
+    u   nu x (N-1)      controls, STAGE-indexed: midpoint samples for reduced KKT
     P   np x N          packed covariance (estimation error for SOFFC), initially P0
     S   np x N          vech of the cost-to-go, NODE-indexed (S_t ~ S(t_t), O(h));
                         column N is the terminal weight
@@ -69,7 +69,7 @@ Solution(e::Engine, x, u, P, S, tf, objective, status, iter, time, stats) =
 Base.show(io::IO, s::Solution) = print(io,
     "Solution(:", kind_of(s.engine.prob), " N=", size(s.x, 2),
     " obj=", round(s.objective, sigdigits=8),
-    s.engine.oclk == 0 ? "" : " tf=" * string(round(s.tf, sigdigits=6)),
+    !_free_time(s.engine.prob) ? "" : " tf=" * string(round(s.tf, sigdigits=6)),
     " ", s.status,
     " iter=", s.iter, " ", round(s.time, digits=3), "s)")
 
@@ -83,7 +83,8 @@ P (`psdstates_cov`) the estimation-error covariance.
 
 `formulation = :covariance`: the solved gains and Σ.  `:cost_to_go`: reconstructed,
 the Riccati gain `R^-1 (B' S + N')` per stage and Σ propagated forward by implicit Euler
-on the solution's grid (the same O(h) pairing as the discretisation).
+on the solution's grid under `:full_kkt`. Under `:reduced_kkt` the reconstruction
+uses midpoint weights and a Padé Lyapunov step for the estimate covariance.
 """
 feedback_gain_cov(s::Solution) = _solution_feedback(s; propagate_covariance=true)
 
@@ -99,7 +100,7 @@ end
 "The mean state trajectory, `nx x N`, node-indexed; column 1 is `x0`."
 states(s::Solution) = s.x
 
-"The control trajectory, `nu x (N-1)`, stage-indexed: column `t` acts at node `t+1`."
+"The control trajectory, `nu x (N-1)`, sampled at the right endpoint for full KKT and midpoint for reduced KKT."
 controls(s::Solution) = s.u
 
 """
@@ -158,7 +159,7 @@ end
 
 Check that the moment matrices are positive semidefinite at every node. In
 `:covariance`, the report checks `P` and `Σ` and includes a `Σ` entry. In
-`:cost_to_go`, it checks `P` and `S`.  They are
+`:cost_to_go`, it checks `P` and `S`.  In full KKT they are
 decision variables tied to their Riccati flows by equality rows only, so PSD is
 not enforced; losing it signals a too-coarse mesh, an early stop, or a non-PSD
 `P0`/`Qpsi`.  Each of `cov` and `cost` is `(ok, worst, at)`.
@@ -194,11 +195,13 @@ function weights_report(s::Solution; rtol::Float64=1e-8)
     _weights_scan(e, s.x, s.u, s.tf; rtol=rtol, parameter_values=s.params)
 end
 
-function _weights_scan(e::Engine, X::AbstractMatrix, U::AbstractMatrix, tf::Real;
+_weight_node(::Engine, X, t, h) = (X[:, t], (t-1)*h)
+
+function _weights_scan(e, X::AbstractMatrix, U::AbstractMatrix, tf::Real;
     rtol::Float64=1e-8, parameter_values=params(e))
     prob, d = e.prob, e.prob.data
     none = (ok=true, worst=Inf, at=0)
-    e.hasP || return (ok=true, R=none, Q=none, Qf=(ok=true, worst=Inf),
+    _hasP(prob) || return (ok=true, R=none, Q=none, Qf=(ok=true, worst=Inf),
         cross=(ok=true, max=0.0, worst=Inf, at=0))
     p = _with_tf(d, _npar(d) == 0 ? d.params : parameter_values, tf)
     h = tf / (d.N - 1)
@@ -207,12 +210,13 @@ function _weights_scan(e::Engine, X::AbstractMatrix, U::AbstractMatrix, tf::Real
     Rw, Qw, cw, jw = (Inf, 0), (Inf, 0), (0.0, 0), (Inf, 0)
     Rok = Qok = crossok = true
     for t in 2:d.N                       # the nodes where the running cost acts
-        xu = vcat(float.(X[:, t]), float.(U[:, t-1]))
+        x, time = _weight_node(e, X, t, h)
+        xu = vcat(float.(x), float.(U[:, t-1]))
         H = 0.5 .* ForwardDiff.hessian(
-            z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], (t - 1) * h, p), xu)
+            z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], time, p), xu)
         Qm, Rm, Nm = H[1:nx, 1:nx], H[nx+1:end, nx+1:end], H[1:nx, nx+1:end]
         q, r = eigmin(Symmetric(Qm)), eigmin(Symmetric(Rm))
-        c = e.code.cross ? opnorm(Nm) : 0.0
+        c = _cross_terms(prob) ? opnorm(Nm) : 0.0
         Qok &= q >= -small(Qm)
         Rok &= r > small(Rm)             # DEFINITE: the Riccati inverts R
         # the joint weight: Q - N R^-1 N' >= 0 (where R > 0)
@@ -227,9 +231,9 @@ function _weights_scan(e::Engine, X::AbstractMatrix, U::AbstractMatrix, tf::Real
     qf = eigmin(Symmetric(Qf))
     Qfok = qf >= -small(Qf)
     # R and the cross weight only matter to feedback (SOFFC).
-    R = (ok=!e.hasW || Rok, worst=Rw[1], at=Rw[2])
+    R = (ok=!_hasW(prob) || Rok, worst=Rw[1], at=Rw[2])
     Q = (ok=Qok, worst=Qw[1], at=Qw[2])
-    crossok = !e.hasW || crossok
+    crossok = !_hasW(prob) || crossok
     (ok=R.ok && Q.ok && Qfok && crossok, R=R, Q=Q, Qf=(ok=Qfok, worst=qf),
         cross=(ok=crossok, max=cw[1], worst=jw[1], at=jw[2]))
 end

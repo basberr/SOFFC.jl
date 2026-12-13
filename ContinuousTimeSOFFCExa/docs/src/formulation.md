@@ -1,10 +1,9 @@
 # Formulation
 
-`SOFFCProblem` supports two implicit Euler formulations for the feedback law
+`SOFFCProblem` supports two formulations for the feedback law
 `u_applied = u − L * (x̂ − x)`, where `x` is the nominal state and `x̂` is the
 state estimate (the convention of `ContinuousTimeSOFFC`). Both optimize the nominal
-control `u` and propagate the estimation-error covariance `P`. Internally the NLP's gain
-variables hold `−L`; `sol.L`, `feedback_gain_cov`, `L_guess`, `L_lb` and `L_ub` all use `L`.
+control `u` and propagate the estimation-error covariance `P`. The full KKT system stores `−L` internally. The public interfaces `sol.L`, `feedback_gain_cov`, `L_guess`, `L_lb` and `L_ub` all use `L`.
 
 | Constructor keyword | Feedback gain | Second matrix |
 |---|---|---|
@@ -12,6 +11,50 @@ variables hold `−L`; `sol.L`, `feedback_gain_cov`, `L_guess`, `L_lb` and `L_ub
 | `formulation=:covariance` | Optimize `L` at each stage, optionally with bounds `L_lb` and `L_ub`. | Estimate covariance `Σ`, propagated forward. The modeled state covariance is `P + Σ`. |
 
 See the [user guide](@ref "Feedback formulation") for solver calls and output shapes.
+
+## Reduced midpoint transcription
+
+The equations in the following sections describe the default full KKT
+transcription. For `:cost_to_go`, `method=:reduced_kkt` uses the same
+continuous model with a different time discretization. Nominal states and
+controls determine the coefficients at each interval midpoint. The oracle
+integrates the continuous moment equations and differentiates the resulting
+discrete objective. No moment equality rows or terminal tail enter the NLP.
+
+For free-time cost-to-go problems, the integration coordinate is
+`τ = t / tf`. Each interval has a local duration variable tied to the
+same final time by equality constraints. The midpoint state is the average
+of the endpoint states. The descriptor derivative remains in physical
+units. The moment oracle multiplies drift, input, observation and running
+weights by `tf`, and both noise amplitudes by `sqrt(tf)`. This multiplies
+each continuous Riccati right-hand side and the running cost by `tf`.
+The oracle differentiates the scaling, physical sampling time, any
+explicit dependence on `p.tf` and the terminal weight at `t = tf`.
+The nominal and moment grids share the same normalized time coordinate.
+
+On a moment substep of length h, for a Riccati flow
+`X′ = A X + X Aᵀ + V − X D X`, form
+
+```
+T = h [-Aᵀ D; V A]
+E = I + (I − T/2 + T²/12)⁻¹ T
+[U; W] = E [I; X]
+X₊ = W U⁻¹
+```
+
+The implementation uses pivoted LU solves. For an output gradient Y, the
+input gradient is `U⁻¹ Y U⁻ᵀ`. A forward filter sweep and a backward
+regulator sweep use this same routine. Both are reversed for the gradient.
+The regulator completes the square when a mixed weight is present.
+
+The oracle selects substep counts from the starting trajectory. On each
+interval it compares the integrated stochastic running cost with m and
+2m substeps, holding the incoming P and S fixed. It doubles m from 1
+up to 32 until the difference is at most 0.005 times the sum of the
+absolute finer integral and the absolute initial stochastic cost per
+interval. The counts stay fixed throughout the solve, so the adjoint
+differentiates a fixed map. Use `substeps=fill(2,N-1)` to check a fixed
+subdivision without increasing the number of controls.
 
 ## Descriptor dynamics
 
@@ -36,8 +79,9 @@ and diffusion solve `M f = f_rhs` and `M G = G_rhs`.
 
 ## Lifting
 
-The NLP introduces `ẋ`, `A`, `B` and `G` where a mass-matrix solve is needed and
-enforces their defining identities as constraints. For fixed state, control,
+Where a mass-matrix solve is needed, a deterministic stage introduces only
+`ẋ`. A stage with moment equations also lifts active entries of `A`, `B` and
+`G`. The NLP enforces the defining identities as constraints. For fixed state, control,
 time and parameters, these equations are linear in the lifted variables. They
 avoid introducing a symbolic mass-matrix inverse. The supplied model and cost
 can contain nonpolynomial functions, such as trigonometric terms.
@@ -51,10 +95,15 @@ the derivatives of nonlinear terms can be traced one block at a time.
 | quantity      | lifted when                            | defining row              |
 |---------------|----------------------------------------|---------------------------|
 | `ẋ`           | some row of `M` still needs a solve    | `M ẋ − f_rhs = 0`         |
-| `A`, `B`, `G` | the same rows, on their active columns | `M A − ∂f_rhs/∂x + T = 0`, `M B − ∂f_rhs/∂u = 0`, `M G − G_rhs = 0` |
+| `A`, `B`, `G` | stochastic problems, active columns of the mass rows | `M A − ∂f_rhs/∂x + T = 0`, `M B − ∂f_rhs/∂u = 0`, `M G − G_rhs = 0` |
 | `C = ∂g/∂x`   | `C` depends on the state               | `c − C(x) = 0`            |
 | `W = (HH')⁻¹` | `H` depends on the state               | `vech((HH') W + W (HH') − 2I) = 0` |
 | `R⁻¹`         | `:cost_to_go` and `R` depends on `(x, u)` | `vech(R Ri + Ri R − 2I) = 0`       |
+
+The Hessian of the drift constraint differentiates `f_rhs` twice. In a
+stochastic problem, differentiating a defining row containing `∂f_rhs/∂x`
+twice can introduce third derivatives of `f_rhs`. The generator accumulates
+the multiplier-weighted terms directly into the sparse Lagrangian Hessian.
 
 The two inverses are symmetric, so they are carried as their `vech`
 (`n(n+1)/2` variables) with the symmetrised rows above (`n(n+1)/2` rows). For a
