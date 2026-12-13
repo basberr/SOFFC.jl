@@ -1,25 +1,27 @@
+function regulator_sample!(S,f,U,r,j,remaining)
+    remaining == r.dt[j] && return copyto!(S,r.allS[j])
+    c = r.nodes[j].c
+    refresh_flow!(f,remaining,c.Ac',c.L,c.Qc)
+    step!(S,U,f,r.allS[j+1])
+end
+
 # Public sign: u = ubar - K*xhat. Start from the Riccati solution at the
 # physical midpoint, including a half flow for odd subdivision counts.
-function riccati_gains(w,k)
+function riccati_gains(w,k;noise=k.noise)
     r = w.r
-    maps = cov_stage(first(r.nodes).c,k).maps
-    k.noise && adjoints!(w)
+    maps = noise ? cov_stage(first(r.nodes).c,k).maps : nothing
+    noise && adjoints!(w)
     m,n = size(r.nodes[1].c.B')
     L = zeros(m,n,length(r.grid.edge)-1)
     f,U,S = flow_storage(n),lu_storage(n),zeros(n,n)
     for i in axes(L,3)
         a,b = r.grid.edge[i],r.grid.edge[i+1]
-        c = r.nodes[a].c
         mid = (a+b)÷2
-        if iseven(a+b)
-            copyto!(S,r.allS[mid])
-        else
-            refresh_flow!(f,r.dt[mid]/2,c.Ac',c.L,c.Qc)
-            step!(S,U,f,r.allS[mid+1])
-        end
+        c = r.nodes[mid].c
+        regulator_sample!(S,f,U,r,mid,isodd(a+b) ? r.dt[mid]/2 : r.dt[mid])
         rhs = c.B'*S+c.N'
         R = c.R
-        if k.noise
+        if noise
             # Freeze the process-noise price at the additive-noise adjoint.
             # Factor Sigma out of the continuous gain stationarity equation.
             noise_maps!(maps,k,c,r.z[i],first(w.chunk))

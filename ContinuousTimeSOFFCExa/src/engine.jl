@@ -114,13 +114,14 @@ A supplied `code` must match the problem's traced maps, dimensions, clock layout
 and parameter names in order. The horizon grid, boundary values, boxes and
 numerical parameter values may differ.
 """
-function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
+function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, gain_policy=nothing,
     code::Union{Nothing,NodeCode}=nothing,
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
-    method === :reduced_kkt && return _reduced_engine(prob;code,verbose,backend,eval_on,
+    method === :reduced_kkt && return _reduced_engine(prob;gain_policy,code,verbose,backend,eval_on,
         codegen,eltype,use_cache,cache_dir)
+    isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
     method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
     d = prob.data
     _check_initial_state_box(d.x0, d.x_lb, d.x_ub)

@@ -126,7 +126,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     n = length(a.meta.x0)
     explicit = !local_midpoint(a.e) || n != a.e.nvar
     explicit && linear_solver === :blocktridiag && throw(ArgumentError(
-        ":blocktridiag requires fixed-time lifted descriptor dynamics and :cost_to_go"))
+        ":blocktridiag requires fixed-time lifted descriptor dynamics without explicit gains"))
     # Save the stochastic gradient. Only form secants at Hessian evaluations.
     e,cb,nominal = a.e,a.cb,a.nominal
     g,nom = zeros(n),zeros(n)

@@ -273,7 +273,7 @@ control Hessian at each interval.
 Here `G_j` is a column of the solved process diffusion and `W` is the
 adjoint of its process covariance. The first term comes from the quadratic
 map `G Gᵀ`. The second differentiates the coefficient maps themselves.
-The two terms share the same reverse pass. For covariance with first-order
+The two terms share the same reverse pass. For explicit gains with first-order
 noise, both predictor and corrector contribute to the adjoints. The raw
 coefficients include the Jacobians of the noise maps. The independent
 solved diffusion in the descriptor derivative has a control-independent

@@ -8,6 +8,8 @@
     @test_throws ArgumentError solve(p;method,nlp_scaling=true)
     @test_throws ArgumentError solve(p;method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
+    @test_throws ArgumentError solve(p;method,gain_policy=:riccati)
+    @test_throws ArgumentError solve(p;gain_policy=:riccati)
     orig = solve(p;method=:full_kkt,autoscale=true)
     @test orig.engine isa Engine
     @test orig.status == :SOLVE_SUCCEEDED
@@ -195,6 +197,39 @@
                 @test iszero(s.Σ[:,1])
                 @test feedback_gain_cov(s).L == s.L
                 @test length(s.stats.solution)==70
+                @testset "Eliminated feedback, noise order $noise_order" begin
+                    engine = Engine(prob;method,gain_policy=:riccati)
+                    @test engine.nvar == engine.nominal.nvar == 50
+                    @test_throws ArgumentError solve(prob;method,engine,L_lb=zeros(1,2))
+                    @test_throws ArgumentError solve(prob;method,engine,L_guess=s.L)
+                    @test_throws ArgumentError solve(prob;method,engine,gain_policy=:explicit)
+                    r = solve(prob;method,engine,guess=s,substeps=counts)
+                    @test r.status == :SOLVE_SUCCEEDED
+                    @test psd_report(r).ok && weights_report(r).ok
+                    @test size(r.L) == size(s.L) && all(isfinite,r.L)
+                    @test iszero(r.Σ[:,1])
+                    dense = ct.Midpoint.sample_gains(r;refinement=3)
+                    @test size(dense.L) == (1,2,3sum(counts))
+                    @test issorted(dense.time) && 0 < first(dense.time) < last(dense.time) < r.tf
+                    @test dense.interval == [i for i in eachindex(counts) for _ in 1:3counts[i]]
+                    @test_throws ArgumentError ct.Midpoint.sample_gains(r;refinement=0)
+                    @test resolve!(engine).objective ≈ r.objective rtol=1e-7
+                    @test_throws ArgumentError ct.Midpoint.sample_gains(r)
+                    @test solve(prob;method,gain_policy=:riccati,warm=warm_state(r),
+                        substeps=counts).objective ≈ r.objective rtol=1e-7
+                    # Several moment substeps share each nominal input.
+                    b = ct.Midpoint.problem(prob;substeps=fill(3,10),gain_policy=:riccati)
+                    x = v[1:engine.nvar]
+                    gradient = b.cb.grad!(similar(x),x)
+                    curv(y) = b.cb.objh!(zeros(length(b.cb.O.I)),y)
+                    H0 = curv(x)
+                    for _ in 1:3
+                        d = randn(rng,length(x))
+                        diff = (b.cb.obj(x+1e-5d)-b.cb.obj(x-1e-5d))/2e-5
+                        @test dot(gradient,d) ≈ diff rtol=2e-7 atol=2e-8
+                    end
+                    @test curv(x) ≈ H0
+                end
             end
         end
     end
@@ -269,5 +304,25 @@
             abs(base.cb.obj(base.meta.x0)-cov.cb.obj(cov.meta.x0))
         end
         @test gap(80) < gap(40)/3.5
+        # A sampled continuous gain held constant on each interval is a
+        # different discretization. Its rollout must agree under refinement.
+        function sampled_gap(M,order)
+            q = scalar(M,:covariance,order)
+            substeps = ones(Int,M)
+            a = ct.Midpoint.problem(q;substeps,gain_policy=:riccati)
+            r = a.evaluate(a.meta.x0)
+            b = ct.Midpoint.problem(q;substeps,L_guess=r.L)
+            fixed = b.evaluate(b.meta.x0)
+            if order == 0
+                base = ct.Midpoint.problem(scalar(M,:cost_to_go,0);substeps)
+                @test a.cb.obj(a.meta.x0) ≈ base.cb.obj(base.meta.x0)
+            else
+                @test a.policy.stats[][2] < 1e-10
+            end
+            abs.([r.cost-fixed.cost,r.Σ[end][1]-fixed.Σ[end][1]])
+        end
+        for order in (0,1)
+            @test all(sampled_gap(80,order) .< sampled_gap(40,order)/3.5)
+        end
     end
 end

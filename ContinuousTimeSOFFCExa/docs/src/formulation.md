@@ -47,7 +47,7 @@ input gradient is `U⁻¹ Y U⁻ᵀ`. A forward filter sweep and a backward
 regulator sweep use this same routine. Both are reversed for the gradient.
 The regulator completes the square when a mixed weight is present.
 
-In the covariance formulation the estimated state uses a forward
+With the default `gain_policy=:explicit` the covariance formulation uses a forward
 Lyapunov step. Write `F = A − B L`, `Pₘ = (P + P₊)/2` and `Bᵢ = Pₘ D Pₘ`.
 The oracle reuses the Padé step above for
 
@@ -79,6 +79,74 @@ These are heuristics. Neither the initial spectrum nor the quadrature
 estimate bounds the error for later gains or coupled first-order noise.
 Set `substeps=fill(2,N-1)` to override both rules and check a fixed
 subdivision without increasing the number of controls.
+
+### Eliminating unconstrained feedback
+
+The experimental `gain_policy=:riccati` option solves a **continuous-time**
+feedback problem on each frozen nominal interval. The feedback can vary
+within that interval. Explicit gains solve a different finite-dimensional
+problem, with one constant matrix per interval. They remain the default
+and are required for feedback bounds.
+
+For additive noise the usual two Riccati sweeps suffice. For first-order
+noise the forward and backward equations are coupled. The oracle iterates
+on small matrices at each **moment substep**. Let J₀ be the discretized
+additive-noise stochastic cost, with process and measurement covariances
+V and W and joint cost weight Bc. For a substep of length h, differentiate
+J₀ at the current effective coefficients using the existing moment adjoints.
+
+```
+Bc = [Q  N; Nᵀ R]                 M = [X Z; Zᵀ U] = (∂J₀/∂Bc) / h
+Λ = (∂J₀/∂V) / h                  Ω = (∂J₀/∂W) / h
+```
+
+All matrix derivatives use the Frobenius inner product. In particular
+`2h Z = ∂J₀/∂N`. In the continuous limit X, Z and U are the state,
+state-control and control covariances. Λ and Ω measure the marginal cost
+of additional process and sensor noise. They depend on the whole horizon.
+
+Write `Fⱼ = [Gxⱼ Guⱼ]` for the Jacobian of each solved process diffusion
+column and `Hxᵢ` for the sensor noise Jacobians. Form new shifts relative
+to the original coefficients.
+
+```
+ΔV  = ∑ Fⱼ M Fⱼᵀ
+ΔW  = ∑ Hxᵢ X Hxᵢᵀ
+ΔBc = ∑ Fⱼᵀ Λ Fⱼ + blockdiag(∑ Hxᵢᵀ Ω Hxᵢ, 0)
+```
+
+These shifts can induce a mixed cost even when the input N vanishes.
+Repeat the Riccati sweeps at the effective coefficients until the shifts
+agree. With effective coefficients denoted by a tilde, the stochastic
+objective and the recovered positive-sign gain are
+
+```
+J = J₀(Ṽ,W̃,B̃c) − ∑ h (⟨Λ,ΔV⟩ + ⟨Ω,ΔW⟩)
+L(t) = R̃⁻¹ (Bᵀ S(t) + Ñᵀ)
+```
+
+The subtraction removes a double count. At a fixed point, the derivative
+of J₀ with respect to the effective weights pairs M with the change in
+the noise prices. Its derivative with respect to effective noise pairs the
+prices with the change in M. The subtraction cancels both implicit terms.
+This leaves the usual coefficient derivatives and the explicit noise-map
+weights `2h Λ Fⱼ M` and `2h Ω Hxᵢ X`. Thus the gradient is the stationary
+envelope derivative up to the inner tolerance. The Hessian still uses local
+control curvature and positive SR1 updates.
+
+The regulator adjoint gives the estimate covariance at the nodes after
+adding the second half of the innovation quadrature. Recovering L requires
+only a solve with the effective effort matrix. No inverse of Σ or dense
+trajectory Hessian is needed. A sweep costs linear work in the number of
+substeps, with cubic dense matrix operations for fixed channel counts.
+First-order noise multiplies this cost by the number of inner iterations.
+
+The inner iteration reuses the last shifts. It stops at a maximum block
+residual of `1e-10`, scaling each block by the larger of `1e-4` and the
+largest absolute target entry. It retries from zero after a failed solve
+or 80 iterations and rejects an unsuccessful trial. Strong multiplicative
+noise can prevent convergence. Check the optimization status, PSD, mesh
+refinement and the cost of the feedback actually used in simulation.
 
 ## Descriptor dynamics
 

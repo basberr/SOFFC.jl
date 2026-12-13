@@ -10,6 +10,7 @@ include("mean.jl")
 include("moments.jl")
 include("adjoints.jl")
 include("covariance.jl")
+include("policy.jl")
 include("secant.jl")
 include("linear_controls.jl")
 include("replay.jl")
@@ -141,8 +142,15 @@ Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
-        L_lb=nothing,L_ub=nothing,tf_guess=nothing,guess...)
+        L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
+    if gain_policy === :riccati
+        CT._covariance(p) || throw(ArgumentError("Riccati policy requires :covariance"))
+        any(!isnothing,(L_guess,L_lb,L_ub)) && throw(ArgumentError(
+            "gain guesses and bounds require gain_policy=:explicit"))
+    elseif gain_policy !== :explicit
+        throw(ArgumentError("unknown gain policy"))
+    end
     !CT._covariance(p) && any(!isnothing,(L_guess,L_lb,L_ub)) &&
         throw(ArgumentError("gain inputs require formulation=:covariance"))
     e = isnothing(nominal_engine) ? CT._reduced_engine(p;use_cache,cache_dir).nominal : nominal_engine
@@ -190,19 +198,34 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
             initial = refresh!(w,e,k,v)
         end
     end
+    if gain_policy === :riccati
+        policy = policy_storage(w,e,k)
+        a = build_oracle(e,k,nominal,base.meta,counts,w,initial,policy)
+        function recover(x)
+            val = a.evaluate(x)
+            isfinite(val.cost) || error("Riccati policy iteration failed at the final point")
+            (;val.cost,val.P,policy_snapshot(w,k)...)
+        end
+        return merge(a,(;evaluate=recover))
+    end
     if CT._covariance(p)
         return covariance_oracle(e,k,nominal,base.meta,counts,w,L_guess,L_lb,L_ub)
     end
     build_oracle(e,k,nominal,base.meta,counts,w,initial)
 end
 
-function build_oracle(e,k,nominal,meta,counts,w,initial)
+function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     last = copy(meta.x0)
     cost = Ref(initial)
+    prev = fill(NaN,e.nvar)
+    Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
+    isnothing(policy) || (last[1] = NaN)
     function update!(v)
         if last != v
             last[1] = NaN  # Invalidate before any in-place work.
-            cost[] = refresh!(w,e,k,v)
+            # The policy objective also overwrites the local curvature.
+            isnothing(policy) || (prev[1] = NaN)
+            cost[] = isnothing(policy) ? refresh!(w,e,k,v) : policy_solve!(policy,w,e,k,v,Hu)
             copyto!(last,v)
         end
         cost[]
@@ -215,13 +238,11 @@ function build_oracle(e,k,nominal,meta,counts,w,initial)
         (;cost=value,P=allP[r.grid.edge],S=allS[r.grid.edge],allP,allS)
     end
     obj(v) = nominal.obj(v)+update!(v)
-    Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
-    prev = fill(NaN,e.nvar)
     function grad!(out,v)
-        update!(v)
+        isfinite(update!(v)) || return fill!(out,NaN)
         nominal.grad!(out,v)
         prev[1] = NaN
-        workspace_gradient!(out,e,k,w,Hu)
+        isnothing(policy) ? workspace_gradient!(out,e,k,w,Hu) : policy_gradient!(out,e,w,policy)
         copyto!(prev,v)
         out
     end
@@ -244,7 +265,7 @@ function build_oracle(e,k,nominal,meta,counts,w,initial)
     end
     cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))
     invalidate!() = (last[1] = prev[1] = NaN)
-    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!)
+    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!,policy)
 end
 
 """Extract physical trajectories and a bounded continuous control interpolant."""

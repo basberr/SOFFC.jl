@@ -3,6 +3,7 @@
 struct ReducedEngine{P,E}
     prob::P
     nominal::E
+    gain_policy::Symbol
     P0::Matrix{Float64}
     nx::Int
     nu::Int
@@ -17,16 +18,20 @@ _weight_node(::ReducedEngine,X,t,h) = ((X[:,t-1]+X[:,t])/2,(t-1.5)*h)
 scales_P(::ReducedEngine) = Float64[]
 scales_S(::ReducedEngine) = Float64[]
 
-function _reduced_engine(p; code=nothing, backend=nothing, eval_on=:auto,
+function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, eval_on=:auto,
         codegen=:auto, eltype=nothing, engine=nothing, verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
     p isa SOFFCProblem || throw(ArgumentError("method=:reduced_kkt requires SOFFCProblem"))
     _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
+    policy = something(gain_policy,engine isa ReducedEngine ? engine.gain_policy : :explicit)
+    policy in (:explicit,:riccati) || throw(ArgumentError("gain_policy must be :explicit or :riccati"))
+    policy === :riccati && !_covariance(p) && throw(ArgumentError(
+        "gain_policy=:riccati requires formulation=:covariance"))
     isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&
         codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
         "reduced KKT uses the Float64 CPU oracle with automatic code generation"))
     if !isnothing(engine)
-        engine isa ReducedEngine && _engine_fits(p,engine) ||
+        engine isa ReducedEngine && engine.gain_policy === policy && _engine_fits(p,engine) ||
             throw(ArgumentError("provide a matching reduced engine or omit engine"))
         return _sync_engine!(engine,p)
     end
@@ -35,8 +40,8 @@ function _reduced_engine(p; code=nothing, backend=nothing, eval_on=:auto,
     det = DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
     b = Engine(det;verbose,use_cache,cache_dir)
-    n = b.nvar + (_covariance(p) ? b.nx*b.nu*b.M : 0)
-    ReducedEngine(p,b,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
+    n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
+    ReducedEngine(p,b,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
 end
 
 function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
@@ -61,11 +66,11 @@ function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_gues
     g = isnothing(guess) ? (;) : _guess_from(e.nominal,guess)
     x_guess === nothing && (x_guess = get(g,:x_guess,nothing))
     u_guess === nothing && (u_guess = get(g,:u_guess,nothing))
-    if _covariance(e.prob) && isnothing(L_guess) && hasproperty(guess,:L) && !isempty(guess.L)
+    if _covariance(e.prob) && e.gain_policy === :explicit && isnothing(L_guess) && hasproperty(guess,:L) && !isempty(guess.L)
         L_guess = guess.L
     end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
-    Midpoint.problem(e.prob; nominal_engine=e.nominal, x_guess,u_guess,L_guess,tf_guess,
+    Midpoint.problem(e.prob; nominal_engine=e.nominal, gain_policy=e.gain_policy, x_guess,u_guess,L_guess,tf_guess,
         L_lb,L_ub,substeps,use_cache,cache_dir,P0=e.P0)
 end
 
@@ -76,10 +81,10 @@ function build_model(e::ReducedEngine;kwargs...)
     Midpoint.model(a.e,a.cb,a.meta)
 end
 
-function _solve_reduced(p; engine=nothing,code=nothing,backend=nothing,eval_on=:auto,
+function _solve_reduced(p; gain_policy=nothing,engine=nothing,code=nothing,backend=nothing,eval_on=:auto,
         codegen=:auto,eltype=nothing,verbose=false,use_cache=true,cache_dir=DEFAULT_CACHE_DIR,
         check_psd=true,check_weights=true,warm=nothing,kwargs...)
-    e = _reduced_engine(p;engine,code,backend,eval_on,codegen,eltype,verbose,use_cache,cache_dir)
+    e = _reduced_engine(p;gain_policy,engine,code,backend,eval_on,codegen,eltype,verbose,use_cache,cache_dir)
     ips = _build_reduced_solver(e;use_cache,cache_dir,warm,kwargs...)
     if !isnothing(warm)
         return _restart_with_duals!(e,ips,warm.x,warm.y,warm.zl,warm.zu,warm.mu;
@@ -110,7 +115,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         # Select automatic subdivisions on the restart trajectory too.
         n = e.nominal.nvar
         x_guess,u_guess = _unflatten(e.nominal,view(warm.x,1:n))
-        _covariance(e.prob) && (L_guess = reshape(view(warm.x,n+1:e.nvar),e.nu,e.nx,e.M))
+        _covariance(e.prob) && e.gain_policy === :explicit && (L_guess = reshape(view(warm.x,n+1:e.nvar),e.nu,e.nx,e.M))
     end
     # autoscale applies to explicit moments only. Accept it for shared option sets.
     tf_guess = isnothing(warm) || e.nominal.oclk == 0 ? nothing : warm.x[e.nominal.oclk+1]
@@ -125,7 +130,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         norm(a.cb.res!(zeros(e.ncon),a.meta.x0),Inf) <= sqrt(tol)
     transfer && isnothing(warm_start) && (warm_start = true)
     opts = _warm_opts(warm_start,mu_init,tol)
-    if transfer && warm_start
+    if transfer && warm_start && e.gain_policy === :explicit
         merge!(opts,Dict{Symbol,Any}(:max_soc=>0,:obj_max_inc=>-1.,:delta=>1e-4))
     end
     merge!(opts,Dict{Symbol,Any}(kwargs))
@@ -176,6 +181,7 @@ function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     P = _pack_nodes(r.P)
     if _covariance(e.prob)
         S,Σ,L = zeros(0,0),_pack_nodes(r.Σ),r.L
+        e.gain_policy === :riccati && (e.cache[] = merge(e.cache[],(;policy_result=L)))
     else
         S,Σ,L = _pack_nodes(r.S),zeros(0,0),zeros(0,0,0)
     end

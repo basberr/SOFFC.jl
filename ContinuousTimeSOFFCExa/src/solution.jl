@@ -81,7 +81,11 @@ and `Σ`, the covariance of the state ESTIMATE x̂ about the mean, packed (`vech
 the N nodes (column 1 is zero).  Σ is not the state covariance: that is P + Σ, with
 P (`psdstates_cov`) the estimation-error covariance.
 
-`formulation = :covariance`: the solved gains and Σ.  `:cost_to_go`: reconstructed,
+For `formulation=:covariance`, return the solved gains and Σ. With reduced
+`gain_policy=:riccati`, L contains midpoint samples and Σ corresponds to the
+varying gain. Use `Midpoint.sample_gains(sol; refinement=8)` before engine
+reuse to sample the policy within each moment substep.
+For `:cost_to_go`, reconstruct
 the Riccati gain `R^-1 (B' S + N')` per stage and Σ propagated forward by implicit Euler
 on the solution's grid under `:full_kkt`. Under `:reduced_kkt` the reconstruction
 uses midpoint weights and a Padé Lyapunov step for the estimate covariance.

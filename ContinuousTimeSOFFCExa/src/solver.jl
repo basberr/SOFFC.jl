@@ -172,7 +172,7 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, linear_solver=:auto,
+function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, gain_policy=nothing, linear_solver=:auto,
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     code=nothing, engine=nothing, max_iter=(method === :reduced_kkt ? 400 : 200), tol=nothing,
@@ -186,11 +186,12 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     x_guess=nothing, u_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     if method === :reduced_kkt
-        e = _reduced_engine(prob;engine,code,verbose,backend,eval_on,codegen,eltype,use_cache,cache_dir)
+        e = _reduced_engine(prob;gain_policy,engine,code,verbose,backend,eval_on,codegen,eltype,use_cache,cache_dir)
         return _build_reduced_solver(e;guess,linear_solver,max_iter,tol,print_level,nlp_scaling,
             autoscale,warm_start,mu_init,use_cache,cache_dir,x_guess,u_guess,L_guess,L_lb,L_ub,
             P_guess,S_guess,Σ_guess,kwargs...)
     end
+    isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
     method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
     engine isa ReducedEngine && throw(ArgumentError("a reduced engine needs method=:reduced_kkt"))
     sweep_dual_init in (:auto, :adjoint, :madnlp) ||

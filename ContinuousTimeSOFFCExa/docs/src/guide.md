@@ -180,6 +180,7 @@ existing engine.
 | `:cost_to_go`, order 0 | None | Forward P and backward S |
 | `:covariance`, order 0 | Feedback gains L | Forward P and Σ |
 | `:covariance`, order 1 | Feedback gains L | Coupled forward P and Σ |
+| `:covariance`, `gain_policy=:riccati`, either order | None | Riccati sweeps and recovery of Σ |
 
 Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
 `T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
@@ -197,7 +198,7 @@ sc = solve(cov; method=:reduced_kkt, guess=s)
 L, Σ = feedback_gain_cov(sc)
 ```
 
-The covariance model uses the public sign convention for L. Pass
+With the default `gain_policy=:explicit`, pass
 `L_guess` of size `(nu,nx,N-1)` or a covariance solution. Otherwise the
 starting gains come from a regulator Riccati sweep at physical midpoints.
 First-order noise also contributes an initial gain correction using the
@@ -206,9 +207,29 @@ process covariance adjoint.
 starts at zero. The total state covariance is P + Σ. For `:cost_to_go`,
 `feedback_gain_cov` reconstructs gains and Σ using midpoint coefficients.
 
+For **unbounded** feedback, an experimental alternative eliminates the gains
+inside the oracle. Use a converged reduced cost-to-go solution as the guess.
+
+```julia
+sc = solve(cov; method=:reduced_kkt, gain_policy=:riccati, guess=s)
+L, Σ = feedback_gain_cov(sc)
+dense = ContinuousTimeSOFFCExa.Midpoint.sample_gains(sc; refinement=8)
+```
+
+The oracle freezes the nominal coefficients over each interval and lets the
+feedback vary in time. `sc.L` contains one midpoint sample per interval.
+The objective and Σ describe the varying policy. Holding `sc.L` constant can
+give a substantially different cost, especially near a stiff terminal condition.
+The experimental sampler returns `dense.time`, `dense.interval` and `dense.L`
+at the midpoints of eight equal pieces of each moment substep in this example.
+Use the corresponding column of `sc.u` given by `dense.interval`. Sample before
+reusing the engine. Check both the sampling rate and the nominal mesh by
+refinement. For a held gain, gain bounds or an explicit `L_guess`, use
+`gain_policy=:explicit`.
+
 When a converged reduced solution already satisfies the new nominal
 constraints to within `sqrt(tol)`, a covariance solve preserves that
-start with a small bound push and barrier. It uses MadNLP's regular
+start with a small bound push and barrier. Explicit feedback uses MadNLP's regular
 line search with `max_soc=0`, `obj_max_inc=-1` and `delta=1e-4` to
 limit objective jumps as feasibility improves. These are starting
 and line search options. The KKT stopping tolerance stays unchanged.
@@ -224,10 +245,12 @@ when all raw coefficients are affine in the controls. Positive SR1 updates
 approximate the remaining curvature. No additional solver option is needed.
 
 For the high-dimensional arm benchmarks, reduced covariance can fail
-to converge. The oracle rejects trial steps with indefinite P or Σ beyond
-roundoff, so a valid starting policy is important. Check the solver status
-and `psd_report(sol)` before using a solution. The full KKT formulation
-remains the safer choice for covariance on these models.
+to converge. The explicit oracle rejects trial steps with indefinite P or
+Σ beyond roundoff. For Riccati feedback, strong multiplicative noise can
+prevent the inner iteration from converging. When the stochastic objective
+changes substantially on transfer, try `warm_start=false` to let the initial
+iterate move away from its old active bounds. Check solver status and
+`psd_report(sol)` before using a solution.
 
 The raw MadNLP multipliers belong to the nominal constraints.
 The moment adjoints are the multipliers of the eliminated discrete
@@ -235,15 +258,16 @@ moment equations. The oracle computes them internally. `autoscale` and moment
 guesses have no effect on the eliminated variables. Keep `nlp_scaling=false`.
 
 Use `linear_solver=:auto` (the default) for automatic selection. The reduced
-method uses a block-tridiagonal base solve for fixed-time lifted cost-to-go dynamics and
-MUMPS otherwise. You can explicitly select `:mumps`. The `:sweeps` solver
+method uses a block-tridiagonal base solve for fixed-time lifted descriptor
+dynamics without explicit gains and MUMPS otherwise. You can explicitly select
+`:mumps`. The `:sweeps` solver
 applies only to the full KKT system.
 
 `Engine`, `build_solver` and `solve` accept the same `method` keyword.
 Pass it consistently when supplying an engine. The returned solution
 supports `warm_state`, `update_params!`, `update_boundary!` and
 `resolve!(s.engine)`. Reuse a warm state only with the same method,
-formulation, dimensions and grid. To transfer a nominal trajectory across
+formulation, gain policy, dimensions and grid. To transfer a nominal trajectory across
 methods, use `guess=s`. The reduced method currently requires Float64,
 host evaluation and a fixed horizon for covariance. Use the full method for
 devices, deterministic problems and SOOC.

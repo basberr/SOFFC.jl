@@ -42,7 +42,11 @@ The default `method=:full_kkt` uses implicit Euler. For Float64
 SOFFC on CPU, `method=:reduced_kkt` uses implicit midpoint with moment
 propagation and discrete adjoints inside the objective. It supports both
 fixed and free final time for `:cost_to_go`. Reduced `:covariance` supports
-noise orders zero and one on fixed horizons. Use `linear_solver=:auto`
+noise orders zero and one on fixed horizons. By default `gain_policy=:explicit`
+optimizes one gain per interval. Experimental `gain_policy=:riccati` eliminates
+unbounded gains via Riccati sweeps. It returns midpoint samples of a varying
+gain. Holding those samples constant can change the cost significantly.
+Use `linear_solver=:auto`
 or `:mumps` for this path. Its stochastic Hessian is approximate (local
 curvature and SR1). It recomputes moments from the mean and gains.
 
