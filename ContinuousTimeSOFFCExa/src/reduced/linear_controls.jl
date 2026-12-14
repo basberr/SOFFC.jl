@@ -9,7 +9,10 @@ function reconstruct(U,T;lower=-Inf,upper=Inf)
     m = size(U,d)
     m > 0 && T > 0 || throw(ArgumentError("need a positive horizon and at least one sample"))
     all(lower .<= upper) || throw(ArgumentError("invalid control bounds"))
-    t = [0.; ((1:m) .- 0.5).*(T/m); T]
+    # Match the physical times of a half-step simulation grid exactly. A
+    # one-ulp offset at a shared Riccati knot can select the opposite gain.
+    halfsteps = range(0.,T;length=2m+1)
+    t = [0.; [halfsteps[2i] for i in 1:m]; T]
     sample(i) = selectdim(U,d,i)
     left = sample(1) + (sample(1)-sample(min(2,m)))/2
     right = sample(m) + (sample(m)-sample(max(1,m-1)))/2

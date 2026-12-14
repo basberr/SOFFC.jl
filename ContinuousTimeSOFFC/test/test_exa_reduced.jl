@@ -1,0 +1,107 @@
+# From the repository root, julia --project=benchmarks ContinuousTimeSOFFC/test/test_exa_reduced.jl
+module ExaReducedTests
+using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+const CT = ContinuousTimeSOFFC
+const CTE = ContinuousTimeSOFFCExa
+const ext = Base.get_extension(CT, :ContinuousTimeSOFFCExaExt)
+
+drift(s,u,t,ξ,xr;ocp) = ([u[1]-0.2s[1]], fill(0.1+0.02u[1],1,1))
+cost(s,u,t,ξ,xr;ocp) = (5*(s[1]-xr[1])^2 + 0.5u[1]^2 + 1, 50*(s[1]-1)^2)
+sensor(s,t,ξ;ocp) = ([s[1]], fill(ocp.par.η + 0.01s[1],1,1))
+function setup(;free=false)
+    d = Dimensions(N=21,ns=1,nu=1,nw=1,ny=1,nn=1)
+    bounds = free ? (;Tmin=0.5,Tmax=4.0) : (;)
+    settings = Settings(d; umin=[-10.], umax=[10.], s0=[0.], P0=fill(0.01,1,1),
+        T=1.5, ref=(t,T)->[t/T], bounds...)
+    o = Ocp(d,(η=0.2,),settings)
+    o,build_funcs(drift,cost,sensor,o)
+end
+
+function check_reduced()
+    o,f = setup()
+    b = ExaBackend(method=:reduced_kkt)
+    opts = (;print_iter=false,tol=1e-8)
+    @test ExaBackend().method == :full_kkt
+    @test ExaBackend(b;cross_terms=true).method == :reduced_kkt
+    det = build_det(o,f,b)
+    @test det.discretization == build_sooc(o,f,b).discretization == :euler_implicit
+    solve!(det; init=0.,opts...)
+    @test is_solved(det)
+    s = build_soffc(o,f,b;problem_name="reduced_wrapper")
+    @test s.discretization == :implicit_midpoint
+    solve!(s; init=det.sol,autoscale=true,nlp_scaling=true,save_inifile=true,opts...)
+    @test is_solved(s)
+    @test isnothing(s.ini.p) && isnothing(s.ini.s)
+    nlp = s.sol.nlp
+    grid = nominal_grid(s.sol)
+    @test grid.t == nlp.x.t == nlp.P.t[nlp.nodes]
+    @test grid.P == nlp.P.values[:,nlp.nodes]
+    @test grid.S == nlp.S.values[:,nlp.nodes]
+    @test grid.Σ == nlp.Σ.values[:,nlp.nodes]
+    @test grid.u == stack(nlp.u,grid.t) && size(nlp.u.values)==(1,20)
+    @test s.lqg.L == map(nlp.L,grid.t)
+    @test grid.L == stack(s.lqg.L)
+    @test isfile(ext._warm_path(s))
+    from_file = build_soffc(o,f,b;problem_name=s.problem_name)
+    solve!(from_file;init=:file,opts...)
+    @test is_solved(from_file)
+    @test from_file.engine.engine.cache[].solver.cnt.k == 0
+    @test from_file.cost ≈ s.cost rtol=1e-7
+    @test from_file.sol.nlp.u.values ≈ nlp.u.values rtol=1e-6
+    @test from_file.sol.nlp.nodes == nlp.nodes
+    traj = Traj(s;n=2)
+    @test isfinite(first(simulate!(traj,s;force_discretization=true,ff_control=true,dt=s.sol.T/40)))
+    @test traj.us[:,2:2:end,1] ≈ nlp.u.values
+    old = nlp.L(0.3)
+    engine = s.engine.engine
+    set_par!(s;η=0.21)
+    solve!(s;iterative=true,opts...)
+    @test is_solved(s) && s.engine.engine === engine
+    @test nlp.L(0.3) == old
+    for policy in (:explicit,:eliminated)
+        bc = ExaBackend(b;formulation=:covariance,noise_order=1,gain_policy=policy)
+        c = build_soffc(o,f,bc;problem_name=s.problem_name)
+        set_par!(c;η=0.21)
+        solve!(c;init=s.sol,opts...)
+        @test is_solved(c)
+        @test c.ini.u_mid == s.sol.nlp.u.values
+        @test c.engine.engine.gain_policy == policy
+        @test isnothing(c.sol.nlp.S) == (policy == :explicit)
+        @test iszero(c.sol.s) == (policy == :explicit)
+        @test c.sol.σ == c.sol.nlp.Σ.values[:,c.sol.nlp.nodes]
+        @test c.lqg.L == map(c.sol.nlp.L,c.sol.t)
+        replay = Traj(c;n=2)
+        @test isfinite(first(simulate!(replay,c;force_discretization=true,dt=c.sol.T/40)))
+        @test replay.t[2:2:end] == c.sol.nlp.u.t
+        for (i,t) in enumerate(c.sol.nlp.u.t)
+            xhat = replay.x̂s[:,2i,1]
+            command = c.sol.nlp.u(t) - c.sol.nlp.L(t)*(xhat-c.sol.nlp.x(t))
+            @test replay.us[:,2i,1] ≈ command
+        end
+    end
+    solve!(s,ExaBackend();opts...)
+    @test is_solved(s) && isnothing(s.sol.nlp)
+    @test s.engine.engine.cache[].solver.kkt.linear_solver isa CTE.SweepSolver
+    @test !all(isone,CTE.scales_P(s.engine.engine))
+    @test_throws ArgumentError nominal_grid(s.sol)
+    solve!(s,b;opts...)
+    @test is_solved(s) && s.discretization == :implicit_midpoint
+    @test_throws ArgumentError solve!(s,ExaBackend(b;gain_policy=:eliminated);opts...)
+    @test_throws ArgumentError solve!(s,ExaBackend(method=:bad);opts...)
+    of,ff = setup(free=true)
+    ft = build_soffc(of,ff,b)
+    solve!(ft;init=0.5,opts...)
+    @test is_solved(ft)
+    @test 0.5 <= ft.sol.T <= 4.0 && ft.sol.nlp.P.t[end] == ft.sol.T
+    @test_throws ArgumentError solve!(ft,ExaBackend(b;formulation=:covariance);opts...)
+end
+@testset "ExaBackend reduced SOFFC" begin
+    original = CT.DIR_REF[]
+    try
+        set_directories(mktempdir())
+        check_reduced()
+    finally
+        set_directories(original)
+    end
+end
+end

@@ -413,7 +413,7 @@ control guess: `solve!(x; init=0.0)`, `solve!(soffc; init=det.sol)`. Until then
 
 # Grid, helper path and containers of a problem built for `backend`
 function _problem_setup(ocp::Ocp, fun::Funcs, backend::AbstractBackend, sol_type::Type{<:AbstractSolution})
-    disc = _discretization(backend)
+    disc = _discretization(backend, sol_type === SoffcSolution)
     helper_path = backend isa JuMPBackend ? _effective_helper_path(backend, fun) : :tracing
     colloc, sol = _grid_containers(ocp, disc, sol_type)
     return disc, helper_path, colloc, sol

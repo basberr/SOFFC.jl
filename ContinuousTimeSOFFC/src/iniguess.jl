@@ -185,7 +185,7 @@ finite, else integrated from the Lyapunov equation. Only the first `nx` rows of
 function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     colloc::Union{Nothing,OrthogonalCollocation},
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
-    popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact, with_P::Bool=true)
+    popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact, with_P::Bool=true, u_mid=nothing)
 
     (; nx) = ocp.dim
     (; ref) = ocp.set
@@ -228,7 +228,7 @@ function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     cguess = _eval_traj_x(C_fun, xguess, tguess, par_array, TY)
     hguess = _eval_traj_x(H_fun, xguess, tguess, par_array, TY)
 
-    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess)
+    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess, u_mid=same_grid ? u_mid : nothing)
 end
 
 # A guess trajectory must fit the problem: nu control rows, at least nx state rows
@@ -329,6 +329,12 @@ function build_iniguess(soffc::Soffc,
     σopt=nothing, chance_bounds::Union{Bool,Symbol}=true,
     method::Symbol=:ode_exact)
 
+    if soffc.discretization === :implicit_midpoint
+        # The reduced oracle computes all moments from the mean.
+        soffc.ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
+            soffc.colloc, xopt, uopt, topt; method, with_P=false)
+        return nothing
+    end
     cb = chance_bounds
 
     # 1. Mean part (the open-loop covariance is not needed: the LQG provides P)
@@ -376,6 +382,12 @@ build_iniguess(soffc::Soffc, sol::AbstractSolution;
 # the solution's own P, S and (when it has one) Σ, interpolated if the grids differ.
 function build_iniguess(soffc::Soffc, sol::SoffcSolution;
     chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
+    if soffc.discretization === :implicit_midpoint
+        u_mid = isnothing(sol.nlp) ? nothing : copy(sol.nlp.u.values)
+        soffc.ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
+            soffc.colloc, sol.x, sol.u, sol.t; method, with_P=false, u_mid)
+        return nothing
+    end
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds=chance_bounds, method=method)
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)

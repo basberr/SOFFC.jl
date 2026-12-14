@@ -267,7 +267,7 @@ Three places, one role each:
 | Where | What |
 |-------|------|
 | `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -428,6 +428,61 @@ solved deterministic trajectory, or pass a known constant control vector as
 and parameters can also seed the covariance solve with
 `solve!(soffc; init=ctg.sol, warm_start=true)`.
 
+### Reduced SOFFC with Exa
+
+Load both packages and choose the method on the backend. The same backend
+works for the deterministic initial guess. Det and SOOC keep implicit Euler.
+SOFFC switches to implicit midpoint with the reduced method.
+
+```julia
+using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+
+backend = ExaBackend(method=:reduced_kkt)
+det = build_det(ocp, fun, backend)
+solve!(det; init=0.0)
+
+ctg = build_soffc(ocp, fun, backend)
+solve!(ctg; init=det.sol, tol=1e-8)
+
+feedback = ExaBackend(backend; formulation=:covariance,
+                      noise_order=1, gain_policy=:eliminated)
+cov = build_soffc(ocp, fun, feedback)
+solve!(cov; init=ctg.sol, tol=1e-8)
+```
+
+Reduced cost-to-go supports fixed and free final time. Reduced covariance
+supports fixed final time with noise order zero or one. Choose `:explicit`
+(the default) for one held gain per interval, including bounded gains.
+Use `:eliminated` for experimental unbounded Riccati feedback. Extra
+solver options such as `substeps` go in `ExaBackend(kwargs=(; substeps=counts))`,
+where `counts` contains one positive integer per nominal interval.
+
+With standard Float64 CPU full KKT models, `ExaBackend()` selects sweeps
+and automatic moment scaling for stochastic problems. If you choose
+`linear_solver=:sweeps` explicitly, pass `autoscale=true` to `solve!` to
+scale moments. Reduced KKT eliminates the moments, so `autoscale` has no
+effect. Leave `nlp_scaling=false`. The wrapper warns and disables NLP
+scaling if requested for reduced SR1.
+
+The usual `ctg.sol.x`, `ctg.sol.u`, `ctg.sol.p`, `ctg.sol.s`, `ctg.sol.σ`
+and `ctg.lqg.L` all use the N state nodes. The reduced solution retains
+the original midpoint controls and the moment substeps for simulation.
+
+```julia
+grid = nominal_grid(ctg.sol)
+t = 0.37 * ctg.sol.T
+nlp = ctg.sol.nlp
+x, u, L = nlp.x(t), nlp.u(t), nlp.L(t)
+P, S = nlp.P(t), nlp.S(t)
+```
+
+For explicit covariance, `grid.S` and `nlp.S` are `nothing` and the legacy
+`sol.s` is zero. `simulate!` samples the stored x, u and L directly and
+interpolates K from node values. It keeps the split-step implicit
+Euler–Maruyama integrator for midpoint solutions. Use a sufficiently
+small simulation step to resolve feedback changes, and check terminal
+covariance as well as cost when refining the optimization grids.
+
 ### Feedback-gain inverses
 
 With `JuMPBackend`, the gains `L = R⁻¹B'S` and `K = PC'(HHᵀ)⁻¹` are expressions
@@ -437,8 +492,8 @@ lifted in the NLP as a symmetric `nu×nu` (resp. `ny×ny`) block per node, store
 vech in `Ri` (resp. `HHi`) and tied by `R·Ri + Ri·R = 2I` (resp. `HHᵀ·HHi + HHi·HHᵀ = 2I`).
 This is automatic.
 
-`ExaBackend(formulation=:covariance)` optimizes the control feedback gains `L`
-as NLP variables. The Kalman gain `K` is determined by the filter equations.
+With `ExaBackend(formulation=:covariance)`, the default `:explicit` policy
+optimizes the control feedback gains `L` as NLP variables. The Kalman gain `K` is determined by the filter equations.
 
 ### Time discretization (`discretization`)
 
@@ -455,8 +510,9 @@ equation uses (``t = 0`` for `:gaussradau`, ``t = T`` for
 `:gaussradau_backward`, every mesh boundary for `:gausslegendre`) do not
 enter the dynamics; they are pinned to their nearest collocation node.
 
-The discretization is a field of `JuMPBackend` (`ExaBackend` always uses its own
-`:euler_implicit` scheme). A problem is built on the grid of its backend; solving
+The discretization is a field of `JuMPBackend`. Exa selects `:implicit_midpoint`
+for reduced SOFFC and `:euler_implicit` otherwise. A problem is built on the
+grid of its backend. Solving
 it with a backend of another discretization re-grids it, interpolating the current
 solution (or guess):
 

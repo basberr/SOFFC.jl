@@ -680,24 +680,26 @@ function solve_discrete_mean(fun::Funcs, disc::Symbol, colloc::Union{Nothing,Ort
             end
         end
 
-    elseif disc == :euler_implicit
+    elseif disc in (:euler_implicit, :implicit_midpoint)
+        mid = disc === :implicit_midpoint
         for j in 1:N_pts-1
             dt = tsolver[j+1] - tsolver[j]
-            u_next = u_mat[:, j+1]
-            t_next = tsolver[j+1]
+            u_next = mid ? (u_mat[:,j] + u_mat[:,j+1])/2 : u_mat[:,j+1]
+            t_next = mid ? tsolver[j] + dt/2 : tsolver[j+1]
             x_prev = x_mat[:, j]
             f_prev = fx(x_prev, u_mat[:, j], tsolver[j])
             z = copy(x_prev) .+ dt .* f_prev
             converged = false
             for _ in 1:20
-                fz = fx(z, u_next, t_next)
+                stage = mid ? (x_prev + z)/2 : z
+                fz = fx(stage, u_next, t_next)
                 res = z .- x_prev .- dt .* fz
                 if norm(res, Inf) < 1e-10
                     converged = true
                     break
                 end
-                Az = Jx(z, u_next, t_next)
-                J = I - dt .* Az
+                Az = Jx(stage, u_next, t_next)
+                J = I - (mid ? dt/2 : dt) .* Az
                 z .-= J \ res
                 if !all(isfinite, z)
                     break

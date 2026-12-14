@@ -16,6 +16,15 @@
         @test lc.rms(c,c) == 0.
         jump = (;t=[0.,0.5,0.5,1.], U=[0. 0. 2. 2.])
         @test lc.value(jump,0.5) == [2.]
+        # A simulation at twice the nominal rate must sample the same
+        # side of a gain jump as a query at the stored control midpoint.
+        times_u = lc.reconstruct(zeros(1,20),1.5).t[2:end-1]
+        halfsteps = collect(range(0.,1.5;length=41))[2:2:end]
+        @test times_u == halfsteps
+        jump_t = times_u[15]
+        policy = (;t=[0.,jump_t,jump_t,1.5], U=jump.U)
+        @test lc.value(policy,prevfloat(jump_t)) == [0.]
+        @test lc.value(policy,halfsteps[15]) == [2.]
         @test lc.rms(jump,lc.reconstruct(zeros(1,1),1.)) ≈ sqrt(2.)
     end
     p = build_soffc(21)
