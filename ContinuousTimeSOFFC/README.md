@@ -86,6 +86,28 @@ soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go
 soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
+## Implicit midpoint for Det, SOOC and SOFFC
+
+With the same `ocp` and `fun`, select the reduced Exa solver on a Float64 CPU.
+Det optimizes the nominal motion. SOOC also penalizes state uncertainty
+under open-loop control. SOFFC adds feedback from the state estimate.
+
+```julia
+using ContinuousTimeSOFFCExa
+
+backend = ExaBackend(method=:reduced_kkt)
+det = build_det(ocp, fun, backend)
+sooc = build_sooc(ocp, fun, backend)
+soffc = build_soffc(ocp, fun, backend)
+
+solve!(det; init=0.0)
+solve!(sooc; init=det.sol)
+solve!(soffc; init=sooc.sol)
+```
+
+Each problem can also be solved independently. See the [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
+for the Hessian, linear solver and output grids.
+
 # Installation 
 
 1. You need to install Julia following the instructions here:
@@ -105,7 +127,7 @@ or the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl` (Julia 1.13
 
 ## Using HSL Solvers 
 
-By default, the linear solver is **Mumps**. To use HSL solvers:
+The default JuMP backend uses **MUMPS**. To use HSL solvers:
 
 1. Follow the [Ipopt.jl HSL instructions](https://github.com/jump-dev/Ipopt.jl).
 2. Add the HSL package:

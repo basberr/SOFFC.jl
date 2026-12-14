@@ -165,9 +165,10 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 `Σ(t)` is the covariance of the state estimate ``\hat x(t)`` about the mean
 trajectory; the closed-loop state covariance is ``\Sigma(t) + P(t)``, the quantity
 the state chance constraints bound.
-JuMP computes `Σ` with chance bounds. Exa computes and stores it with
-`formulation=:covariance`. In both cases it is available in `soffc.sol.σ` and
-`soffc.lqg.Σ`.
+JuMP computes `Σ` with chance bounds. Exa stores it for full KKT covariance
+and for both reduced SOFFC formulations. Read the stored values from
+`soffc.sol.σ` (packed) or `soffc.lqg.Σ` (matrices). For implicit midpoint,
+use these values directly when computing the closed-loop control variance.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last
@@ -430,10 +431,18 @@ and parameters can also seed the covariance solve with
 
 ### Reduced KKT with Exa
 
-Choose one backend to solve Det, SOOC and SOFFC on the same implicit
-midpoint grid. Det uses the exact Hessian. SOOC propagates the covariance
-and differentiates the discrete cost with a backward adjoint. Neither
-model needs feedback gains. Both support fixed and free final times.
+Choose `ExaBackend(method=:reduced_kkt)` to use implicit midpoint on a
+Float64 CPU. The same backend selects the Hessian for each problem.
+
+| Problem | What the solver optimizes | Hessian | Meaning of `P` |
+|---|---|---|---|
+| Det | Nominal trajectory cost | Exact Lagrangian Hessian | Absent |
+| SOOC | Nominal cost plus the cost of state uncertainty under open-loop control | Exact nominal terms, local stochastic curvature and SR1 | State covariance |
+| SOFFC | Expected cost with feedback from the state estimate | Exact nominal terms, local stochastic curvature and SR1 | Estimation-error covariance |
+
+Solve any of the three independently, or transfer the nominal trajectory
+with `init`. For example, `solve!(sooc; init=0.0)` starts SOOC directly.
+The sequence below uses each solution to initialize the next problem.
 
 ```julia
 using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
@@ -444,6 +453,7 @@ solve!(det; init=0.0)
 
 sooc = build_sooc(ocp, fun, backend)
 solve!(sooc; init=det.sol)
+P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
 
 ctg = build_soffc(ocp, fun, backend)
 solve!(ctg; init=sooc.sol, tol=1e-8)
@@ -454,10 +464,17 @@ cov = build_soffc(ocp, fun, feedback)
 solve!(cov; init=ctg.sol, tol=1e-8)
 ```
 
-Reduced cost-to-go supports fixed and free final time. Reduced covariance
-supports fixed final time with noise order zero or one. Choose `:explicit`
+Det, SOOC and SOFFC cost-to-go support fixed and free final time.
+With `linear_solver=:auto` all three use `:blocktridiag`. To compare with
+MUMPS, use `ExaBackend(backend; linear_solver=:mumps)` on the same grid.
+SOOC propagates `P` from the initial covariance and differentiates the
+cost with one backward pass. It requires no covariance guess or gains.
+
+The reduced SOFFC covariance formulation requires fixed final time
+and supports noise order zero or one. Choose `:explicit`
 (the default) for one held gain per interval, including bounded gains.
-Use `:eliminated` for experimental unbounded Riccati feedback. Extra
+This selects `:mumps`. Use `:eliminated` for experimental unbounded Riccati
+feedback with `:blocktridiag`. Extra
 solver options such as `substeps` go in `ExaBackend(kwargs=(; substeps=counts))`,
 where `counts` contains one positive integer per nominal interval.
 

@@ -315,6 +315,12 @@ that trial point.
 
 ## Reduced CPU callbacks
 
+Det uses the nominal objective and constraint callbacks in `mean.jl`
+directly. The solver skips the moment workspace and SR1 history.
+SOOC adds the forward Lyapunov propagation and reverse pass in
+`openloop.jl`. It shares the Padé step and coefficient derivatives
+with SOFFC. Only the terminal weight is needed from the regulator storage.
+
 The Riccati integrator distributes independent interval work with
 `Threads.@threads`, using separate scratch buffers for each chunk.
 `riccati_pair!` runs one sweep on the calling task and starts the other

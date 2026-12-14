@@ -7,7 +7,7 @@ type carries the functions.
 
 ```julia
 data = ProblemData(; problem_name = "arm",
-    nx, nu, nw, ny = 0, N, T,
+    nx, nu, nw, ny, N, T,
     x0, P0,
     Qf     = zeros(0, 0),          # omitted ⇒ derived from `phi`
     params = nothing,              # or a NamedTuple of scalars
@@ -28,10 +28,9 @@ dynamics. `H = nothing` means identity noise, but must be passed explicitly.
 `mass_matrix` is a keyword because it is an independently omittable refinement;
 `nothing` means the identity, and then nothing is lifted for the mean channel.
 
-The solver derives `Q`, `R` and the observation Jacobian from the supplied
-functions. See [the objective](@ref "The objective").
-
-The box on the second moments is fixed by the theory and applied for you.
+Only SOFFC needs `g`, `H` and the observation dimension `ny`. SOOC needs
+the initial state covariance `P0` and the process diffusion `G_rhs`.
+Det uses the nominal dynamics and costs. See [the objective](@ref "The objective").
 
 ## Feedback formulation
 
@@ -170,11 +169,20 @@ P = psdstates_cov(s)
 L, Σ = feedback_gain_cov(s)
 ```
 
-Det uses `hessian=:exact` and has no moment integration or secant history.
-SOOC propagates P forward and runs a single backward adjoint for the
-gradient. The optimizer sees the same variables and constraints as Det.
-Both support free final time. In `nominal_grid` and `sol.nlp`, Det exposes
-x and u, SOOC also exposes P, and unavailable signals are `nothing`.
+The problem type selects the Hessian. Omit `hessian` when sharing options
+across models. All three rows below support fixed and free final time.
+
+| Problem | Moment computation | Hessian | Signals in `nominal_grid` and `sol.nlp` |
+|---|---|---|---|
+| Det | None | `:exact` | `x, u` |
+| SOOC | Forward state covariance, one backward adjoint | `:sr1` | `x, u, P` |
+| SOFFC cost-to-go | Forward filter and backward regulator, then their adjoints | `:sr1` | `x, u, P, S, Σ, L` |
+
+Unavailable signals are `nothing`. In SOOC, `P` is the state covariance.
+In SOFFC, `P` is the estimation-error covariance and the state covariance
+is `P + Σ`. Det and SOOC have the same decision variables and constraints.
+The [SOOC covariance recursion](@ref "Reduced midpoint transcription")
+accounts for the extra cost and gradient outside the nominal constraints.
 
 The nominal dynamics use implicit midpoint. There are N state nodes and
 N−1 controls at interval midpoints. A mass matrix may add derivative
@@ -188,9 +196,40 @@ subdivision grid. For comparisons of exactly the same discretized objective,
 pass the same `substeps` vector to both solves or use `resolve!` on the
 existing engine.
 
+#### Det and SOOC on a scalar system
+
+Consider a scalar integrator starting at mean zero with running cost
+`x² + u²` and terminal cost `2x²`. A constant diffusion of 0.5 leaves
+the optimal nominal control at zero. The initial variance is 0.1.
+
+```julia
+using ContinuousTimeSOFFCExa
+
+data = ProblemData(; nx=1, nu=1, nw=1, N=21, T=2.0,
+                   x0=[0.0], P0=fill(0.1, 1, 1))
+f(x,u,t) = [u[1]]
+G(x,u,t) = fill(0.5, 1, 1)
+ell(x,u,t) = x[1]^2 + u[1]^2
+phi(x,t) = 2x[1]^2
+
+method = :reduced_kkt
+d = solve(DetProblem(data, f, ell, phi); method)
+o = solve(SOOCProblem(data, f, G, ell, phi); method, guess=d)
+@assert d.status == o.status == :SOLVE_SUCCEEDED
+@assert abs(d.objective) < 1e-8
+@assert o.nlp.P(o.tf)[1,1] ≈ 0.6
+@assert o.objective ≈ 1.9
+```
+
+The variance is `P(t) = 0.1 + 0.25t`. Its integral over two seconds is
+0.7 and the terminal contribution is `2P(2) = 1.2`. This accounts for
+the entire difference between the two objectives. When the control
+changes the drift Jacobian or diffusion, uncertainty can also change the
+optimal nominal control.
+
 #### Sampling at the nominal state nodes
 
-For a reduced solution, use `nominal_grid(s)` to compare signals at the same
+For the reduced SOFFC solution above, use `nominal_grid(s)` to compare signals at the same
 `N` physical times. This is useful for plotting or exporting a table.
 
 ```julia

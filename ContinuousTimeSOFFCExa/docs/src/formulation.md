@@ -14,12 +14,20 @@ See the [user guide](@ref "Feedback formulation") for solver calls and output sh
 
 ## Reduced midpoint transcription
 
-The equations in the following sections describe the default full KKT
-transcription. The experimental `method=:reduced_kkt` uses the same
-continuous model with a different time discretization. Nominal states and
-controls determine the coefficients at each interval midpoint. The oracle
-integrates the continuous moment equations and differentiates the resulting
-discrete objective. No moment equality rows or terminal tail enter the NLP.
+The experimental `method=:reduced_kkt` uses implicit midpoint for all three
+problem types. For a fixed step of length `h`, the nominal dynamics satisfy
+
+```
+xₘ = (xᵢ + xᵢ₊₁)/2
+M(xₘ,tₘ) (xᵢ₊₁ − xᵢ) = h f_rhs(xₘ,uᵢ,tₘ)
+```
+
+Det evaluates the running cost at these midpoints and the terminal cost
+at the final node. MadNLP receives the exact Hessian of this discrete
+Lagrangian, including the dynamics constraints. There is no SR1 history.
+SOOC keeps the nominal variables and constraints and adds a covariance
+cost to the objective. Both stochastic models differentiate their moment
+propagation internally. No moment equality rows or terminal tail enter the NLP.
 
 For free-time Det, SOOC and cost-to-go, the integration coordinate is
 `τ = t / tf`. Each interval has a local duration variable tied to the
@@ -47,12 +55,23 @@ input gradient is `U⁻¹ Y U⁻ᵀ`. A forward filter sweep and a backward
 regulator sweep use this same routine. Both are reversed for the gradient.
 The regulator completes the square when a mixed weight is present.
 
-For SOOC, set `D = 0` and `V = G Gᵀ` in the P flow. Each substep adds
-`h tr(Q (P + P₊)/2)` and the endpoint adds `tr(Qf P(T))`. The discrete
-adjoint starts at Qf and adds half the running weight before and after
-reversing each step. No gain, observation, regulator or inverse of R is
-needed. The nominal cost and constraints use the same midpoint callbacks
-as Det, including their exact second derivatives.
+**SOOC.** The state covariance satisfies the Lyapunov equation
+`P′ = A P + P Aᵀ + G Gᵀ`, with initial value `P0`. Set `D = 0` in the
+flow above. Then `E₁₂ = 0` and the denominator `U = E₁₁` is independent of
+`P`. Substeps with the same frozen coefficients and length reuse one LU
+factorization. Each substep adds `h tr(Q (P + P₊)/2)` to the cost, and
+the terminal contribution is `tr(Qf P(T))`.
+
+Starting with `Λ(T) = Qf`, the backward pass through a substep is
+
+```
+Y = Λ₊ + h Q/2
+Λ = h Q/2 + U⁻¹ Y U⁻ᵀ
+```
+
+The solver also differentiates the frozen coefficients, the terminal
+weight and any free-time scaling. SOOC requires no observation model,
+feedback gain or inverse of the control weight. See [the scalar example](@ref "Det and SOOC on a scalar system").
 
 With the default `gain_policy=:explicit` the covariance formulation uses a forward
 Lyapunov step. Write `F = A − B L`, `Pₘ = (P + P₊)/2` and `Bᵢ = Pₘ D Pₘ`.

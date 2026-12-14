@@ -9,8 +9,12 @@ kernels run.
 - any `KernelAbstractions.Backend` — `CPU()`, `CUDABackend()`, `MetalBackend()`:
   the KA kernels in `oracle.jl`.
 
-Reduced KKT runs on the CPU. Its moment integrator uses Julia's
-`Threads.@threads` and `Threads.@spawn`. The specialized block solver uses
+Reduced KKT runs on the CPU in Float64. Det and SOOC both select
+`:blocktridiag` with `linear_solver=:auto`, including for a free final time.
+Use `linear_solver=:mumps` to compare sparse factorization on the same
+midpoint problem. The moment integrator distributes work across intervals
+with `Threads.@threads`. SOFFC can also run independent Riccati sweeps
+concurrently with `Threads.@spawn`. The specialized block solver uses
 `Polyester.@batch` for stage elimination. See [Reduced CPU callbacks](@ref).
 
 `KA.CPU()` is not a performance option. It is how the device code path gets

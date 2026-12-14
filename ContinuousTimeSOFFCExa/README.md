@@ -60,13 +60,29 @@ soffc_prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
 guess      = complete_guess(soffc_prob, states(sol_det), controls(sol_det))
 sol_soffc  = solve(soffc_prob; guess=guess)  # method=:full_kkt
 
-# Optional experimental midpoint solve from the deterministic trajectory
-sol_mid = solve(soffc_prob; method=:reduced_kkt, guess=sol_det)
-grid = nominal_grid(sol_mid)  # grid.x, grid.u and grid.P share the N state nodes
-gain = sol_mid.nlp.L(sol_mid.tf / 2)
-
 println("Objective: ", sol_soffc.objective)
 ```
+
+### Reduced midpoint solves
+
+To keep all three problems on a common midpoint grid, reuse the functions
+and data above. Each call accepts a nominal trajectory through `guess`.
+The SOOC solve uses the process diffusion `G_rhs` and needs no sensor model.
+
+```julia
+method = :reduced_kkt
+sooc_prob = SOOCProblem(data, f_rhs, G_rhs, ell, phi)
+det = solve(det_prob; method)
+sooc = solve(sooc_prob; method, guess=det)
+soffc = solve(soffc_prob; method, guess=sooc)
+
+P_final = sooc.nlp.P(sooc.tf)  # open-loop state covariance
+gain = soffc.nlp.L(soffc.tf / 2)
+```
+
+Det and SOOC use `:blocktridiag` by default for fixed and free final time.
+See the [worked example](docs/src/guide.md#det-and-sooc-on-a-scalar-system)
+for a covariance and objective that can be checked by hand.
 
 ## Documentation
 
