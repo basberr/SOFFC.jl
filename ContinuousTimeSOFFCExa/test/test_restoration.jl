@@ -235,6 +235,8 @@ end
     @test isapprox(W.X, Xref; rtol=1e-9)             # both to the step's tolerance
     @test norm(W.X .- X0 .- dt .* flow(W.X)) <= 1e-10
     @test (@allocated CTE_._riccati_step!(W, X0, dt, A, Mq, Cst)) < 2_000
+    @test CTE_._riccati_newton!(W, X0, dt, A, Mq, Cst)
+    @test W.X ≈ Xref rtol=1e-9
     # a chain of stiff steps with coefficients that move from one stage to the next: the
     # same roots as Newton's (a Schur form kept ACROSS stages can land on another root)
     Xa = Matrix(1.0I, n, n); Xb = copy(Xa)

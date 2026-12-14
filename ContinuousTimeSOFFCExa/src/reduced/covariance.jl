@@ -51,16 +51,10 @@ function refine_covariance_grid!(counts,w,k,h,L_guess,L_lb,L_ub)
     end
 end
 
-# Lyapunov is the same Hamiltonian graph with a zero quadratic coefficient.
-# Its Padé step preserves a constant-coefficient equilibrium exactly. The
-# two stage contributions to the innovation also capture rotation of the
-# observed directions when the initial estimate is rank deficient.
-function estimate_step(F,Y,B,h)
-    n = size(Y,1)
-    f,U = flow_storage(n),lu_storage(n)
-    refresh_flow!(f,h,F,zeros(n,n),B)
-    Ynext = step!(similar(Y),U,f,Y)
-    (;U,f,Y,Ynext)
+# Lyapunov propagation is a Riccati flow with zero quadratic term.
+function estimate_step!(est,F,B,h,zero_block)
+    refresh_flow!(est.f,h,F,zero_block,B)
+    step!(est.Ynext,est.U,est.f,est.Y)
 end
 
 # Allocate the rollout and predictor tapes once. Each interval owns its
@@ -168,8 +162,7 @@ function cov_step!(t,c,stage,ws)
     valid_covariance!(T,t.Pnext) || return false
     Z .= (P .+ t.Pnext)./2
     mul!(B,mul!(T,Z,D),Z)
-    refresh_flow!(est.f,h,stage.F,ws.zero,B)
-    step!(est.Ynext,est.U,est.f,est.Y)
+    estimate_step!(est,stage.F,B,h,ws.zero)
     valid_covariance!(T,est.Ynext)
 end
 
@@ -418,14 +411,7 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         copyto!(prev,v)
         out
     end
-    O = (;I=copy(nom.O.I),J=copy(nom.O.J))
-    for i in 1:M
-        _,iu,_ = ranges(e,i)
-        for j in iu, row in j:iu[end]
-            push!(O.I,row)
-            push!(O.J,j)
-        end
-    end
+    O = control_pattern(nom.O,e)
     for i in 1:M, j in 1:m*n, row in j:m*n
         off = e.nvar+(i-1)*m*n
         push!(O.I,off+row)
@@ -435,14 +421,8 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         prev == v || grad!(gradbuf,v)
         j = length(nom.O.I)
         nom.objh!(view(out,1:j),meanpart(v))
-        for H in Hu, col in 1:m, row in col:m
-            j += 1
-            out[j] = H[row,col]
-        end
-        for H in HL, col in 1:m*n, row in col:m*n
-            j += 1
-            out[j] = H[row,col]
-        end
+        j = pack_curvature!(out,j,Hu)
+        pack_curvature!(out,j,HL)
         out
     end
     cb = merge(nom,(;obj=Callback(v->nom.obj(meanpart(v))+update!(v)),O,

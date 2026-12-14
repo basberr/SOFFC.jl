@@ -46,6 +46,12 @@
     @test sol.engine === eng
     @test eng.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
     @test sol.status == :SOLVE_SUCCEEDED
+    @testset "Reduced base solver override" begin
+        ips = build_solver(p; method, linear_solver=:mumps, memory=0, max_iter=2)
+        MadNLP.solve!(ips)
+        @test ips.kkt.linear_solver.base isa MadNLP.MumpsSolver
+        @test isempty(ips.kkt.linear_solver.U)
+    end
     @test length(sol.stats.solution)==eng.nvar < orig.engine.nvar
     @test psd_report(sol).ok && weights_report(sol).ok
     @test size(states(sol))==(2,21)
@@ -99,6 +105,19 @@
     @test tr.P(0.) == p.data.P0 && tr.x(0.) == p.data.x0
     @test tr.Σ.values[:,tr.nodes] == fb.Σ
 
+    @testset "Endpoint averaging" begin
+        drift(x,u,t) = [x[2],f_plant(x,u,t)[2]/M_plant(x,t)[2,2]]
+        q = SOFFCProblem(plant_data(11),drift,G_plant,g_plant,H_plant,ell_plant,phi_plant)
+        s = solve(q;method,linear_solver=:blocktridiag)
+        ref = solve(q;method,linear_solver=:mumps)
+        @test s.status == ref.status == :SOLVE_SUCCEEDED
+        base = s.engine.cache[].solver.kkt.linear_solver.base
+        @test base isa ct.Midpoint.ChainSolver
+        @test base.nfallback == 0
+        @test s.objective ≈ ref.objective rtol=1e-8
+        @test s.u ≈ ref.u rtol=1e-6
+    end
+
     @testset "Free final time" begin
         mp = ct.Midpoint
         # The optimal constant control reaches x(T)=1 with J=T+1/T.
@@ -110,7 +129,8 @@
         @test_throws ArgumentError solve(SOFFCProblem(d,maps...;formulation=:covariance);method)
         s = solve(q;method)
         @test s.status == :SOLVE_SUCCEEDED
-        @test s.engine.cache[].solver.kkt.linear_solver.base isa MadNLP.MumpsSolver
+        @test s.engine.cache[].solver.kkt.linear_solver.base isa mp.ChainSolver
+        @test s.engine.cache[].solver.kkt.linear_solver.base.nfallback == 0
         # Different plants, grids and clock layouts share solver types.
         @test typeof(s.engine.nominal) !== typeof(eng.nominal)
         @test typeof(s.engine.cache[].model) === typeof(eng.cache[].model)
@@ -150,6 +170,11 @@
         @test jδ ≈ (res(v+1e-5δ)-res(v-1e-5δ))/2e-5 rtol=1e-8
         s = solve(q;method)
         @test s.status == :SOLVE_SUCCEEDED
+        @test s.engine.cache[].solver.kkt.linear_solver.base isa mp.ChainSolver
+        ref = solve(q;method,linear_solver=:mumps)
+        @test ref.status == :SOLVE_SUCCEEDED
+        @test s.tf ≈ ref.tf atol=2e-6
+        @test s.objective ≈ ref.objective rtol=1e-8
         @test d.Tmin < s.tf < d.Tmax
         @test psd_report(s).ok && weights_report(s).ok
         @test psdstates_cost(s,11) ≈ (1+s.tf^2)*diagm([20.,2.]) atol=1e-6
@@ -238,6 +263,7 @@
             @test psd_report(s).ok && weights_report(s).ok
             if formulation === :covariance
                 @test s.engine.cache[].solver.kkt.linear_solver.base isa MadNLP.MumpsSolver
+                @test_throws ArgumentError solve(prob;method,linear_solver=:blocktridiag)
                 transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L)
                 @test norm(transferred.cb.res!(zeros(a.e.ncon),transferred.meta.x0),Inf) < 1e-6
                 @test transferred.evaluate(transferred.meta.x0).L == s.L
@@ -348,7 +374,9 @@
         # when the substep is much longer than the fastest decay time.
         F = [-1.0 0.0; 0.0 -100.0]
         Y = Matrix{Float64}(I,2,2)
-        @test ct.Midpoint.estimate_step(F,Y,-F-F',0.2).Ynext ≈ Y atol=1e-13
+        est = (;U=ct.Midpoint.lu_storage(2), f=ct.Midpoint.flow_storage(2), Y, Ynext=similar(Y))
+        ct.Midpoint.estimate_step!(est,F,-F-F',0.2,zero(Y))
+        @test est.Ynext ≈ Y atol=1e-13
 
         buffer = similar(Y)
         @test ct.Midpoint.valid_covariance!(buffer,[1. 0.;0. -eps()])

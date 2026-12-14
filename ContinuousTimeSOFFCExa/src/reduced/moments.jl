@@ -170,7 +170,6 @@ function refresh_stage!(z,e,v,i)
     isempty(id) || copyto!(z,n+m+1,v,first(id),n)
     e.oclk == 0 || (z[n+m+length(id)+1] = v[clock(e,i)])
     copyto!(z,n+1,v,first(iu),m)
-    # Time and declared parameters follow the local variables.
     nothing
 end
 

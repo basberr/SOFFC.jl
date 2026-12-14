@@ -1,10 +1,7 @@
 # Positive SR1 correction for the reduced stochastic Hessian.
 module RoundoffFilter
 import MadNLP as MN
-mutable struct Guard <: MN.AbstractUserCallback
-    removed::Int
-end
-Guard() = Guard(0)
+struct Guard <: MN.AbstractUserCallback end
 (::Guard)(s,phase) = true
 
 function prune!(entries,phi,tol)
@@ -20,14 +17,14 @@ end
 # MadNLP 0.11 and MadNLPCore (MadNLP 0.12) call the regular callback
 # after updating residuals. Use their barrier objective and only touch the
 # known mutable filter representation. Never prune after convergence.
-function (guard::Guard)(s,::MN.UserCallbackRegular)
+function (::Guard)(s,::MN.UserCallbackRegular)
     tol = MN.get_opt(s).tol
     if tol < MN.get_inf_total(s) <= sqrt(tol) && MN.get_inf_pr(s) <= tol && MN.get_mu(s) <= tol
         isdefined(MN,:get_filter) && isdefined(MN,:get_varphi) &&
             applicable(MN.get_filter,s) && applicable(MN.get_varphi,s) || return true
         entries = MN.get_filter(s)
         if entries isa Vector{Tuple{Float64,Float64}}
-            guard.removed += prune!(entries,MN.get_varphi(s),tol)
+            prune!(entries,MN.get_varphi(s),tol)
         end
     end
     true
@@ -36,7 +33,7 @@ end
 
 Base.@kwdef mutable struct Options <: MN.AbstractOptions
     sweep_layout::Union{Nothing,CT.SweepLayout} = nothing
-    explicit_midpoint::Bool = false
+    general_chain::Bool = false
     reduced_nvar::Int = 0
 end
 
@@ -48,11 +45,13 @@ mutable struct Solver <: MN.AbstractLinearSolver{Float64}
     W::Matrix{Float64}
 end
 function Solver(csc;opt,logger=MN.MadNLPLogger())
-    # Endpoint averaging without a lifted drift couples adjacent primal
-    # variables. This exceeds the one-to-one pattern of BlockTridiagSolver.
-    base = opt.explicit_midpoint ?
-        CT._make_linear_solver(MN.MumpsSolver,csc;opt=MN.default_options(MN.MumpsSolver),logger) :
+    base = if isnothing(opt.sweep_layout)
+        CT._make_linear_solver(MN.MumpsSolver,csc;opt=MN.default_options(MN.MumpsSolver),logger)
+    elseif opt.general_chain
+        ChainSolver(csc,opt.sweep_layout)
+    else
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
+    end
     Solver(base,size(csc,1),zeros(opt.reduced_nvar,0),zeros(size(csc,1),0),zeros(0,0))
 end
 if isdefined(MN,:create_linear_solver)
@@ -66,7 +65,7 @@ MN.is_inertia(::Solver) = true
 MN.improve!(::Solver) = false
 MN.introduce(B::Solver) = MN.introduce(B.base)*" with positive SR1 correction"
 function base_solve!(base,x)
-    if !(base isa CT.BlockTridiagSolver) && !(x isa Vector)
+    if !(base isa CT.AbstractBlockTridiagSolver) && !(x isa Vector)
         copyto!(x,MN.solve_linear_system!(base,Vector(x)))
     else
         MN.solve_linear_system!(base,x)
@@ -124,9 +123,10 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
     n = length(a.meta.x0)
-    explicit = !local_midpoint(a.e) || n != a.e.nvar
-    explicit && linear_solver === :blocktridiag && throw(ArgumentError(
-        ":blocktridiag requires fixed-time lifted descriptor dynamics without explicit gains"))
+    block_compatible = n == a.e.nvar
+    !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
+        ":blocktridiag does not support explicit feedback gains"))
+    layout = block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     # Save the stochastic gradient. Only form secants at Hessian evaluations.
     e,cb,nominal = a.e,a.cb,a.nominal
     g,nom = zeros(n),zeros(n)
@@ -167,9 +167,10 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
         copyto!(lastg,g)
         out
     end
-    m = model(e,merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!))),a.meta)
-    ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=CT.sweep_layout(e),
-        explicit_midpoint=(explicit || linear_solver === :mumps),reduced_nvar=n,
+    callbacks = iszero(memory) ? cb : merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!)))
+    m = model(e,callbacks,a.meta)
+    ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
+        general_chain=!local_midpoint(e),
         intermediate_callback=RoundoffFilter.Guard(),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
         tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)

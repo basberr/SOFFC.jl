@@ -22,20 +22,16 @@ end
 # Steps on a kept form after the tolerance is met (see `_riccati_step!`): each one takes
 # the P/S rows' residual down by about two orders, and two leave it below Newton's.
 const _RIC_POLISH = 2
-# Work space of `_riccati_step!`: one per recurrence (P, S), n x n each, and the real
-# Schur form of the last `L` that was decomposed (`form`: there is one), kept from one
-# step to the next within a stage.
+# Each recurrence keeps its own Schur factors within a stage.
 struct _RicWork
     X::Matrix{Float64}; Xn::Matrix{Float64}; R::Matrix{Float64}; L::Matrix{Float64}
     D::Matrix{Float64}; t1::Matrix{Float64}; t2::Matrix{Float64}; At::Matrix{Float64}
     T::Matrix{Float64}; Tt::Matrix{Float64}; Q::Matrix{Float64}
     Mi::Vector{Float64}; st::Vector{Int}; sz::Vector{Int}
     sw::_SchurWork
-    form::Base.RefValue{Bool}
-    nschur::Base.RefValue{Int}            # Schur forms computed (diagnostics)
 end
 _RicWork(n::Int) = _RicWork((zeros(n, n) for _ in 1:11)..., zeros(2n * (n + 2)), zeros(Int, n),
-    zeros(Int, n), _SchurWork(n), Ref(false), Ref(0))
+    zeros(Int, n), _SchurWork(n))
 
 # R = Z - Xref - dt * (A Z + Z A' - Z Mq Z + Cst); returns norm(R).
 function _ric_res!(W::_RicWork, Z, Xref, dt, A, Mq, Cst)
@@ -49,22 +45,24 @@ function _ric_res!(W::_RicWork, Z, Xref, dt, A, Mq, Cst)
     norm(R)
 end
 
-# The Schur form of L = I/2 - dt (A - X Mq) into the work space; false if it fails.
-function _ric_form!(W::_RicWork, X, dt, A, Mq)
-    L, T, Tt, Q = W.L, W.T, W.Tt, W.Q
+# L = I/2 - dt (A - X Mq) is overwritten with its real Schur form.
+function _ric_schur!(W::_RicWork, X, dt, A, Mq)
+    L = W.L
     n = size(X, 1)
     mul!(L, X, Mq)
     @inbounds for j in 1:n, i in 1:n
         L[i, j] = (i == j ? 0.5 : 0.0) - dt * (A[i, j] - L[i, j])
     end
-    W.form[] = false
-    _schur!(W.sw, L) || return false
+    _schur!(W.sw, L)
+end
+
+function _ric_form!(W::_RicWork, X, dt, A, Mq)
+    _ric_schur!(W, X, dt, A, Mq) || return false
+    L, T, Tt, Q = W.L, W.T, W.Tt, W.Q
     copyto!(T, L)
     transpose!(Tt, L)
     copyto!(Q, W.sw.vs)
-    _small_invs!(W.Mi, T, false, W.st, W.sz) || return false
-    W.nschur[] += 1
-    W.form[] = true
+    _small_invs!(W.Mi, T, false, W.st, W.sz)
 end
 
 # D solves L D + D L' + R = 0 for the L of the kept Schur form (R symmetric).
@@ -95,6 +93,21 @@ function _ric_try!(W::_RicWork, alpha, Xref, dt, A, Mq, Cst)
     _ric_res!(W, Xn, Xref, dt, A, Mq, Cst)
 end
 
+function _ric_backtrack!(W::_RicWork, nR, Xref, dt, A, Mq, Cst)
+    alpha = 1.0
+    for _ in 1:25
+        nn = _ric_try!(W, alpha, Xref, dt, A, Mq, Cst)
+        if isfinite(nn) && nn < nR
+            copyto!(W.X, W.Xn)
+            return nn
+        end
+        alpha /= 2
+    end
+    # Rejected trials overwrite W.R. Restore the residual at the current X.
+    _ric_res!(W, W.X, Xref, dt, A, Mq, Cst)
+    nothing
+end
+
 """
     _riccati_step!(W, Xref, dt, A, Mq, Cst; rtol, maxit) -> converged
 
@@ -114,7 +127,6 @@ iteration and LAPACK's scaled triangular solve runs from the start.
 """
 function _riccati_step!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float64=1e-11, maxit::Int=60)
     _riccati_kept!(W, Xref, dt, A, Mq, Cst; rtol=rtol, maxit=maxit) && return true
-    W.form[] = false
     _riccati_newton!(W, Xref, dt, A, Mq, Cst; rtol=rtol, maxit=maxit)
 end
 
@@ -123,15 +135,13 @@ function _riccati_kept!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float6
     copyto!(X, Xref)
     tol = rtol * max(1.0, norm(Xref))
     nR = _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-    # every stage starts with its own form: Newton's first step from Xref is what
-    # picks the root next to it (see `_riccati_step!`)
     fresh = true
     it = 0
     while it < maxit
         if nR <= tol
             # steps on a kept form stop just under the tolerance, where Newton's last one
             # lands far below it: a few more, as long as each halves the residual
-            if !fresh && W.form[]
+            if !fresh
                 for _ in 1:_RIC_POLISH
                     _ric_dir!(W) || break
                     nn = _ric_try!(W, 1.0, Xref, dt, A, Mq, Cst)
@@ -164,21 +174,9 @@ function _riccati_kept!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float6
             end
             continue
         end
-        # Newton's step, backtracking on the residual
-        alpha, moved = 1.0, false
-        for _ in 1:25
-            nn = _ric_try!(W, alpha, Xref, dt, A, Mq, Cst)
-            if isfinite(nn) && nn < nR
-                copyto!(X, Xn)
-                nR, moved = nn, true
-                break
-            end
-            alpha /= 2
-        end
-        if !moved
-            _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-            break
-        end
+        nn = _ric_backtrack!(W, nR, Xref, dt, A, Mq, Cst)
+        isnothing(nn) && break
+        nR = nn
         fresh = false
     end
     nR <= tol
@@ -188,19 +186,14 @@ end
 # triangular Sylvester solve for the Newton correction.  What `_riccati_step!` falls
 # back to.
 function _riccati_newton!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float64=1e-11, maxit::Int=60)
-    X, Xn, R, L, D, t1 = W.X, W.Xn, W.R, W.L, W.D, W.t1
-    n = size(X, 1)
+    X, R, L, D, t1 = W.X, W.R, W.L, W.D, W.t1
     copyto!(X, Xref)
     tol = rtol * max(1.0, norm(Xref))
     nR = _ric_res!(W, X, Xref, dt, A, Mq, Cst)
     for _ in 1:maxit
         nR <= tol && return true
-        mul!(L, X, Mq)                                # L = I/2 - dt (A - X Mq)
-        @inbounds for j in 1:n, i in 1:n
-            L[i, j] = (i == j ? 0.5 : 0.0) - dt * (A[i, j] - L[i, j])
-        end
         ok = try
-            _schur!(W.sw, L) || error("no Schur form")        # L = Q T Q', T in L
+            _ric_schur!(W, X, dt, A, Mq) || return false
             T, Q = L, W.sw.vs
             mul!(t1, transpose(Q), R)
             mul!(D, t1, Q)
@@ -215,26 +208,9 @@ function _riccati_newton!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Floa
             false
         end
         (ok && all(isfinite, D)) || return false
-        alpha, moved = 1.0, false
-        for _ in 1:25
-            @inbounds @simd for i in eachindex(Xn); Xn[i] = X[i] + alpha * D[i]; end
-            @inbounds for j in 1:n, i in 1:j-1
-                m = (Xn[i, j] + Xn[j, i]) / 2
-                Xn[i, j] = m; Xn[j, i] = m
-            end
-            # the residual of Xn lands in W.R; on a rejected trial it is recomputed below
-            nn = _ric_res!(W, Xn, Xref, dt, A, Mq, Cst)
-            if isfinite(nn) && nn < nR
-                copyto!(X, Xn)
-                nR, moved = nn, true
-                break
-            end
-            alpha /= 2
-        end
-        if !moved
-            _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-            break
-        end
+        nn = _ric_backtrack!(W, nR, Xref, dt, A, Mq, Cst)
+        isnothing(nn) && break
+        nR = nn
     end
     nR <= tol
 end

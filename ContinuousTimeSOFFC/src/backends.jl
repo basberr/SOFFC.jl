@@ -79,8 +79,8 @@ backends, as the ExaModels path traces the user functions itself.
 With full KKT, `solve!` lets Exa scale moments automatically when it selects
 sweeps. Pass `autoscale=true` when selecting `:sweeps` explicitly. Reduced KKT
 eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
-It uses `:blocktridiag` for fixed-time lifted descriptor dynamics without
-explicit gains and `:mumps` otherwise. Reduced covariance needs fixed time.
+It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
+including free-time cost-to-go problems. Reduced covariance needs fixed time.
 
 Both methods exclude `chol`, `chance_bounds` and `xref_mean = true`. Free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds

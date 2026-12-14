@@ -1,4 +1,3 @@
-# Load after linear_controls.jl. No midpoint residuals or derivatives are used.
 module Replay
 using ..LinearControls
 import ...ContinuousTimeSOFFCExa as CT

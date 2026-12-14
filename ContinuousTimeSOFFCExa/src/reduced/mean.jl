@@ -168,9 +168,6 @@ function oracle(e)
             d[1:e.nx] .= -1.5 .* e.x0c
         end
     end
-    # Erase each generated function type before nesting these callbacks in
-    # the stochastic oracle and the SR1 solver. Otherwise Julia specializes
-    # every enclosing closure and NamedTuple merge on the full plant trace.
     (;J,H,O,res! = Callback(res!),jac! = Callback(jac!),hess! = Callback(hess!),
         obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),sync!)
 end

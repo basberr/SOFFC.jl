@@ -300,8 +300,12 @@ integration steps. The reduced Hessian is approximate. Both formulations
 reuse the moment adjoints to compute the local curvature of nonlinear
 control maps such as smooth saturation. This also covers the derivative
 maps of the diffusion for `noise_order=1`. The oracle skips this correction
-when all raw coefficients are affine in the controls. Positive SR1 updates
-approximate the remaining curvature. No additional solver option is needed.
+when all raw coefficients are affine in the controls. Propagating the
+moments couples controls at different times, even when the nominal
+Hessian is block diagonal. The only supported setting, `hessian=:sr1`,
+approximates the remaining curvature with positive SR1 updates.
+`memory` defaults to 6. Set `memory=0` to keep only the nominal Hessian
+and local stochastic blocks.
 
 For the high-dimensional arm benchmarks, reduced covariance can fail
 to converge. The explicit oracle rejects trial steps with indefinite P or
@@ -321,15 +325,27 @@ factorization from the nominal dynamics and the feedback variables.
 
 | Reduced formulation | Base solver |
 |---|---|
-| Fixed time, lifted drift, cost-to-go or Riccati feedback | `:blocktridiag` |
-| Endpoint averaging without a lifted drift, free time or explicit gains | `:mumps` |
+| Cost-to-go, fixed or free final time | `:blocktridiag` |
+| Fixed-time covariance with eliminated gains | `:blocktridiag` |
+| Fixed-time covariance with explicit gains | `:mumps` |
 
-With a lifted drift, the midpoint state is `x_right - h*xdot/2`. This
-keeps nonlinear terms local to one stage. The block solver eliminates
-stage-local variables and factors the remaining chain of states and
-dynamics multipliers. Both base solvers apply the SR1 corrections
-through a small Woodbury solve. Use `linear_solver=:mumps` to force a
-sparse factorization. The `:sweeps` solver applies only to full KKT.
+For fixed-time lifted dynamics, the midpoint state is
+`x_right - h*xdot/2`. This keeps nonlinear terms local to one stage.
+The specialized solver eliminates stage-local variables before factoring
+the chain of states and dynamics multipliers.
+
+Endpoint averaging and free final time use a more general block
+factorization. It keeps all couplings between neighboring stages and
+groups the initial clock with the first stage. Both block solvers fall
+back to a sparse factorization if a stage pivot fails or a solve has
+excessive backward error. All base solvers apply the SR1 corrections
+through a small Woodbury solve.
+
+For a compatible layout, compare `:auto` with `linear_solver=:mumps` on
+the same grid and initial guess. Dense stage costs depend on the block
+width, while sparse factorization costs depend on fill-in. State dimension
+alone does not determine which is faster. The `:sweeps` solver applies
+only to full KKT.
 
 `Engine`, `build_solver` and `solve` accept the same `method` keyword.
 Pass it consistently when supplying an engine. The returned solution

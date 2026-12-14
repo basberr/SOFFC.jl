@@ -11,6 +11,7 @@ include("moments.jl")
 include("adjoints.jl")
 include("covariance.jl")
 include("policy.jl")
+include("chain.jl")
 include("secant.jl")
 include("linear_controls.jl")
 include("replay.jl")
@@ -221,6 +222,28 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
     build_oracle(e,k,nominal,base.meta,counts,w,initial)
 end
 
+# SR1 subtracts these local blocks from the stochastic gradient differences.
+# Keep the nominal entries first, then pack each lower triangle by column.
+function control_pattern(nominal,e)
+    O = (;I=copy(nominal.I),J=copy(nominal.J))
+    for i in 1:e.M
+        _,iu,_ = ranges(e,i)
+        for j in iu, row in j:last(iu)
+            push!(O.I,row)
+            push!(O.J,j)
+        end
+    end
+    O
+end
+
+function pack_curvature!(out,j,blocks)
+    for H in blocks, col in axes(H,2), row in col:size(H,1)
+        j += 1
+        out[j] = H[row,col]
+    end
+    j
+end
+
 function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     last = copy(meta.x0)
     cost = Ref(initial)
@@ -253,21 +276,12 @@ function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
         copyto!(prev,v)
         out
     end
-    O = (;I=copy(nominal.O.I),J=copy(nominal.O.J))
-    for i in 1:e.M
-        _,iu,_ = ranges(e,i)
-        for j in iu, r in j:iu[end]
-            push!(O.I,r); push!(O.J,j)
-        end
-    end
+    O = control_pattern(nominal.O,e)
     function objh!(out,v)
         prev == v || grad!(similar(prev),v)
         j = length(nominal.O.I)
         nominal.objh!(view(out,1:j),v)
-        for H in Hu, col in 1:e.nu, row in col:e.nu
-            j += 1
-            out[j] = H[row,col]
-        end
+        pack_curvature!(out,j,Hu)
         out
     end
     cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))

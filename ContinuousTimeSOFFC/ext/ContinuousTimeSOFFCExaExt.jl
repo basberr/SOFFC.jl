@@ -1,25 +1,14 @@
 module ContinuousTimeSOFFCExaExt
 
-# ExaModels backend: translate a Sooc/Soffc (Ocp + user symbolic maps) into a
-# ContinuousTimeSOFFCExa problem, solve it with MadNLP, and write the result back
-# into the same fields the JuMP path fills (x.sol, soffc.lqg, costs), so that
-# build_lqg / simulate! / plotting work unchanged.
-#
-# Scope: implicit Euler or reduced SOFFC midpoint, no chol, no chance bounds, no
-# covariance bounds, fixed initial state.  The SOFFC formulation (:cost_to_go or
-# :covariance) and noise model (noise_order 0 or 1) are the backend's.
-#
-# `iterative = true` re-solves the cached Exa engine (`x.engine`) with
-# `CTE.resolve!`: parameters (`set_par!`) and the initial condition (s0, μ, P0, Σ)
-# are overwritten in place and nothing is re-traced or rebuilt. Any other change
-# (dimensions, horizon, boxes, maps, backend, solver options) rebuilds.
+# Map the JuMP-facing problem to Exa, then recover the node samples used by
+# simulation and plotting. Reduced solutions also retain their native grid.
 
 import ContinuousTimeSOFFC
 import ContinuousTimeSOFFCExa as CTE
 using ContinuousTimeSOFFC: Det, Sooc, Soffc, Ocp, Funcs, ExaBackend,
     DetSolution, SoocSolution,
     _resolve, free_time, get_par_array, update_par, compute_cost!, saveload,
-    get_filename, build_iniguess, check_psd, fix_psd_cols, vech,
+    get_filename, build_iniguess, check_psd, fix_psd_cols,
     _chance_any, _store_soffc_solution!, SolveOptions, _exa_method, _exa_policy
 using LinearAlgebra
 
@@ -206,13 +195,8 @@ end
 # `is_solved`: as JuMP's is_solved_and_feasible, the acceptable level does not count
 _solved(sol) = sol.status === :SOLVE_SUCCEEDED
 
-# ---- the warm state of a saved solution ---------------------------------------
-# A converged solve that saves its solution (`save_inifile`) also saves, next to it, the
-# state MadNLP ended in (`CTE.warm_state`: primal point, multipliers, barrier, scales).
-# A later solve that starts from that very solution (`init = :file`, typically in
-# another session) is then a primal-dual warm start: no iteration on the same problem,
-# a few on a neighbouring one, where the primal solution alone takes ~16 (planar arm).
-# `ExaBackend(kwargs = (; warm_state = false))` turns it off.
+# Store the primal-dual restart beside the saved solution unless
+# ExaBackend(kwargs = (; warm_state = false)) disables it.
 _warm_path(cfg) = get_filename(cfg) * ".warm"
 
 # The SOFFC model a warm state belongs to (a :covariance noise-0 and noise-1 NLP have the
@@ -392,8 +376,6 @@ function ContinuousTimeSOFFC._solve_det!(det::Det, b::ExaBackend, opts::SolveOpt
     (; N) = ocp.dim
     _check_common(det, opts; chol=false)
 
-
-    # Guess of a (re)build: previous solution when iterating, else the stored initial guess
     x0, u0 = opts.iterative && !isnan(det.cost) && size(det.sol.x, 2) == N ?
              (det.sol.x, det.sol.u) : (det.ini.x, det.ini.u)
     sol = _exa_run!(det, :det, b, opts; x_guess=x0, u_guess=_to_exa_u(u0))
@@ -413,8 +395,6 @@ function ContinuousTimeSOFFC._solve_sooc!(sooc::Sooc, b::ExaBackend, opts::Solve
     (; N) = ocp.dim
     _check_common(sooc, opts; chol)
 
-
-    # Guess of a (re)build: previous solution when iterating, else the stored initial guess
     x0, u0, p0 = opts.iterative && !isnan(sooc.cost) && size(sooc.sol.x, 2) == N ?
                  (sooc.sol.x, sooc.sol.u, sooc.sol.p) :
                  (sooc.ini.x, sooc.ini.u, sooc.ini.p)
@@ -436,13 +416,8 @@ end
 #---------------- SOFFC ----------------#
 #---------------------------------------#
 
-# The SOFFC guess from a solution without the filter / control Riccati (det, SOOC).
-# The generic path solves an LQG problem around (x, u) for P, S and the gains K, L; Exa
-# starts from x, u, P, S only, and `CTE.complete_guess` gives the P, S that satisfy the
-# flow rows of Exa's own scheme at (x, u), in a few tens of ms where the LQG solve takes
-# seconds (planar arm, N = 376).  Only under ExaBackend (`soffc.backend`, set by
-# `_prepare!` before the guess is built); `ExaBackend(kwargs = (; fast_completion = false))`
-# keeps the LQG completion.
+# Full KKT can complete a nominal guess with Exa's own flow equations.
+# Reduced KKT propagates the moments inside its objective.
 function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution,SoocSolution};
     chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
     b = soffc.backend
@@ -466,10 +441,10 @@ function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution
 end
 
 """
-    _exa_gains(soffc, sol, t, T) -> (L, K)
+    _exa_gains(soffc, sol, t, T, grid) -> (L, K)
 
-The gains of an Exa solution on the nodes of `soffc`. Stage k's gain acts at
-node k+1, and node 1 takes stage 1 as in `_from_exa_u`. `K = P C' W` uses
+Reduced solutions sample `L` on the nominal grid. With implicit Euler, stage k
+acts at node k+1 and node 1 takes stage 1. `K = P C' W` uses
 `W = (H Hᵀ)⁻¹` under `noise_order = 0` and `W = E[H Hᵀ]⁻¹` under `noise_order = 1`, with
 `E[H Hᵀ] = H Hᵀ + Σₖ Hxₖ (P + Σ) Hxₖᵀ` (`Hxₖ = ∂H[:, k]/∂x`, `Σ` the covariance of the
 estimate), as in Exa's filter rows.
@@ -517,7 +492,6 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     (; N) = ocp.dim
     _check_common(soffc, opts; chol)
     _chance_any(soffc.chance_bounds) && error("ExaBackend does not support chance_bounds yet.")
-
 
     prev = opts.iterative && !isnan(soffc.cost) && size(soffc.sol.x, 2) == N
     ini = prev ? soffc.sol : soffc.ini

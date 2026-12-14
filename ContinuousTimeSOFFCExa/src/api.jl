@@ -46,8 +46,8 @@ noise orders zero and one on fixed horizons. By default `gain_policy=:explicit`
 optimizes one gain per interval. Experimental `gain_policy=:eliminated` eliminates
 unbounded gains via Riccati sweeps. It returns midpoint samples of a varying
 gain. Holding those samples constant can change the cost significantly.
-For reduced KKT, `linear_solver=:auto` uses `:blocktridiag` for fixed-time
-lifted descriptor dynamics without explicit gains and `:mumps` otherwise.
+For reduced KKT, `linear_solver=:auto` uses `:mumps` for explicit feedback
+gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
 Its stochastic Hessian uses approximate local curvature and SR1 corrections.
 
 The keyword arguments are all optional:
