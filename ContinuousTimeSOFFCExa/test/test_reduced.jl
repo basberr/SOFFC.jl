@@ -30,7 +30,8 @@
     p = build_soffc(21)
     @test_throws ArgumentError solve(p;method=:unknown)
     @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
-    @test_throws ArgumentError solve(build_det(21);method)
+    @test_throws ArgumentError solve(build_det(21);method,hessian=:sr1)
+    @test_throws ArgumentError solve(build_sooc(21);method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,nlp_scaling=true)
     @test_throws ArgumentError solve(p;method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
@@ -471,4 +472,77 @@ end
     mp.adjoints!(w)
     @test arrays == reference
     @test_throws SingularException mp.riccati_pair!(identity,_ -> throw(SingularException(1)),w)
+end
+
+@testset "Reduced deterministic and open-loop problems" begin
+    ct = ContinuousTimeSOFFCExa
+    mp = ct.Midpoint
+    method = :reduced_kkt
+    for p in (build_det(21),build_sooc(21))
+        det = p isa DetProblem
+        s = solve(p;method,hessian=det ? :exact : :sr1)
+        ref = solve(p;method,linear_solver=:mumps)
+        @test s.status == ref.status == :SOLVE_SUCCEEDED
+        @test s.objective ≈ ref.objective rtol=1e-8
+        @test s.engine.nvar == s.engine.nominal.nvar
+        @test s.engine.ncon == s.engine.nominal.ncon
+        @test s.engine.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
+        @test isempty(s.S) && isempty(s.L) && isempty(s.Σ)
+        @test isempty(s.P) == det
+        grid = nominal_grid(s)
+        @test isnothing(grid.S) && isnothing(grid.L) && isnothing(grid.Σ)
+        @test isnothing(grid.P) == det
+        @test_throws ArgumentError feedback_gain_cov(s)
+        @test grid.u == stack(s.nlp.u,grid.t)
+        @test psd_report(s).ok
+        @test resolve!(s.engine).objective ≈ s.objective rtol=1e-8
+        @test solve(p;method,warm=warm_state(s)).objective ≈ s.objective rtol=1e-8
+    end
+
+    # Check the entire deterministic Lagrangian, including nonlinear mass and clocks.
+    data = plant_data(11;Tmin=0.8,Tmax=3.)
+    det = DetProblem(data,f_plant,ell_plant,phi_plant;mass_matrix=M_plant)
+    a = mp.problem(det)
+    cb = a.cb
+    rng = MersenneTwister(44)
+    v = a.meta.x0 + 0.02randn(rng,a.e.nvar)
+    d,y = randn(rng,length(v)),randn(rng,a.e.ncon)
+    function laggrad(x)
+        g = cb.grad!(similar(x),x)
+        J = cb.jac!(zeros(length(cb.J.I)),x)
+        for (i,j,z) in zip(cb.J.I,cb.J.J,J)
+            g[j] += z*y[i]
+        end
+        g
+    end
+    Hd = zeros(length(v))
+    for (pat,vals) in ((cb.H,cb.hess!(zeros(length(cb.H.I)),v,y)),
+                       (cb.O,cb.objh!(zeros(length(cb.O.I)),v)))
+        for (i,j,z) in zip(pat.I,pat.J,vals)
+            Hd[i] += z*d[j]
+            i == j || (Hd[j] += z*d[i])
+        end
+    end
+    @test Hd ≈ (laggrad(v+1e-5d)-laggrad(v-1e-5d))/2e-5 rtol=1e-8
+
+    # Variable terminal weight, multiplicative control dependence and a free clock.
+    G(x,u,t) = reshape([0.,0.2+0.03u[1]^2+t/10],2,1)
+    phi(x,t) = (1+t)*phi_plant(x,t)+x[1]^4
+    p = SOOCProblem(data,f_plant,G,ell_plant,phi;mass_matrix=M_plant)
+    b = mp.problem(p;substeps=fill(2,10))
+    g = b.cb.grad!(similar(v),v)
+    @test dot(g,d) ≈ (b.cb.obj(v+1e-5d)-b.cb.obj(v-1e-5d))/2e-5 rtol=2e-7
+
+    # With no drift the analytic covariance is P0 + t G² and trapezoidal
+    # quadrature is exact. Open-loop control needs no invertible R.
+    data1 = ProblemData(;nx=1,nu=1,nw=1,N=12,T=2.,x0=[0.],P0=fill(0.1,1,1))
+    q = SOOCProblem(data1,(x,u,t)->[u[1]],(x,u,t)->fill(0.5,1,1),
+        (x,u,t)->x[1]^2,(x,t)->2x[1]^2;l_mean=(x,u,t)->u[1]^2)
+    s = solve(q;method,substeps=fill(3,11))
+    @test s.status == :SOLVE_SUCCEEDED
+    @test vec(s.nlp.P.values) ≈ 0.1 .+ 0.25 .* s.nlp.P.t
+    @test s.objective ≈ 1.9 atol=1e-8
+    update_boundary!(s.engine;P0=fill(0.2,1,1))
+    @test resolve!(s.engine).objective ≈ 2.3 atol=1e-8
+    @test s.nlp.P(0.) == fill(0.1,1,1)
 end

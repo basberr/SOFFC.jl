@@ -9,6 +9,7 @@ const Exa = CT.ExaModels
 include("mean.jl")
 include("moments.jl")
 include("adjoints.jl")
+include("openloop.jl")
 include("covariance.jl")
 include("policy.jl")
 include("chain.jl")
@@ -37,18 +38,26 @@ function coefficient_expr(p, lifted)
     # M can be constant even if prescaling removed all the lifted rows.
     r = lifted ? f - M*z[n+m+1:n+m+n] : f
     J = Matrix(Sy.sparsejacobian(r,x))
-    B = Matrix(Sy.sparsejacobian(f,u))
     G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
-    C = Matrix(Sy.sparsejacobian(collect(CT._u1(p,p.g,x,t,par)),x))
-    H = isnothing(p.H) ? Matrix{Float64}(I,d.ny,d.ny) : Matrix(CT._u1(p,p.H,x,t,par))
-    Q,R = CT._auto_QR(p,x,u,t,par)
-    # Integrate in tau=t/tf. Each Riccati RHS and running cost gains
-    # one factor tf. Scaling the noise amplitudes by sqrt(tf) also
-    # gives D_tau=tf*D. The Jacobian below includes the clock column.
+    openloop = p isa CT.SOOCProblem
+    if openloop
+        # Keep the descriptor block offsets shared without tracing any
+        # controller or observation coefficients.
+        B = C = H = R = zeros(0,0)
+        Q = Sy.hessian(CT._u2(p,p.l,x,u,t,par),x) ./ 2
+    else
+        B = Matrix(Sy.sparsejacobian(f,u))
+        C = Matrix(Sy.sparsejacobian(collect(CT._u1(p,p.g,x,t,par)),x))
+        H = isnothing(p.H) ? Matrix{Float64}(I,d.ny,d.ny) : Matrix(CT._u1(p,p.H,x,t,par))
+        Q,R = CT._auto_QR(p,x,u,t,par)
+    end
+    # In normalized time, drift and running weights scale by tf and
+    # noise amplitudes by sqrt(tf). The clock column is differentiated too.
     if free
-        J,B,G = tf.*J,tf.*B,sqrt(tf).*G
-        C,H = tf.*C,sqrt(tf).*H
-        Q,R = tf.*Q,tf.*R
+        J,G,Q = tf.*J,sqrt(tf).*G,tf.*Q
+        if !openloop
+            B,C,H,R = tf.*B,tf.*C,sqrt(tf).*H,tf.*R
+        end
     end
     blocks = (M,J,B,G,C,H,Q,R)
     if CT._cross_terms(p)
@@ -81,7 +90,7 @@ function coefficient_expr(p, lifted)
     keep = findall(t -> t[2] >= t[3],entries)
     curvature = entries[keep]
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
-    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
+    (; openloop,sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
@@ -158,7 +167,7 @@ end
 """Build a CPU problem with one control per interval.
 Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
-function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
+function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
@@ -179,7 +188,6 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
     end
     base = CT.build_model(e;guess...)
     nominal = Midpoint.oracle(e)
-    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
     v = base.meta.x0
     if e.oclk != 0 && !isnothing(tf_guess)
         tf = clamp(tf_guess,p.data.Tmin,p.data.Tmax)
@@ -189,7 +197,7 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
     end
     # build_model initializes the descriptor lift at the Euler endpoint.
     # A converged midpoint trajectory must remain feasible on transfer.
-    if e.code.nxd > 0 && (CT._covariance(p) || e.oclk != 0)
+    if e.code.nxd > 0 && (!CT._hasW(p) || CT._covariance(p) || e.oclk != 0)
         tf = e.oclk == 0 ? p.data.T : v[clock(e,0)]
         par = CT._with_tf(p.data,CT.params(e),tf)
         left = e.x0c
@@ -201,9 +209,11 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
             left = right
         end
     end
+    if p isa CT.DetProblem
+        return (;e,cb=nominal,nominal,meta=base.meta,counts=ones(Int,e.M),w=nothing)
+    end
+    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
     counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
-    length(counts)==e.M && all(x->x isa Integer && x>0,counts) ||
-        throw(ArgumentError("expected one positive subdivision count per interval"))
     w = workspace(e,k,P0,Qf,counts)
     initial = refresh!(w,e,k,v)
     if substeps === :auto
@@ -272,7 +282,9 @@ function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     function evaluate(v)
         value = update!(v)
         r = w.r
-        allP,allS = copy.(r.allP),copy.(r.allS)
+        allP = copy.(r.allP)
+        k.openloop && return (;cost=value,P=allP[r.grid.edge],allP)
+        allS = copy.(r.allS)
         (;cost=value,P=allP[r.grid.edge],S=allS[r.grid.edge],allP,allS)
     end
     obj(v) = nominal.obj(v)+update!(v)
@@ -302,10 +314,10 @@ function trajectory(a,s)
     s.status == MN.SOLVE_SUCCEEDED || error("midpoint solve stopped with $(s.status)")
     X,U = CT._unflatten(a.e,s.solution)
     d = a.e.prob.data
-    r = a.evaluate(s.solution)
+    r = isnothing(a.w) ? (;) : a.evaluate(s.solution)
     tf = a.e.oclk == 0 ? d.T : s.solution[a.e.oclk+1]
     control = LinearControls.reconstruct(U,tf;lower=d.u_lb,upper=d.u_ub)
-    (;X,U,P=r.P,S=r.S,control,tf)
+    (;X,U,P=get(r,:P,nothing),S=get(r,:S,nothing),control,tf)
 end
 
 end

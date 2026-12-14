@@ -21,7 +21,6 @@ scales_S(::ReducedEngine) = Float64[]
 function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, eval_on=:auto,
         codegen=:auto, eltype=nothing, engine=nothing, verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
-    p isa SOFFCProblem || throw(ArgumentError("method=:reduced_kkt requires SOFFCProblem"))
     _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     policy = Midpoint.check_gain_policy(p,
         something(gain_policy, engine isa ReducedEngine ? engine.gain_policy : :explicit))
@@ -35,7 +34,7 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
     end
     d = p.data
     _check_observation(p,d.x0,0.,_pnum(d))
-    det = DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
+    det = p isa DetProblem ? p : DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
     b = Engine(det;verbose,use_cache,cache_dir)
     n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
@@ -98,10 +97,12 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,warm=nothing,warm_start=nothing,
         mu_init=nothing,tol=1e-8,autoscale=false,nlp_scaling=false,
-        discretization=:implicit_midpoint,hessian=:sr1,kwargs...)
-    discretization === :implicit_midpoint && hessian === :sr1 || throw(ArgumentError(
-        "reduced KKT currently supports discretization=:implicit_midpoint and hessian=:sr1"))
-    nlp_scaling && throw(ArgumentError("reduced SR1 requires nlp_scaling=false"))
+        discretization=:implicit_midpoint,hessian=nothing,kwargs...)
+    discretization === :implicit_midpoint || throw(ArgumentError("reduced KKT requires :implicit_midpoint"))
+    expected = e.prob isa DetProblem ? :exact : :sr1
+    something(hessian,expected) === expected || throw(ArgumentError(
+        "reduced $(kind_of(e.prob)) requires hessian=:$expected"))
+    nlp_scaling && throw(ArgumentError("reduced KKT requires nlp_scaling=false"))
     for (name,g) in (("P_guess",P_guess),("S_guess",S_guess),("Σ_guess",Σ_guess))
         isnothing(g) || _spread(g,_np(e.nx),e.M+1,name)
     end
@@ -150,14 +151,16 @@ function resolve!(e::ReducedEngine;warm=true,warm_barrier=true,x0=nothing,
     isnothing(ca) && error("call solve before resolve!")
     a = ca.a
     a.nominal.sync!()
-    copyto!(a.w.r.P[1],e.P0)
-    for (i,p) in enumerate(values(params(e)))
-        for z in a.w.r.z
-            z[a.k.nv+1+i] = p
+    if !isnothing(a.w)
+        copyto!(a.w.r.P[1],e.P0)
+        for (i,p) in enumerate(values(params(e)))
+            for z in a.w.r.z
+                z[a.k.nv+1+i] = p
+            end
+            a.w.r.terminal[e.nx+1+i] = p
         end
-        a.w.r.terminal[e.nx+1+i] = p
+        a.invalidate!()
     end
-    a.invalidate!()
     ca.reset!()
     _resolve!(e;warm,warm_barrier,x0,check_psd,check_weights)
 end
@@ -211,10 +214,13 @@ end
 function _reduced_trajectory(a,r,X,U,tf)
     e = a.e
     d = e.prob.data
-    nodes = copy(a.w.r.grid.edge)
+    nodes = isnothing(a.w) ? collect(1:e.M+1) : copy(a.w.r.grid.edge)
     tx = collect(range(0.,tf;length=e.M+1))
     u = Midpoint.LinearControls.reconstruct(U,tf;lower=d.u_lb,upper=d.u_ub)
     tu = u.t[2:end-1]
+    xsignal = TrajectorySignal(tx,X)
+    usignal = TrajectorySignal(tu,U;knots=u)
+    isnothing(a.w) && return ReducedTrajectory(xsignal,usignal,nothing,nothing,nothing,nothing,nodes)
     # The free-time oracle integrates on [0,1]. Return physical time for
     # every signal and use identical knot values at coincident samples.
     tm = Vector{Float64}(undef,last(nodes))
@@ -224,8 +230,9 @@ function _reduced_trajectory(a,r,X,U,tf)
         iseven(hi-lo) && (tm[(lo+hi)÷2] = tu[i])
     end
     moment(A) = TrajectorySignal(tm,_pack_nodes(A);nx=e.nx)
+    a.k.openloop && return ReducedTrajectory(xsignal,usignal,moment(r.allP),nothing,nothing,nothing,nodes)
     Σ = hasproperty(r,:allΣ) ? r.allΣ : Midpoint.estimate_snapshot(a.w)
-    ReducedTrajectory(TrajectorySignal(tx,X),TrajectorySignal(tu,U;knots=u),
+    ReducedTrajectory(xsignal,usignal,
         moment(r.allP),hasproperty(r,:allS) ? moment(r.allS) : nothing,
         moment(Σ),_gain_signal(a,r,tx,tu,tm),nodes)
 end
@@ -233,14 +240,15 @@ end
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
     X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
-    r = a.evaluate(st.solution)
+    r = isnothing(a.w) ? nothing : a.evaluate(st.solution)
     tf = e.nominal.oclk == 0 ? e.prob.data.T : st.solution[e.nominal.oclk+1]
     tr = _reduced_trajectory(a,r,X,U,tf)
-    P = tr.P.values[:,tr.nodes]
+    P = isnothing(tr.P) ? zeros(0,0) : tr.P.values[:,tr.nodes]
     if _covariance(e.prob)
         S,Σ,L = zeros(0,0),tr.Σ.values[:,tr.nodes],r.L
     else
-        S,Σ,L = tr.S.values[:,tr.nodes],zeros(0,0),zeros(0,0,0)
+        S = isnothing(tr.S) ? zeros(0,0) : tr.S.values[:,tr.nodes]
+        Σ,L = zeros(0,0),zeros(0,0,0)
     end
     sol = Solution{typeof(e)}(e,X,U,P,S,tf,st.objective,Symbol(st.status),
                              st.iter,t,st,params(e),Σ,L,tr)
@@ -250,6 +258,7 @@ end
 _eltype(::ReducedEngine) = Float64
 
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
+    _hasW(s.engine.prob) || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))
     _covariance(s.engine.prob) && return (;s.L,s.Σ)
     tr = s.nlp
     L = stack(tr.L,tr.u.t)

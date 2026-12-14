@@ -156,16 +156,25 @@ the moment increments at O(nx³) per stage. The inner solver uses a
 block-tridiagonal factorization. Other CPU configurations use MUMPS.
 See [The structured solver](@ref).
 
-For an SOFFC problem on the CPU, try the experimental
-`method = :reduced_kkt` to integrate the moments inside the objective instead.
+The experimental `method=:reduced_kkt` works on Float64 CPU models.
+A single midpoint grid can carry the initial guess from Det through SOOC
+to SOFFC. Each solve can also start independently.
 
 ```julia
-initial = solve(det)
-s = solve(soffc; method=:reduced_kkt, guess=initial, tol=1e-8)
+method = :reduced_kkt
+initial = solve(det; method)
+openloop = solve(sooc; method, guess=initial)
+s = solve(soffc; method, guess=openloop, tol=1e-8)
 x, u = states(s), controls(s)
 P = psdstates_cov(s)
 L, Σ = feedback_gain_cov(s)
 ```
+
+Det uses `hessian=:exact` and has no moment integration or secant history.
+SOOC propagates P forward and runs a single backward adjoint for the
+gradient. The optimizer sees the same variables and constraints as Det.
+Both support free final time. In `nominal_grid` and `sol.nlp`, Det exposes
+x and u, SOOC also exposes P, and unavailable signals are `nothing`.
 
 The nominal dynamics use implicit midpoint. There are N state nodes and
 N−1 controls at interval midpoints. A mass matrix may add derivative
@@ -303,15 +312,13 @@ and line search options. The KKT stopping tolerance stays unchanged.
 Explicit settings override the defaults. Use `warm_start=false` to
 disable this automatic treatment.
 
-Both formulations differentiate the discretized objective by reversing the
-integration steps. The reduced Hessian is approximate. Both formulations
-reuse the moment adjoints to compute the local curvature of nonlinear
-control maps such as smooth saturation. This also covers the derivative
-maps of the diffusion for `noise_order=1`. The oracle skips this correction
-when all raw coefficients are affine in the controls. Propagating the
-moments couples controls at different times, even when the nominal
-Hessian is block diagonal. The only supported setting, `hessian=:sr1`,
-approximates the remaining curvature with positive SR1 updates.
+SOOC and SOFFC differentiate the discretized objective by reversing the
+moment integration steps. They reuse the adjoints to compute local
+curvature from control-dependent diffusion and nonlinear control maps
+such as smooth saturation. For SOFFC with `noise_order=1` this includes
+the diffusion derivatives. Propagating moments also couples controls at
+different times. The only supported setting for these stochastic problems,
+`hessian=:sr1`, approximates the remaining curvature with positive SR1 updates.
 `memory` defaults to 6. Set `memory=0` to keep only the nominal Hessian
 and local stochastic blocks.
 
@@ -340,7 +347,7 @@ factorization from the nominal dynamics and the feedback variables.
 
 | Reduced formulation | Base solver |
 |---|---|
-| Cost-to-go, fixed or free final time | `:blocktridiag` |
+| Det, SOOC or cost-to-go, fixed or free final time | `:blocktridiag` |
 | Fixed-time covariance with eliminated gains | `:blocktridiag` |
 | Fixed-time covariance with explicit gains | `:mumps` |
 
@@ -370,8 +377,7 @@ supports `warm_state`, `update_params!`, `update_boundary!` and
 `resolve!(s.engine)`. Reuse a warm state only with the same method,
 formulation, gain policy, dimensions and grid. To transfer a nominal trajectory across
 methods, use `guess=s`. The reduced method currently requires Float64,
-host evaluation and a fixed horizon for covariance. Use the full method for
-devices, deterministic problems and SOOC.
+host evaluation and a fixed horizon for covariance. Use the full method for devices.
 
 ## Reading the answer
 

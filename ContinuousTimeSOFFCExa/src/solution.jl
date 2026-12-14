@@ -20,10 +20,10 @@ end
 struct ReducedTrajectory
     x::TrajectorySignal{2}
     u::TrajectorySignal{2}
-    P::TrajectorySignal{2}
+    P::Union{Nothing,TrajectorySignal{2}}
     S::Union{Nothing,TrajectorySignal{2}}
-    Σ::TrajectorySignal{2}
-    L::TrajectorySignal{3}
+    Σ::Union{Nothing,TrajectorySignal{2}}
+    L::Union{Nothing,TrajectorySignal{3}}
     nodes::Vector{Int}
 end
 
@@ -51,7 +51,8 @@ solve, including quantities recovered by the oracle. Use [`nominal_grid`](@ref)
 to sample all available signals at the same N state nodes.
 For example, `sol.nlp.P.t` and `.values` give times and packed columns,
 and `sol.nlp.P(t)` interpolates and unpacks a matrix. The same interface
-applies to x, u, S, Σ and L. S is absent (`nothing`) for explicit covariance.
+applies to x, u, S, Σ and L. Unavailable signals are `nothing`. Det stores
+x and u, SOOC also stores P, and SOFFC with explicit gains omits S.
 The full KKT method leaves `sol.nlp` as `nothing`.
 """
 struct Solution{E}
@@ -77,7 +78,7 @@ end
 
 Return `(t, x, u, P, S, Σ, L)` at the N nominal state nodes of a reduced KKT
 solution. The last array dimension indexes time. Symmetric matrices are
-packed as in `sol.P`. Explicit covariance feedback has `S === nothing`.
+packed as in `sol.P`. Unavailable signals are `nothing`.
 
 States and moments are taken directly from the solution. Controls interpolate
 the midpoint samples, with extrapolated endpoints clipped to the control
@@ -89,8 +90,10 @@ function nominal_grid(sol::Solution)
     isnothing(nlp) && throw(ArgumentError("nominal_grid requires method=:reduced_kkt"))
     t = nlp.x.t
     S = isnothing(nlp.S) ? nothing : nlp.S.values[:,nlp.nodes]
-    Σ = nlp.Σ.values[:,nlp.nodes]
-    (;t, x=sol.x, u=stack(nlp.u,t), P=sol.P, S, Σ, L=stack(nlp.L,t))
+    P = isnothing(nlp.P) ? nothing : sol.P
+    Σ = isnothing(nlp.Σ) ? nothing : nlp.Σ.values[:,nlp.nodes]
+    L = isnothing(nlp.L) ? nothing : stack(nlp.L,t)
+    (;t, x=sol.x, u=stack(nlp.u,t), P, S, Σ, L)
 end
 
 Solution{E}(e::E,x,u,P,S,tf,obj,status,iter,time,stats,p,Σ,L) where E =

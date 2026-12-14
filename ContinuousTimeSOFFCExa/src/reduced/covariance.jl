@@ -270,11 +270,7 @@ function cov_pullback!(out,k,c,z,maps,work,channels=nothing)
     reverse_mass!(2,c.A)
     reverse_mass!(3,c.B)
     reverse_mass!(4,c.G)
-    fill!(out,0.)
-    for i in eachindex(nz)
-        col = k.cols[i]
-        col<=k.nv && (out[col] += nz[i]*work.raw[k.idx[k.rows[i]]])
-    end
+    contract_jacobian!(out,work,k)
 end
 
 function cov_forward!(e,k,w,v,L,Σ,tape,ws)

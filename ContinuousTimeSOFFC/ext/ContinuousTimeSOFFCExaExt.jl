@@ -155,18 +155,25 @@ end
 
 _covariance(prob) = prob isa CTE.SOFFCProblem && prob.formulation === :covariance
 
-# The start of a `:covariance` solve.  The generic guess (x, u, P, S) is given to Exa as
-# one guess, from which it rolls Σ and the gains L forward (the Riccati gains of S, an
-# exact start under noise_order = 0; under noise_order = 1 Exa replaces them by the best
-# gains for that mean, `gain_start = :auto`).  Without S (a previous :covariance
-# solution, whose S is zero), complete_guess along (x, u).
-function _exa_guess(prob, guess)
-    _covariance(prob) || return guess
-    x, u = guess[:x_guess], guess[:u_guess]
-    P, S = get(guess, :P_guess, nothing), get(guess, :S_guess, nothing)
-    g = P === nothing || S === nothing || all(iszero, S) ? CTE.complete_guess(prob, x, u) :
-        (; x, u, P, S)
-    return (; guess=g)
+# Retain the native midpoint samples and the physical horizon on transfer.
+# Only full KKT needs initial values for the moment variables.
+function _exa_guess(prob, ini, u, reduced)
+    x = ini.x
+    reduced && return (;guess=(;x,u,tf=ini.t[end]))
+    guess = (;x_guess=x, u_guess=u)
+    prob isa CTE.DetProblem && return guess
+    if _covariance(prob)
+        # Explicit covariance solutions have a zero placeholder for S.
+        P,S = ini.p,ini.s
+        g = isnothing(P) || isnothing(S) || all(iszero,S) ?
+            CTE.complete_guess(prob,x,u) : (;x,u,P,S)
+        return (;guess=g)
+    end
+    isnothing(ini.p) || (guess = merge(guess,(;P_guess=ini.p)))
+    if prob isa CTE.SOFFCProblem && !isnothing(ini.s)
+        guess = merge(guess,(;S_guess=ini.s))
+    end
+    guess
 end
 
 #---------------------------------------#
@@ -177,7 +184,7 @@ end
     _check_common(cfg, opts; chol)
 
 Reject the options ExaBackend cannot honour and warn (once) about the ones it
-ignores. `cfg` is the `Sooc` or `Soffc` being solved.
+ignores.
 """
 function _check_common(cfg, opts::SolveOptions; chol)
     b = cfg.backend
@@ -198,6 +205,8 @@ _solved(sol) = sol.status === :SOLVE_SUCCEEDED
 # Store the primal-dual restart beside the saved solution unless
 # ExaBackend(kwargs = (; warm_state = false)) disables it.
 _warm_path(cfg) = get_filename(cfg) * ".warm"
+_use_warm(cfg) = get(cfg.backend.kwargs, :warm_state, true) !== false &&
+    (!(cfg isa Det) || cfg.discretization === :implicit_midpoint)
 
 # The SOFFC model a warm state belongs to (a :covariance noise-0 and noise-1 NLP have the
 # same size, but not the same optimum)
@@ -205,7 +214,7 @@ _form(prob) = prob isa CTE.SOFFCProblem ? (prob.formulation, prob.noise_order, p
 _form(b::ExaBackend) = (b.formulation, b.noise_order, b.cross_terms)
 
 function _save_warm(cfg, sol)
-    isdefined(CTE, :warm_state) || return nothing
+    _use_warm(cfg) || return nothing
     try
         CTE.Serialization.serialize(_warm_path(cfg),
             (version=2, ws=CTE.warm_state(sol), x=Matrix(sol.x), u=Matrix(sol.u),
@@ -221,8 +230,8 @@ function _save_warm(cfg, sol)
 end
 
 # The saved warm state, if the guess about to be used is the solution it belongs to.
-function _load_warm(cfg, b::ExaBackend, guess)
-    get(b.kwargs, :warm_state, true) === false && return nothing
+function _load_warm(cfg, b::ExaBackend, xg, ug)
+    _use_warm(cfg) || return nothing
     f = _warm_path(cfg)
     isfile(f) || return nothing
     d = try
@@ -242,14 +251,12 @@ function _load_warm(cfg, b::ExaBackend, guess)
             (b.cross_terms || cfg.fun.user_fun.N_fun === nothing)
         (form == _form(b) || legacy_match) || return nothing
     end
-    xg, ug = get(guess, :x_guess, nothing), get(guess, :u_guess, nothing)
-    (xg === nothing || ug === nothing) && return nothing
     same(a, c) = size(a) == size(c) && isapprox(a, c; rtol=1e-8, atol=1e-10)
     same(xg, d.x) || return nothing
     # A reduced solution carries the optimized midpoints in memory. A
     # generic JLD2 trajectory carries the corresponding node controls.
     nodes = get(d, :node_u, nothing)
-    (same(ug, d.u) || (!isnothing(nodes) && same(ug, _stage_controls(cfg, nodes)))) ||
+    (same(ug, d.u) || (!isnothing(nodes) && same(ug, _midpoint_controls(nodes)))) ||
         return nothing
     return (;warm=d.ws, substeps=get(d, :substeps, nothing))
 end
@@ -259,19 +266,19 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
     # default) is left to Exa, which then applies its own warm-start barrier.
     barrier = opts.mu_adaptive ?
               (barrier=MadNLP.QualityFunctionUpdate(mu_init=opts.warm_start ? 1e-8 : 1e-2),) : (;)
-    method = prob isa CTE.SOFFCProblem ? _exa_method(b) : :full_kkt
+    method = _exa_method(b)
     reduced = method === :reduced_kkt
     extra = Base.structdiff(b.kwargs, (;warm_state=nothing, fast_completion=nothing,
         method=nothing, gain_policy=nothing))
     if reduced
         if get(extra, :nlp_scaling, opts.nlp_scaling)
-            @warn "Reduced KKT uses SR1 and requires nlp_scaling=false. Disabling NLP scaling." maxlog=1
+            @warn "Reduced KKT requires nlp_scaling=false. Disabling NLP scaling." maxlog=1
         end
-        extra = merge(extra, (;gain_policy=_exa_policy(b), nlp_scaling=false))
-    elseif !(prob isa CTE.SOFFCProblem) && _exa_method(b) === :reduced_kkt
-        # The same backend can initialize SOFFC from Det or SOOC.
-        extra = Base.structdiff(extra, (;substeps=nothing, memory=nothing, L_guess=nothing,
-            L_lb=nothing, L_ub=nothing, hessian=nothing, discretization=nothing))
+        if !(prob isa CTE.SOFFCProblem)
+            extra = Base.structdiff(extra, (;L_guess=nothing, L_lb=nothing, L_ub=nothing))
+        end
+        policy = prob isa CTE.SOFFCProblem ? _exa_policy(b) : :explicit
+        extra = merge(extra, (;gain_policy=policy, nlp_scaling=false))
     end
     sol = CTE.solve(prob; method, backend=b.device, eval_on=b.eval_on, eltype=b.eltype,
         linear_solver=b.linear_solver, autoscale=autoscale,
@@ -290,26 +297,20 @@ end
 function _exa_key(kind, data, fun, b::ExaBackend, opts::SolveOptions, autoscale)
     fixed = Tuple(getfield(data, f) for f in fieldnames(typeof(data)) if f ∉ (:x0, :P0, :params))
     pnames = data.params === nothing ? () : keys(data.params)
-    # Both scaling flags are inactive for reduced SR1. A shared set of
+    # Both scaling flags are inactive for reduced KKT. A shared set of
     # solve! options must not force a rebuild when only those flags change.
-    reduced = kind === :soffc && _exa_method(b) === :reduced_kkt
+    reduced = _exa_method(b) === :reduced_kkt
     scaling = reduced ? nothing : (autoscale, opts.nlp_scaling)
     sopts = (opts.tol, opts.max_iter, opts.print_iter, opts.mu_adaptive, scaling)
     return (kind, objectid(fun), b, sopts, pnames, fixed)
 end
 
-"""
-    _exa_run!(cfg, kind, b, opts; autoscale=false, guess...) -> CTE.Solution
-
-Solve `cfg` (a `Det`, `Sooc` or `Soffc`) with Exa. With `opts.iterative` and a
-cached engine built for the same structure, update its parameters and initial
-condition and `resolve!` from the previous solution; otherwise build and solve
-from `guess`, and cache the new engine in `cfg.engine`.
-"""
-function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autoscale=false, guess...)
-    xg = get(guess, :x_guess, nothing)
+# Iterative solves can update the cached engine without rebuilding a guess.
+function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autoscale=false)
+    prev = opts.iterative && !isnan(cfg.cost) && size(cfg.sol.x,2) == cfg.ocp.dim.N
+    ini = prev ? cfg.sol : cfg.ini
     prob = _exa_problem(kind, cfg.ocp, cfg.fun, cfg.problem_name;
-        x0_fill=xg === nothing ? nothing : xg[:, 1],
+        x0_fill=ini.x[:,1],
         (kind === :soffc ? (; b.formulation, b.noise_order, b.cross_terms) : (;))...)
     d = prob.data
     key = _exa_key(kind, d, cfg.fun, b, opts, autoscale)
@@ -324,15 +325,10 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     else
         opts.iterative && c !== nothing &&
             @info "ExaBackend: structure or solver options changed since the last solve; rebuilding."
-        # from the saved solution: with its saved multipliers and barrier, if any
-        ws = kind === :det ? nothing : _load_warm(cfg, b, guess)
         reduced = cfg.discretization === :implicit_midpoint
-        if reduced
-            # Preserve the physical final time on free-time transfers.
-            guess = (;guess=(;x=guess[:x_guess], u=guess[:u_guess], tf=guess[:tf_guess]))
-        else
-            guess = _exa_guess(prob, guess)
-        end
+        u = reduced ? _midpoint_controls(ini) : _to_exa_u(ini.u)
+        ws = _load_warm(cfg, b, ini.x, u)
+        guess = _exa_guess(prob, ini, u, reduced)
         sol = nothing
         if ws !== nothing
             sol = try
@@ -356,61 +352,55 @@ end
 # :euler_implicit; Exa's are stage-indexed (nu×(N-1)), column t acting at node t+1.
 _to_exa_u(u) = u[:, 2:end]
 _from_exa_u(U) = hcat(U[:, 1], U)
-_stage_controls(cfg, u) = cfg.discretization === :implicit_midpoint ?
-    (u[:,1:end-1] + u[:,2:end])/2 : _to_exa_u(u)
+_midpoint_controls(u::AbstractMatrix) = @views (u[:,1:end-1] .+ u[:,2:end]) ./ 2
+_midpoint_controls(ini::ContinuousTimeSOFFC.Iniguess) =
+    isnothing(ini.u_mid) ? _midpoint_controls(ini.u) : ini.u_mid
+_midpoint_controls(sol::ContinuousTimeSOFFC.AbstractSolution) = sol.nlp.u.values
 
-# The wrapper already stores the node table. Keep the same names and
-# availability conventions as nominal_grid(::CTE.Solution).
-function CTE.nominal_grid(sol::ContinuousTimeSOFFC.SoffcSolution)
-    isnothing(sol.nlp) && throw(ArgumentError("nominal_grid requires method=:reduced_kkt"))
-    (;sol.t, sol.x, sol.u, P=sol.p, S=isnothing(sol.nlp.S) ? nothing : sol.s,
-        Σ=sol.σ, L=stack(sol.nlp.L, sol.t))
+# The wrapper already stores the node table. Mirror nominal_grid(::CTE.Solution).
+function CTE.nominal_grid(sol::Union{DetSolution,SoocSolution,ContinuousTimeSOFFC.SoffcSolution})
+    nlp = sol.nlp
+    isnothing(nlp) && throw(ArgumentError("nominal_grid requires method=:reduced_kkt"))
+    P = isnothing(nlp.P) ? nothing : sol.p
+    S = isnothing(nlp.S) ? nothing : sol.s
+    Σ = isnothing(nlp.Σ) ? nothing : sol.σ
+    L = isnothing(nlp.L) ? nothing : stack(nlp.L,sol.t)
+    (;sol.t,sol.x,sol.u,P,S,Σ,L)
 end
 
-#---------------------------------------#
-#------------- Det / SOOC -------------#
-#---------------------------------------#
-
-function ContinuousTimeSOFFC._solve_det!(det::Det, b::ExaBackend, opts::SolveOptions)
-    (; ocp) = det
-    (; N) = ocp.dim
-    _check_common(det, opts; chol=false)
-
-    x0, u0 = opts.iterative && !isnan(det.cost) && size(det.sol.x, 2) == N ?
-             (det.sol.x, det.sol.u) : (det.ini.x, det.ini.u)
-    sol = _exa_run!(det, :det, b, opts; x_guess=x0, u_guess=_to_exa_u(u0))
-
-    xopt, uopt, tsopt = sol.x, _from_exa_u(sol.u), collect(CTE.times(sol))
-    _solved(sol) && opts.save_inifile && saveload(get_filename(det); xopt, uopt, tsopt)
-    det.sol = DetSolution(xopt, uopt, tsopt, CTE.final_time(sol))
-    det.solved = _solved(sol)
-    compute_cost!(det)
-    return nothing
-end
-
-function ContinuousTimeSOFFC._solve_sooc!(sooc::Sooc, b::ExaBackend, opts::SolveOptions;
-    chol::Bool=false, autoscale=:auto)
-
-    (; ocp) = sooc
-    (; N) = ocp.dim
-    _check_common(sooc, opts; chol)
-
-    x0, u0, p0 = opts.iterative && !isnan(sooc.cost) && size(sooc.sol.x, 2) == N ?
-                 (sooc.sol.x, sooc.sol.u, sooc.sol.p) :
-                 (sooc.ini.x, sooc.ini.u, sooc.ini.p)
-    sol = _exa_run!(sooc, :sooc, b, opts; autoscale, x_guess=x0, u_guess=_to_exa_u(u0), P_guess=p0)
-
-    xopt, popt, uopt, tsopt = sol.x, sol.P, _from_exa_u(sol.u), collect(CTE.times(sol))
-    if _solved(sol) && opts.save_inifile
-        check_psd(popt) || (popt = fix_psd_cols(popt))
-        saveload(get_filename(sooc); xopt, uopt, tsopt, popt)
-        _save_warm(sooc, sol)
+function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
+    _check_common(cfg,opts;chol)
+    kind = cfg isa Det ? :det : :sooc
+    sol = _exa_run!(cfg,kind,b,opts;autoscale)
+    reduced = !isnothing(sol.nlp)
+    xopt,tsopt = sol.x,collect(CTE.times(sol))
+    uopt = reduced ? CTE.nominal_grid(sol).u : _from_exa_u(sol.u)
+    cfg.solved = _solved(sol)
+    save = cfg.solved && opts.save_inifile
+    if cfg isa Det
+        cfg.sol = DetSolution(xopt,uopt,tsopt,sol.tf,sol.nlp)
+        save && saveload(get_filename(cfg);xopt,uopt,tsopt)
+    else
+        popt = sol.P
+        if save
+            check_psd(popt) || (popt = fix_psd_cols(popt))
+            saveload(get_filename(cfg);xopt,uopt,popt,tsopt)
+        end
+        cfg.sol = SoocSolution(xopt,uopt,popt,tsopt,sol.tf,sol.nlp)
     end
-    sooc.sol = SoocSolution(xopt, uopt, popt, tsopt, CTE.final_time(sol))
-    sooc.solved = _solved(sol)
-    compute_cost!(sooc)
-    return nothing
+    save && _save_warm(cfg,sol)
+    if reduced
+        cfg.cost = sol.objective
+    else
+        compute_cost!(cfg)
+    end
+    nothing
 end
+
+ContinuousTimeSOFFC._solve_det!(det::Det,b::ExaBackend,opts::SolveOptions) =
+    _solve_openloop!(det,b,opts)
+ContinuousTimeSOFFC._solve_sooc!(sooc::Sooc,b::ExaBackend,opts::SolveOptions;
+    chol::Bool=false,autoscale=:auto) = _solve_openloop!(sooc,b,opts;chol,autoscale)
 
 #---------------------------------------#
 #---------------- SOFFC ----------------#
@@ -488,25 +478,10 @@ end
 
 function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOptions; chol, autoscale)
 
-    (; ocp) = soffc
-    (; N) = ocp.dim
     _check_common(soffc, opts; chol)
     _chance_any(soffc.chance_bounds) && error("ExaBackend does not support chance_bounds yet.")
 
-    prev = opts.iterative && !isnan(soffc.cost) && size(soffc.sol.x, 2) == N
-    ini = prev ? soffc.sol : soffc.ini
-    if soffc.discretization === :implicit_midpoint
-        mid = prev ? ini.nlp.u.values : ini.u_mid
-        U = isnothing(mid) ? _stage_controls(soffc, ini.u) : mid
-        guess = (x_guess=ini.x, u_guess=U, tf_guess=ini.t[end])
-    else
-        guess = (x_guess=ini.x, u_guess=_to_exa_u(ini.u))
-        isnothing(ini.p) || (guess = merge(guess, (P_guess=ini.p,)))
-        isnothing(ini.s) || (guess = merge(guess, (S_guess=ini.s,)))
-    end
-
-    sol = _exa_run!(soffc, :soffc, b, opts; autoscale, guess...)
-
+    sol = _exa_run!(soffc, :soffc, b, opts; autoscale)
     grid = isnothing(sol.nlp) ? nothing : CTE.nominal_grid(sol)
     xopt = sol.x
     uopt = isnothing(grid) ? _from_exa_u(sol.u) : grid.u

@@ -12,22 +12,26 @@ function workspace(e,k,P0,weight,counts)
     parent = [i for i in 1:e.M for j in 1:counts[i]]
     N = length(parent)
     function node()
-        c = (;fac=lu_storage(n),A=zeros(n,n),B=zeros(n,m),G=zeros(n,nw),
-            WC=zeros(ny,n),BR=zeros(n,m),H=zeros(k.sizes[6]),Q=zeros(n,n),
-            D=zeros(n,n),V=zeros(n,n),L=zeros(n,n),C=zeros(ny,n),R=zeros(m,m),
+        common = (;fac=lu_storage(n),A=zeros(n,n),G=zeros(n,nw),
+                  Q=zeros(n,n),D=zeros(n,n),V=zeros(n,n))
+        k.openloop && return (;c=common,fp=flow_storage(n))
+        c = (;common...,B=zeros(n,m),
+            WC=zeros(ny,n),BR=zeros(n,m),H=zeros(k.sizes[6]),
+            L=zeros(n,n),C=zeros(ny,n),R=zeros(m,m),
             N=zeros(n,m),Ac=zeros(n,n),Qc=zeros(n,n))
         (;c,fp=flow_storage(n),fs=flow_storage(n))
     end
     # All subdivisions of one interval share the frozen coefficients.
     nodes = [node() for _ in 1:e.M][parent]
     mats(count) = [zeros(n,n) for _ in 1:count]
-    allP,allS = mats(N+1),mats(N+1)
+    ns = k.openloop ? 0 : N
+    allP,allS = mats(N+1),mats(ns+1) # SOOC needs only the terminal weight
     copyto!(allP[1],P0)
     weight isa AbstractMatrix && copyto!(allS[end],weight)
     par = collect(Float64, values(CT.params(e)))
     z = [[zeros(k.nv);e.dtau*(i-0.5);par;zeros(k.noise ? n*nw : 0)] for i in 1:e.M]
-    r = (;allP,allS,P=allP[grid.edge],S=allS[grid.edge],
-        U=[lu_storage(n) for _ in 1:N],V=[lu_storage(n) for _ in 1:N],
+    r = (;allP,allS,P=allP[grid.edge],S=k.openloop ? nothing : allS[grid.edge],
+        U=[lu_storage(n) for _ in 1:(k.openloop ? e.M : N)],V=[lu_storage(n) for _ in 1:ns],
         nodes,z,dt=grid.dt[parent],grid,
         terminal_nz=zeros(weight isa AbstractMatrix ? 0 : length(weight.rows)),
         terminal=[zeros(n);e.prob.data.T;par],weight)
@@ -41,7 +45,7 @@ function workspace(e,k,P0,weight,counts)
           weights=ntuple(_->zeros(n,n),6),adj=ntuple(_->zeros(n,n),5),x=zeros(n,n),y=zeros(n,n))
     end
     nch = min(e.M,Threads.nthreads())
-    (;r,seq=mats(6),lp=mats(N),ls=mats(N),
+    (;r,seq=mats(k.openloop ? 1 : 6),lp=mats(N),ls=mats(ns),
       chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
 end
 
@@ -86,11 +90,19 @@ function step!(Y,fac,f,X)
     U,E = fac.factors,f.E
     @views begin
         copyto!(U,E[1:n,1:n])
-        copyto!(Y,E[n+1:end,1:n])
         mul!(U,E[1:n,n+1:end],X,1.,1.)
+    end
+    graph_step!(Y,factor!(fac),E,X)
+end
+
+# SOOC reuses the factored denominator for every substep of an interval.
+function graph_step!(Y,fac,E,X)
+    n = size(X,1)
+    @views begin
+        copyto!(Y,E[n+1:end,1:n])
         mul!(Y,E[n+1:end,n+1:end],X,1.,1.)
     end
-    sym!(rdiv!(Y,factor!(fac)))
+    sym!(rdiv!(Y,fac))
 end
 
 # The two chains have no cross-dependence until the running cost or
@@ -158,19 +170,20 @@ function refresh_node!(node,work,k,z,h;regulator=true)
     M,J,F,N,C,H,Q,R = work.blocks
     fill!(work.raw,0.)
     k.values!(view(work.raw,k.idx),z)
-    copyto!(c.C,C)
-    copyto!(c.R,R)
-    k.cross && copyto!(c.N,work.blocks[9])
     copyto!(c.fac.factors,M)
     factor!(c.fac)
     ldiv!(c.fac,copyto!(c.A,J))
-    ldiv!(c.fac,copyto!(c.B,F))
     ldiv!(c.fac,copyto!(c.G,N))
     copyto!(c.Q,Q)
+    mul!(c.V,c.G,c.G')
+    k.openloop && return refresh_flow!(node.fp,h,c.A,c.D,c.V)
+    ldiv!(c.fac,copyto!(c.B,F))
+    copyto!(c.C,C)
+    copyto!(c.R,R)
+    k.cross && copyto!(c.N,work.blocks[9])
     copyto!(c.H,H)
     mul!(work.sensor,H,H')
     ldiv!(cholesky!(Symmetric(work.sensor)),copyto!(c.WC,C))
-    mul!(c.V,c.G,c.G')
     regulator || return
     transpose!(work.BT,c.B)
     ldiv!(cholesky!(Symmetric(R)),work.BT)
@@ -223,7 +236,7 @@ function refresh!(w,e,k,v)
             refresh_node!(r.nodes[r.grid.edge[i]],work,k,r.z[i],r.grid.dt[i])
         end
     end
-    propagate!(w)
+    k.openloop ? openloop_cost!(w) : propagate!(w)
 end
 
 # Estimate the local integrated cost with the same incoming moments.
@@ -258,12 +271,15 @@ function select_grid(r,e,cost)
     h = e.dtau
     floor = abs(cost)/e.M
     sub = ones(Int,e.M)
+    openloop = isnothing(r.S)
     Threads.@threads for i in 1:e.M
         c = r.nodes[i].c
-        old = h*running(c,r.P[i],r.P[i+1],r.S[i],r.S[i+1])
+        old = openloop ? h*openloop_running(c,r.P[i],r.P[i+1]) :
+              h*running(c,r.P[i],r.P[i+1],r.S[i],r.S[i+1])
         m = 1
         while m < 32
-            new = local_integral(c,r.P[i],r.S[i+1],h,2m)
+            new = openloop ? openloop_integral(c,r.P[i],h,2m) :
+                  local_integral(c,r.P[i],r.S[i+1],h,2m)
             abs(new-old) <= 0.005*(abs(new)+floor) && break
             old = new
             m *= 2

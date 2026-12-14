@@ -28,7 +28,11 @@ function value!(out,c,t)
     out .= (1-w).*selectdim(c.U,d,j) .+ w.*selectdim(c.U,d,j+1)
 end
 
-value(c,t) = value!(similar(c.U,size(c.U)[1:end-1]),c,t)
+function value(c,t)
+    # Adaptive ODE solvers differentiate the interpolated control in time.
+    T = promote_type(eltype(c.U),typeof(t))
+    value!(similar(c.U,T,size(c.U)[1:end-1]),c,t)
+end
 
 # Two Gauss points integrate the squared difference exactly on each span.
 # Interior points avoid choosing the wrong limit at a feedback jump.

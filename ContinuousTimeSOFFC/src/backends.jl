@@ -65,7 +65,7 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `method` | SOFFC uses implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Det and SOOC always use full KKT, so one backend can serve both initialization and optimization. |
+| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
 | `gain_policy` | Reduced covariance uses `:explicit` for one gain per interval or `:eliminated` for unbounded Riccati feedback. |
 | `linear_solver` | The default `:auto` delegates to ContinuousTimeSOFFCExa. Standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
@@ -198,14 +198,12 @@ end
     _discretization(backend) -> Symbol
 
 Time discretization a backend solves on: `b.discretization` for `JuMPBackend`,
-Exa uses midpoint for reduced SOFFC and implicit Euler otherwise.
+Exa uses midpoint for reduced KKT and implicit Euler otherwise.
 """
 _discretization(b::JuMPBackend) = b.discretization
 _exa_method(b::ExaBackend) = get(b.kwargs, :method, b.method)
 _exa_policy(b::ExaBackend) = get(b.kwargs, :gain_policy, b.gain_policy)
 _discretization(b::ExaBackend) = _exa_method(b) === :reduced_kkt ? :implicit_midpoint : :euler_implicit
-_discretization(b::AbstractBackend, soffc::Bool) = _discretization(b)
-_discretization(b::ExaBackend, soffc::Bool) = soffc ? _discretization(b) : :euler_implicit
 _default_autoscale(::AbstractBackend) = false
 _default_autoscale(::ExaBackend) = :auto
 _discretization(::AbstractBackend) = :euler_implicit

@@ -66,7 +66,7 @@ MN.is_supported(::Type{Solver}, ::Type{Float64}) = true
 MN.inertia(B::Solver) = MN.inertia(B.base)
 MN.is_inertia(::Solver) = true
 MN.improve!(::Solver) = false
-MN.introduce(B::Solver) = MN.introduce(B.base)*" with positive SR1 correction"
+MN.introduce(B::Solver) = MN.introduce(B.base)
 function base_solve!(base,x)
     if !(base isa CT.AbstractBlockTridiagSolver) && !(x isa Vector)
         copyto!(x,MN.solve_linear_system!(base,Vector(x)))
@@ -144,16 +144,30 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
+    isnothing(a.w) && (memory = 0) # The deterministic midpoint Hessian is exact.
     n = length(a.meta.x0)
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag does not support explicit feedback gains"))
     layout = block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
+    e = a.e
+    solver = Ref{Solver}()
+    callbacks,reset! = iszero(memory) ? (a.cb,Returns(nothing)) : secant_callbacks(a,solver,n,memory)
+    m = model(e,callbacks,a.meta)
+    ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
+        general_chain=!local_midpoint(e),sr1_memory=memory,
+        intermediate_callback=RoundoffFilter.Guard(),
+        nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
+        tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
+    solver[] = ips.kkt.linear_solver
+    (;solver=ips,model=m,last=nothing,reset!,a)
+end
+
+function secant_callbacks(a,solver,n,memory)
     # Save the stochastic gradient. Only form secants at Hessian evaluations.
-    e,cb,nominal = a.e,a.cb,a.nominal
+    cb,nominal = a.cb,a.nominal
     g,nom = zeros(n),zeros(n)
     lastg,lastx,at = similar(g),fill(NaN,n),fill(NaN,n)
-    solver = Ref{Solver}()
     history = Tuple{Vector{Float64},Vector{Float64}}[]
     basis = Matrix{Float64}(undef,n,memory)
     projection = zeros(memory)
@@ -202,18 +216,10 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
         copyto!(lastg,g)
         out
     end
-    callbacks = iszero(memory) ? cb : merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!)))
-    m = model(e,callbacks,a.meta)
-    ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
-        general_chain=!local_midpoint(e),sr1_memory=memory,
-        intermediate_callback=RoundoffFilter.Guard(),
-        nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
-        tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
-    solver[] = ips.kkt.linear_solver
     function reset!()
         empty!(history)
         lastx[1] = at[1] = NaN
         solver[].U = view(basis,:,1:0)
     end
-    (;solver=ips,model=m,last=nothing,reset!,a)
+    merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!))),reset!
 end

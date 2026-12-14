@@ -23,10 +23,40 @@ function check_reduced()
     opts = (;print_iter=false,tol=1e-8)
     @test ExaBackend().method == :full_kkt
     @test ExaBackend(b;cross_terms=true).method == :reduced_kkt
-    det = build_det(o,f,b)
-    @test det.discretization == build_sooc(o,f,b).discretization == :euler_implicit
-    solve!(det; init=0.,opts...)
+    det = build_det(o,f,b;problem_name="midpoint_det")
+    sooc = build_sooc(o,f,b;problem_name="midpoint_sooc")
+    @test det.discretization == sooc.discretization == :implicit_midpoint
+    solve!(det; init=0.,save_inifile=true,opts...)
     @test is_solved(det)
+    @test nominal_grid(det.sol).P === nothing
+    solve!(sooc;init=det.sol,save_inifile=true,opts...)
+    @test is_solved(sooc) && isnothing(sooc.ini.p)
+    @test sooc.ini.u_mid == det.sol.nlp.u.values
+    @test sooc.cost > det.cost
+    @test nominal_grid(sooc.sol).P == sooc.sol.nlp.P.values[:,sooc.sol.nlp.nodes]
+    for prob in (det,sooc)
+        grid = nominal_grid(prob.sol)
+        @test grid.u == stack(prob.sol.nlp.u,grid.t)
+        @test isnothing(grid.S) && isnothing(grid.L) && isnothing(grid.Σ)
+        @test isfile(ext._warm_path(prob))
+        value = prob.cost
+        solve!(prob;init=:file,opts...)
+        @test is_solved(prob) && prob.cost ≈ value
+        @test prob.engine.engine.cache[].solver.cnt.k == 0
+        engine = prob.engine.engine
+        solve!(prob;iterative=true,opts...)
+        @test is_solved(prob) && prob.engine.engine === engine
+    end
+    cold = build_det(o,f,ExaBackend(b;kwargs=(;warm_state=false));problem_name="no_restart")
+    solve!(cold;init=det.sol,save_inifile=true,opts...)
+    @test is_solved(cold)
+    @test !isfile(ext._warm_path(cold))
+    tr_det = Traj(det)
+    @test isfinite(first(simulate!(tr_det,det;dt=det.sol.T/40)))
+    @test tr_det.ū[:,2:2:end] ≈ det.sol.nlp.u.values
+    tr = Traj(sooc;n=2)
+    @test isfinite(first(simulate!(tr,sooc;dt=sooc.sol.T/40)))
+    @test tr.ū[:,2:2:end] ≈ sooc.sol.nlp.u.values
     s = build_soffc(o,f,b;problem_name="reduced_wrapper")
     @test s.discretization == :implicit_midpoint
     solve!(s; init=det.sol,autoscale=true,nlp_scaling=true,save_inifile=true,opts...)
@@ -40,6 +70,11 @@ function check_reduced()
     @test grid.Σ == nlp.Σ.values[:,nlp.nodes]
     @test grid.u == stack(nlp.u,grid.t) && size(nlp.u.values)==(1,20)
     @test s.lqg.L == map(nlp.L,grid.t)
+    @test s.lqg.Σ == map(nlp.Σ,grid.t)
+    @test any(!iszero,s.lqg.Σ)
+    @test_throws ArgumentError CT.solve_discrete_Σ!(s.lqg)
+    build_iniguess(s,sooc.sol)
+    @test s.ini.u_mid == sooc.sol.nlp.u.values
     @test grid.L == stack(s.lqg.L)
     @test isfile(ext._warm_path(s))
     from_file = build_soffc(o,f,b;problem_name=s.problem_name)
@@ -89,13 +124,19 @@ function check_reduced()
     @test_throws ArgumentError solve!(s,ExaBackend(b;gain_policy=:eliminated);opts...)
     @test_throws ArgumentError solve!(s,ExaBackend(method=:bad);opts...)
     of,ff = setup(free=true)
+    for build in (build_det,build_sooc)
+        prob = build(of,ff,b)
+        solve!(prob;init=0.5,opts...)
+        @test is_solved(prob)
+        @test 0.5 <= prob.sol.T <= 4.0 && prob.sol.T == prob.sol.nlp.x.t[end]
+    end
     ft = build_soffc(of,ff,b)
     solve!(ft;init=0.5,opts...)
     @test is_solved(ft)
     @test 0.5 <= ft.sol.T <= 4.0 && ft.sol.nlp.P.t[end] == ft.sol.T
     @test_throws ArgumentError solve!(ft,ExaBackend(b;formulation=:covariance);opts...)
 end
-@testset "ExaBackend reduced SOFFC" begin
+@testset "ExaBackend reduced KKT" begin
     original = CT.DIR_REF[]
     try
         set_directories(mktempdir())

@@ -304,7 +304,10 @@ mutable struct DetSolution{TY<:Real} <: AbstractSolution
     u::Matrix{TY}
     t::Vector{TY}
     T::TY
+    nlp::Any
 end
+DetSolution(x,u,t,T) = DetSolution(x,u,t,T,nothing)
+DetSolution{TY}(x,u,t,T) where {TY<:Real} = DetSolution{TY}(x,u,t,T,nothing)
 
 """
     SoocSolution
@@ -319,7 +322,10 @@ mutable struct SoocSolution{TY<:Real} <: AbstractSolution
     p::Matrix{TY}
     t::Vector{TY}
     T::TY
+    nlp::Any
 end
+SoocSolution(x,u,p,t,T) = SoocSolution(x,u,p,t,T,nothing)
+SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothing)
 
 """
     SoffcSolution

@@ -126,8 +126,8 @@ end
 `MadNLP.solve!`.  Full KKT applies `autoscale` before the model is built.  Takes
 everything `solve` takes; unrecognised keywords are forwarded to MadNLP.
 
-For `method=:reduced_kkt`, the solver applies SR1 updates outside the sparse
-Hessian and defaults to 400 iterations. See [`solve`](@ref) for restrictions.
+For `method=:reduced_kkt`, the solver defaults to 400 iterations. Det uses
+an exact Hessian. SOOC and SOFFC apply SR1 updates outside the sparse Hessian. See [`solve`](@ref) for restrictions.
 The options below describe the default full KKT system.
 
 `linear_solver = :auto` selects `:sweeps` with automatic moment scaling for

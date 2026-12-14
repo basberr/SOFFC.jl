@@ -205,7 +205,7 @@ function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     uguess .= clamp.(uguess, ocp.set.umin, ocp.set.umax)
     xguess .= clamp.(xguess, xmin, xmax)
 
-    pguess = if with_P
+    pguess = if with_P && discretization !== :implicit_midpoint
         cov_min, cov_max = _cov_bounds(ocp)
         # Use the given covariance when present and finite
         has_valid_P = popt !== nothing && all(isfinite, popt)
@@ -228,7 +228,7 @@ function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     cguess = _eval_traj_x(C_fun, xguess, tguess, par_array, TY)
     hguess = _eval_traj_x(H_fun, xguess, tguess, par_array, TY)
 
-    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess, u_mid=same_grid ? u_mid : nothing)
+    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess, u_mid=same_grid && !isnothing(u_mid) ? copy(u_mid) : nothing)
 end
 
 # A guess trajectory must fit the problem: nu control rows, at least nx state rows
@@ -264,7 +264,8 @@ control guess `u` (scalar, tuple `(u0, uf)`, vector, or matrix; the mean
 dynamics are integrated forward from `s0`), or from a previous solution `sol`
 (`det.sol`, `sooc.sol` or `soffc.sol`). For a `Sooc` the open-loop covariance
 `ini.p` comes from `popt` (or `sooc.sol.p`) when given, else from the
-Lyapunov equation.
+Lyapunov equation. Reduced SOOC leaves `ini.p` empty and propagates the covariance
+inside the solver.
 """
 function build_iniguess(sooc::Sooc, xopt::AbstractMatrix, uopt::AbstractMatrix,
     topt::AbstractVector; popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact)
@@ -286,11 +287,18 @@ function build_iniguess(prob::Union{Det,Sooc}, uguess::_UGuess; method::Symbol=:
     build_iniguess(prob, x_mat, u_mat, tsolver; method=method)
 end
 
-build_iniguess(det::Det, sol::AbstractSolution; method::Symbol=:ode_exact) =
-    build_iniguess(det, sol.x, sol.u, sol.t; method=method)
+function _midpoint_guess!(prob,sol,method)
+    u_mid = isnothing(sol.nlp) ? nothing : sol.nlp.u.values
+    prob.ini = _openloop_iniguess(prob.ocp,prob.fun,prob.discretization,prob.colloc,
+        sol.x,sol.u,sol.t; method,with_P=false,u_mid)
+    nothing
+end
 
-build_iniguess(sooc::Sooc, sol::AbstractSolution; method::Symbol=:ode_exact) =
-    build_iniguess(sooc, sol.x, sol.u, sol.t; popt=_guess_cov(sol), method=method)
+function build_iniguess(prob::Union{Det,Sooc}, sol::AbstractSolution; method::Symbol=:ode_exact)
+    prob.discretization === :implicit_midpoint && return _midpoint_guess!(prob,sol,method)
+    prob isa Det && return build_iniguess(prob,sol.x,sol.u,sol.t;method)
+    build_iniguess(prob,sol.x,sol.u,sol.t;popt=_guess_cov(sol),method)
+end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. build_iniguess for SOFFC
@@ -305,15 +313,16 @@ Populate `soffc.ini` from a mean trajectory `(xopt, uopt, topt)`, from an
 open-loop control guess `u`, or from a previous solution `sol`. The Riccati
 quantities (P, S, K, L, Σ) are completed by an LQG solve around the trajectory
 (`build_lqg`, `solve!(lqg)`), unless given (`Kopt`, …, typically from a saved
-SOFFC file). The LQG is stored in `soffc.lqg`. Under `ExaBackend` (with default
+SOFFC file). The LQG is stored in `soffc.lqg`. Under full KKT `ExaBackend` (with default
 `fast_completion = true`), `build_iniguess(soffc, det.sol / sooc.sol)` uses Exa's
 fast Riccati completion instead and `soffc.lqg` is populated when `solve!(soffc)`
 runs (pass `ExaBackend(kwargs = (; fast_completion = false))` to run the full LQG
 solve during `build_iniguess`).
 
-From `det.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
-(`soffc.sol`) its `P`, `S` and, when present, `Σ` are reloaded as well; the gains
-still come from the LQG solve.
+Reduced KKT takes the mean trajectory and computes the moments internally.
+It preserves the optimized midpoint controls when the grids match.
+For other methods a SOFFC solution also supplies `P`, `S` and, when present,
+`Σ`. The gains still come from the LQG solve.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -329,23 +338,17 @@ function build_iniguess(soffc::Soffc,
     σopt=nothing, chance_bounds::Union{Bool,Symbol}=true,
     method::Symbol=:ode_exact)
 
-    if soffc.discretization === :implicit_midpoint
-        # The reduced oracle computes all moments from the mean.
-        soffc.ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
-            soffc.colloc, xopt, uopt, topt; method, with_P=false)
-        return nothing
-    end
-    cb = chance_bounds
-
-    # 1. Mean part (the open-loop covariance is not needed: the LQG provides P)
     ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization, soffc.colloc,
         xopt, uopt, topt; method, with_P=false)
+    if soffc.discretization === :implicit_midpoint
+        soffc.ini = ini
+        return nothing
+    end
 
-    # 2. Riccati part
     if isnothing(Kopt)
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.ocp, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
-        solve!(soffc.lqg; lqg_method=method, chance_bounds=cb, colloc=soffc.colloc)
+        solve!(soffc.lqg; lqg_method=method, chance_bounds, colloc=soffc.colloc)
         tsrc, K, L, S, P, Σ = soffc.lqg.tspan, soffc.lqg.K, soffc.lqg.L,
         vech.(soffc.lqg.S), vech.(soffc.lqg.P), vech.(soffc.lqg.Σ)
     else
@@ -374,21 +377,13 @@ function build_iniguess(soffc::Soffc, uguess::_UGuess;
     build_iniguess(soffc, x_mat, u_mat, tsolver; chance_bounds=chance_bounds, method=method)
 end
 
-build_iniguess(soffc::Soffc, sol::AbstractSolution;
-    chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact) =
-    build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds=chance_bounds, method=method)
-
-# From a SOFFC solution: x, u and the gains as above (LQG solve around x, u), then
-# the solution's own P, S and (when it has one) Σ, interpolated if the grids differ.
-function build_iniguess(soffc::Soffc, sol::SoffcSolution;
+function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
-    if soffc.discretization === :implicit_midpoint
-        u_mid = isnothing(sol.nlp) ? nothing : copy(sol.nlp.u.values)
-        soffc.ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
-            soffc.colloc, sol.x, sol.u, sol.t; method, with_P=false, u_mid)
-        return nothing
-    end
-    build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds=chance_bounds, method=method)
+    soffc.discretization === :implicit_midpoint && return _midpoint_guess!(soffc,sol,method)
+    build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method)
+    sol isa SoffcSolution || return nothing
+
+    # Keep the LQG gains and restore any available moments on the target grid.
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     cov_min, cov_max = _cov_bounds(soffc.ocp)

@@ -428,11 +428,12 @@ solved deterministic trajectory, or pass a known constant control vector as
 and parameters can also seed the covariance solve with
 `solve!(soffc; init=ctg.sol, warm_start=true)`.
 
-### Reduced SOFFC with Exa
+### Reduced KKT with Exa
 
-Load both packages and choose the method on the backend. The same backend
-works for the deterministic initial guess. Det and SOOC keep implicit Euler.
-SOFFC switches to implicit midpoint with the reduced method.
+Choose one backend to solve Det, SOOC and SOFFC on the same implicit
+midpoint grid. Det uses the exact Hessian. SOOC propagates the covariance
+and differentiates the discrete cost with a backward adjoint. Neither
+model needs feedback gains. Both support fixed and free final times.
 
 ```julia
 using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
@@ -441,8 +442,11 @@ backend = ExaBackend(method=:reduced_kkt)
 det = build_det(ocp, fun, backend)
 solve!(det; init=0.0)
 
+sooc = build_sooc(ocp, fun, backend)
+solve!(sooc; init=det.sol)
+
 ctg = build_soffc(ocp, fun, backend)
-solve!(ctg; init=det.sol, tol=1e-8)
+solve!(ctg; init=sooc.sol, tol=1e-8)
 
 feedback = ExaBackend(backend; formulation=:covariance,
                       noise_order=1, gain_policy=:eliminated)
@@ -462,11 +466,17 @@ and automatic moment scaling for stochastic problems. If you choose
 `linear_solver=:sweeps` explicitly, pass `autoscale=true` to `solve!` to
 scale moments. Reduced KKT eliminates the moments, so `autoscale` has no
 effect. Leave `nlp_scaling=false`. The wrapper warns and disables NLP
-scaling if requested for reduced SR1.
+scaling if requested for reduced KKT.
 
-The usual `ctg.sol.x`, `ctg.sol.u`, `ctg.sol.p`, `ctg.sol.s`, `ctg.sol.σ`
-and `ctg.lqg.L` all use the N state nodes. The reduced solution retains
-the original midpoint controls and the moment substeps for simulation.
+All three models retain the optimized controls in `sol.nlp.u.values`.
+Passing a solution on the same grid via `init` preserves these midpoint
+controls. The usual solution fields and `nominal_grid(sol)` give samples
+at the N state nodes. Unavailable fields such as `grid.L` for SOOC are
+`nothing`.
+
+With `save_inifile=true`, reduced solves also save a primal-dual restart
+beside the trajectory. Set `ExaBackend(backend; kwargs=(; warm_state=false))`
+to skip both reading and writing this extra file.
 
 ```julia
 grid = nominal_grid(ctg.sol)
@@ -511,7 +521,7 @@ equation uses (``t = 0`` for `:gaussradau`, ``t = T`` for
 enter the dynamics; they are pinned to their nearest collocation node.
 
 The discretization is a field of `JuMPBackend`. Exa selects `:implicit_midpoint`
-for reduced SOFFC and `:euler_implicit` otherwise. A problem is built on the
+for reduced KKT and `:euler_implicit` otherwise. A problem is built on the
 grid of its backend. Solving
 it with a backend of another discretization re-grids it, interpolating the current
 solution (or guess):

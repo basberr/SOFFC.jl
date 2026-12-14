@@ -44,7 +44,7 @@ replaces `x.backend`, e.g. `solve!(soffc, JuMPBackend(soffc.backend; optim=:madn
 A change of `optim`/`linear_solver`/`kwargs` (or of the options below)
 re-attaches the optimizer without rebuilding the model; a change of
 `helper_path` or `chance_bounds` rebuilds it; a change of `discretization`
-(including a switch to `ExaBackend`, which also supports reduced SOFFC on `:implicit_midpoint`)
+(including a switch to `ExaBackend`, which also supports reduced KKT on `:implicit_midpoint`)
 re-grids the problem: the current solution, or else the current guess, is
 interpolated onto the new grid.
 
@@ -70,7 +70,7 @@ same scales, so that each residual is relative to the size of its entry (a pure
 reparametrisation, exact with power-of-two scales, as in `ExaBackend`); `false`
 or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
 
-`ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For SOFFC,
+`ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
 `ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
 moments inside the oracle. Both methods need a fixed initial state and
 exclude `chol` and chance bounds. The full KKT backward Riccati for `S` evaluates the flow one node later than the
@@ -108,7 +108,7 @@ end
 function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
     prob.solved = false   # until this solve! converges (see is_solved)
     prob.backend = backend
-    _regrid!(prob, _discretization(backend, prob isa Soffc))
+    _regrid!(prob, _discretization(backend))
     if opts.iterative && !isnan(prob.cost)
         init === nothing ||
             @info "iterative = true: starting from the previous solution (init = $(init isa Symbol ? repr(init) : nameof(typeof(init))) ignored)."

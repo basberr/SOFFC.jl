@@ -71,8 +71,10 @@ function graph_add!(work,a,d,q,f,X,W,h)
         mul!(G,u,W)
         mul!(a,G,v',2h,1.)
         mul!(q,G,u',h,1.)
-        mul!(G,v,W)
-        mul!(d,G,v',-h,1.)
+        if !isnothing(d)
+            mul!(G,v,W)
+            mul!(d,G,v',-h,1.)
+        end
     end
     nothing
 end
@@ -134,16 +136,23 @@ function descriptor_vjp!(g,Hu,work,k,c,z)
         jr .+= U*K'
     end
     copyto!(jq,q)
+    coefficient_pullback!(g,Hu,work,k,c,z)
+end
 
+function coefficient_pullback!(g,Hu,work,k,c,z)
+    k.jac!(work.nz,z)
+    contract_jacobian!(g,work,k)
+    control_curvature!(Hu,work,k,c,z)
+end
+
+function contract_jacobian!(g,work,k)
     nz = work.nz
     fill!(g,0.)
-    k.jac!(nz,z)
     for i in eachindex(nz)
         row = k.idx[k.rows[i]]
         col = k.cols[i]
-        g[col] += nz[i]*work.raw[row]
+        col <= k.nv && (g[col] += nz[i]*work.raw[row])
     end
-    control_curvature!(Hu,work,k,c,z)
 end
 
 # Reuse the raw coefficient adjoints after all descriptor solves have
@@ -152,7 +161,7 @@ end
 # adjoints. Sensitivity of the adjoints across stages is left to SR1.
 function control_curvature!(Hu,work,k,c,z)
     J,nz,v = work.noise,work.nz,work.adj[3]
-    n,m = size(c.B)
+    n,m = size(J,1),size(J,2)
     fill!(J,0.)
     for i in eachindex(nz)
         row = k.idx[k.rows[i]]
@@ -186,24 +195,31 @@ end
 
 function workspace_gradient!(out,e,k,w,Hu)
     r = w.r
-    b = adjoints!(w)
+    b = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
     if !(r.weight isa AbstractMatrix)
         ix = first(ranges(e,e.M))
         indices = e.oclk == 0 ? ix : [ix;clock(e,e.M)]
-        b .+= r.P[end]
+        k.openloop || (b .+= r.P[end])
         terminal_pullback!(view(out,indices),r,b)
     end
     Threads.@threads for t in eachindex(w.chunk)
         work = w.chunk[t]
         for i in t:length(w.chunk):e.M
-            foreach(A->fill!(A,0.),work.adj)
-            fill!(work.crossA,0.)
-            fill!(work.crossQ,0.)
             start = r.grid.edge[i]
-            for j in start:r.grid.edge[i+1]-1
-                add_weights!(work,w,j)
+            steps = start:r.grid.edge[i+1]-1
+            if k.openloop
+                openloop_pullback!(w.grads[i],Hu[i],work,k,w,steps,r.z[i])
+            else
+                foreach(A->fill!(A,0.),work.adj)
+                if k.cross
+                    fill!(work.crossA,0.)
+                    fill!(work.crossQ,0.)
+                end
+                for j in steps
+                    add_weights!(work,w,j)
+                end
+                descriptor_vjp!(w.grads[i],Hu[i],work,k,r.nodes[start].c,r.z[i])
             end
-            descriptor_vjp!(w.grads[i],Hu[i],work,k,r.nodes[start].c,r.z[i])
         end
     end
     scatter_gradient!(out,e,w.grads)

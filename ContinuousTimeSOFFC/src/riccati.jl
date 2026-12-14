@@ -549,6 +549,8 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 function solve_discrete_Σ!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
+    lqg.discretization === :implicit_midpoint && throw(ArgumentError(
+        "Use the estimate covariance stored in soffc.lqg.Σ for reduced midpoint solutions"))
     (; tspan, A, B, C, H, P, L, Σ) = lqg
     N = length(tspan)
     nx = size(A[1], 1)

@@ -39,9 +39,10 @@ Define a problem, solve it, get a trajectory.
     x, u = states(sol), controls(sol)
 
 The default `method=:full_kkt` uses implicit Euler. For Float64
-SOFFC on CPU, `method=:reduced_kkt` uses implicit midpoint with moment
-propagation and discrete adjoints inside the objective. It supports both
-fixed and free final time for `:cost_to_go`. Reduced `:covariance` supports
+CPU models, `method=:reduced_kkt` uses implicit midpoint. Det uses the exact
+Lagrangian Hessian. SOOC propagates the open-loop covariance and reverses
+it for the gradient. Det, SOOC and SOFFC `:cost_to_go` support fixed and
+free final time. Reduced `:covariance` supports
 noise orders zero and one on fixed horizons. By default `gain_policy=:explicit`
 optimizes one gain per interval. Experimental `gain_policy=:eliminated` eliminates
 unbounded gains via Riccati sweeps. It returns midpoint samples of a varying

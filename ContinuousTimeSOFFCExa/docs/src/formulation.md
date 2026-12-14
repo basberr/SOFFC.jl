@@ -21,7 +21,7 @@ controls determine the coefficients at each interval midpoint. The oracle
 integrates the continuous moment equations and differentiates the resulting
 discrete objective. No moment equality rows or terminal tail enter the NLP.
 
-For free-time cost-to-go problems, the integration coordinate is
+For free-time Det, SOOC and cost-to-go, the integration coordinate is
 `τ = t / tf`. Each interval has a local duration variable tied to the
 same final time by equality constraints. The midpoint state is the average
 of the endpoint states. The descriptor derivative remains in physical
@@ -46,6 +46,13 @@ The implementation uses pivoted LU solves. For an output gradient Y, the
 input gradient is `U⁻¹ Y U⁻ᵀ`. A forward filter sweep and a backward
 regulator sweep use this same routine. Both are reversed for the gradient.
 The regulator completes the square when a mixed weight is present.
+
+For SOOC, set `D = 0` and `V = G Gᵀ` in the P flow. Each substep adds
+`h tr(Q (P + P₊)/2)` and the endpoint adds `tr(Qf P(T))`. The discrete
+adjoint starts at Qf and adds half the running weight before and after
+reversing each step. No gain, observation, regulator or inverse of R is
+needed. The nominal cost and constraints use the same midpoint callbacks
+as Det, including their exact second derivatives.
 
 With the default `gain_policy=:explicit` the covariance formulation uses a forward
 Lyapunov step. Write `F = A − B L`, `Pₘ = (P + P₊)/2` and `Bᵢ = Pₘ D Pₘ`.
