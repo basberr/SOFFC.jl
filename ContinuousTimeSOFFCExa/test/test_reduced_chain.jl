@@ -37,12 +37,15 @@ end
     A = SparseMatrixCSC{Float64,Int32}(sparse([3. 0 0 0; 1 2 0 0; 0 1 -1 0; 1 0 1 -3]))
     base = mp.ChainSolver(A,layout,3)
     basis = [0.1 0.3 -0.5; 0.4 -0.2 0.8]
-    B = mp.Solver(base,4,view(basis,:,1:0),zeros(4,0),mp.lu_storage(0),Float64[])
-    for rank in (0,3,1,2,0,3)
+    B = mp.Solver(base,4,view(basis,:,1:0),0,zeros(4,0),mp.lu_storage(0),Float64[])
+    # Wrong inertia both before the first update and after a valid one.
+    for (pivot,rank) in ((-3.,2),(3.,0),(3.,3),(-3.,3),(3.,1),(3.,2),(3.,0),(3.,3))
+        A[1,1] = pivot
         B.U = view(basis,:,1:rank)
         MadNLP.factorize!(B)
+        @test B.active == (pivot > 0 ? rank : 0)
         K = Matrix(Symmetric(Matrix(A),:L))
-        K[1:2,1:2] .+= B.U*B.U'
+        pivot > 0 && (K[1:2,1:2] .+= B.U*B.U')
         for rhs in ([3.,1.,-2.,1.],[-1.,4.,5.,0.])
             @test MadNLP.solve_linear_system!(B,copy(rhs)) ≈ K \ rhs
         end

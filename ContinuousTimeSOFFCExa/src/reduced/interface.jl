@@ -167,7 +167,8 @@ end
 
 function warm_state(e::ReducedEngine)
     ca = e.cache[]
-    !isnothing(ca) && ca.solver.status in (MadNLP.SOLVE_SUCCEEDED,MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) ||
+    (isnothing(ca) || isnothing(ca.last)) && error("nothing has been solved on this engine yet")
+    ca.solver.status in (MadNLP.SOLVE_SUCCEEDED,MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) ||
         error("no converged reduced solve")
     s = ca.solver
     WarmState(copy(ca.last),copy(s.y),copy(MadNLP.full(s.zl)),copy(MadNLP.full(s.zu)),

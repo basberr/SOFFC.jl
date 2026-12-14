@@ -46,7 +46,7 @@ function workspace(e,k,P0,weight,counts)
     end
     nch = min(e.M,Threads.nthreads())
     (;r,seq=mats(k.openloop ? 1 : 6),lp=mats(N),ls=mats(ns),
-      chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
+      failed=zeros(Bool,nch),chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
 end
 
 function sym!(A)
@@ -117,7 +117,7 @@ function riccati_pair!(first!,second!,w)
         second!(w)
         nothing
     catch err
-        err isa SingularException || rethrow()
+        err isa Union{SingularException,PosDefException} || rethrow()
         err
     end
     try
@@ -222,6 +222,21 @@ function refresh_stage!(z,e,v,i)
     nothing
 end
 
+# Catch numerical failures inside the worker before threading wraps them
+# in a TaskFailedException. Each chunk has its own scratch and failure flag.
+function moment_chunks!(f,w)
+    Threads.@threads for t in eachindex(w.chunk)
+        w.failed[t] = false
+        try
+            f(t,w.chunk[t])
+        catch err
+            err isa Union{SingularException,PosDefException} || rethrow()
+            w.failed[t] = true
+        end
+    end
+    !any(w.failed)
+end
+
 function refresh!(w,e,k,v)
     r = w.r
     e.oclk == 0 || (r.terminal[e.nx+1] = v[clock(e,e.M)])
@@ -229,14 +244,19 @@ function refresh!(w,e,k,v)
     if !(r.weight isa AbstractMatrix)
         r.weight.values!(vec(r.allS[end]),r.terminal)
     end
-    Threads.@threads for t in eachindex(w.chunk)
-        work = w.chunk[t]
+    ok = moment_chunks!(w) do t,work
         for i in t:length(w.chunk):e.M
             refresh_stage!(r.z[i],e,v,i)
             refresh_node!(r.nodes[r.grid.edge[i]],work,k,r.z[i],r.grid.dt[i])
         end
     end
-    k.openloop ? openloop_cost!(w) : propagate!(w)
+    ok || return Inf
+    try
+        k.openloop ? openloop_cost!(w) : propagate!(w)
+    catch err
+        err isa Union{SingularException,PosDefException} || rethrow()
+        Inf
+    end
 end
 
 # Estimate the local integrated cost with the same incoming moments.

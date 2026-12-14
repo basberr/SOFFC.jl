@@ -38,7 +38,13 @@ function check_reduced()
         grid = nominal_grid(prob.sol)
         @test grid.u == stack(prob.sol.nlp.u,grid.t)
         @test isnothing(grid.S) && isnothing(grid.L) && isnothing(grid.Σ)
-        @test isfile(ext._warm_path(prob))
+        path = ext._warm_path(prob)
+        @test isfile(path)
+        if prob === sooc
+            # A legacy midpoint restart may omit the subdivision grid.
+            saved = CTE.Serialization.deserialize(path)
+            CTE.Serialization.serialize(path,Base.structdiff(saved,(;substeps=nothing)))
+        end
         value = prob.cost
         solve!(prob;init=:file,opts...)
         @test is_solved(prob) && prob.cost ≈ value
@@ -51,6 +57,11 @@ function check_reduced()
     solve!(cold;init=det.sol,save_inifile=true,opts...)
     @test is_solved(cold)
     @test !isfile(ext._warm_path(cold))
+    solve!(cold,JuMPBackend();save_inifile=false,opts...)
+    @test is_solved(cold) && isnothing(cold.sol.nlp)
+    @test ext._midpoint_controls(cold.sol) == ext._midpoint_controls(cold.sol.u)
+    solve!(cold,b;iterative=true,save_inifile=false,opts...)
+    @test is_solved(cold) && !isnothing(cold.sol.nlp)
     tr_det = Traj(det)
     @test isfinite(first(simulate!(tr_det,det;dt=det.sol.T/40)))
     @test tr_det.ū[:,2:2:end] ≈ det.sol.nlp.u.values
@@ -119,7 +130,7 @@ function check_reduced()
     @test s.engine.engine.cache[].solver.kkt.linear_solver isa CTE.SweepSolver
     @test !all(isone,CTE.scales_P(s.engine.engine))
     @test_throws ArgumentError nominal_grid(s.sol)
-    solve!(s,b;opts...)
+    solve!(s,b;iterative=true,opts...)
     @test is_solved(s) && s.discretization == :implicit_midpoint
     @test_throws ArgumentError solve!(s,ExaBackend(b;gain_policy=:eliminated);opts...)
     @test_throws ArgumentError solve!(s,ExaBackend(method=:bad);opts...)

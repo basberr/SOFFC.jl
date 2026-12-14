@@ -200,7 +200,7 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     end
     # build_model initializes the descriptor lift at the Euler endpoint.
     # A converged midpoint trajectory must remain feasible on transfer.
-    if e.code.nxd > 0 && (!CT._hasW(p) || CT._covariance(p) || e.oclk != 0)
+    if e.code.nxd > 0
         tf = e.oclk == 0 ? p.data.T : v[clock(e,0)]
         par = CT._with_tf(p.data,CT.params(e),tf)
         left = e.x0c
@@ -218,13 +218,13 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
     counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
     w = workspace(e,k,P0,Qf,counts)
-    initial = refresh!(w,e,k,v)
+    initial = initial_cost!(w,e,k,v)
     if substeps === :auto
         counts = select_grid(w.r,e,initial)
         CT._covariance(p) && refine_covariance_grid!(counts,w,k,e.dtau,L_guess,L_lb,L_ub)
         if any(>(1),counts)
             w = workspace(e,k,P0,Qf,counts)
-            initial = refresh!(w,e,k,v)
+            initial = initial_cost!(w,e,k,v)
         end
     end
     if gain_policy === :eliminated
@@ -241,6 +241,13 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
         return covariance_oracle(e,k,nominal,base.meta,counts,w,L_guess,L_lb,L_ub)
     end
     build_oracle(e,k,nominal,base.meta,counts,w,initial)
+end
+
+# Only line-search trials can backtrack. Grid selection needs valid moments.
+function initial_cost!(w,e,k,v)
+    cost = refresh!(w,e,k,v)
+    isfinite(cost) || throw(ArgumentError("cannot propagate moments at the initial guess"))
+    cost
 end
 
 # SR1 subtracts these local blocks from the stochastic gradient differences.

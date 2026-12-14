@@ -41,7 +41,8 @@ end
 mutable struct Solver <: MN.AbstractLinearSolver{Float64}
     base::MN.AbstractLinearSolver{Float64}
     dim::Int
-    U::typeof(view(zeros(0,0),:,1:0))  # active prefix of the SR1 basis
+    U::typeof(view(zeros(0,0),:,1:0))
+    active::Int  # Rank factored for the current base matrix.
     Z::Matrix{Float64}
     W::typeof(lu_storage(1))
     tmp::Vector{Float64}
@@ -54,7 +55,7 @@ function Solver(csc;opt,logger=MN.MadNLPLogger())
     else
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
     end
-    Solver(base,size(csc,1),view(zeros(opt.reduced_nvar,0),:,1:0),
+    Solver(base,size(csc,1),view(zeros(opt.reduced_nvar,0),:,1:0),0,
            zeros(size(csc,1),0),lu_storage(0),Float64[])
 end
 if isdefined(MN,:create_linear_solver)
@@ -82,6 +83,7 @@ function solve_updates!(base,Z,U)
 end
 
 function MN.factorize!(B::Solver)
+    B.active = 0
     MN.factorize!(B.base)
     n,m = size(B.U)
     m == 0 && return
@@ -103,11 +105,12 @@ function MN.factorize!(B::Solver)
         W[j,j] += 1
     end
     factor!(B.W)
+    B.active = m
     nothing
 end
 function MN.solve_linear_system!(B::Solver,x::AbstractVector{Float64})
     base_solve!(B.base,x)
-    n,m = size(B.U)
+    n,m = size(B.U,1),B.active
     if m > 0
         rhs = view(B.tmp,1:m)
         mul!(rhs,B.U',view(x,1:n))
@@ -128,7 +131,9 @@ function MN.mul!(w::MN.AbstractKKTVector{T},
     α=one(T),β=zero(T)) where {T,VT,MT,QN<:MN.ExactHessian}
     invoke(MN.mul!,Tuple{typeof(w),MN.SparseKKTSystem{T,VT,MT,QN},
         typeof(x),typeof(α),typeof(β)},w,kkt,x,α,β)
-    U = kkt.linear_solver.U
+    B = kkt.linear_solver
+    iszero(B.active) && return w
+    U = B.U
     mul!(MN.primal(w),U,U'*MN.primal(x),α,one(T))
     w
 end
@@ -210,6 +215,7 @@ function secant_callbacks(a,solver,n,memory)
                     basis[:,rank] .= residual ./ sqrt(b)
                 end
             end
+            solver[].active = 0
             solver[].U = view(basis,:,1:rank)
         end
         copyto!(lastx,x)
@@ -219,6 +225,7 @@ function secant_callbacks(a,solver,n,memory)
     function reset!()
         empty!(history)
         lastx[1] = at[1] = NaN
+        solver[].active = 0
         solver[].U = view(basis,:,1:0)
     end
     merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!))),reset!

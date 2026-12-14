@@ -62,11 +62,46 @@
     @test sol.engine === eng
     @test eng.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
     @test sol.status == :SOLVE_SUCCEEDED
+    restart = ct._reduced_model(eng;guess=sol)
+    @test norm(restart.cb.res!(zeros(eng.ncon),restart.meta.x0),Inf) < 1e-6
     @testset "Reduced base solver override" begin
-        ips = build_solver(p; method, linear_solver=:mumps, memory=0, max_iter=2)
-        MadNLP.solve!(ips)
-        @test ips.kkt.linear_solver.base isa MadNLP.MumpsSolver
-        @test isempty(ips.kkt.linear_solver.U)
+        raw = Engine(p;method)
+        ips = build_solver(p; method, engine=raw, linear_solver=:mumps, memory=0)
+        @test MadNLP.solve!(ips).status == MadNLP.SOLVE_SUCCEEDED
+        @test_throws ErrorException warm_state(raw)
+        B = ips.kkt.linear_solver
+        @test B.base isa MadNLP.MumpsSolver
+        @test isempty(B.U)
+        x,y = deepcopy(ips.d),deepcopy(ips.d)
+        fill!(MadNLP.full(x),1.)
+        MadNLP.mul!(y,ips.kkt,x)
+        reference = copy(MadNLP.full(y))
+        B.U = view(ones(raw.nvar,1),:,1:1)
+        MadNLP.mul!(y,ips.kkt,x)
+        @test MadNLP.full(y) ≈ reference
+    end
+    @testset "Invalid cost-to-go trials" begin
+        mp = ct.Midpoint
+        data = ProblemData(;nx=1,nu=1,nw=1,ny=1,N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
+        q = SOFFCProblem(data,(x,u,t)->[u[1]],(x,u,t)->fill(0.1,1,1),
+            (x,t)->[x[1]],(x,t)->fill(1-x[1],1,1),
+            (x,u,t)->x[1]^2+u[1]^2,(x,t)->x[1]^2;
+            mass_matrix=(x,t)->fill(1+x[1],1,1))
+        a = mp.problem(q)
+        v = zeros(a.e.nvar)
+        value = a.cb.obj(v)
+        gradient = a.cb.grad!(similar(v),v)
+        @test isfinite(value)
+        for state in (-1.,1.) # singular mass, then zero measurement noise
+            trial = copy(v)
+            for i in 1:2
+                trial[first(mp.ranges(a.e,i))] .= state
+            end
+            @test a.cb.obj(trial) == Inf
+            @test all(isnan,a.cb.grad!(similar(v),trial))
+            @test a.cb.obj(v) ≈ value
+            @test a.cb.grad!(similar(v),v) ≈ gradient
+        end
     end
     @test length(sol.stats.solution)==eng.nvar < orig.engine.nvar
     @test psd_report(sol).ok && weights_report(sol).ok
@@ -355,7 +390,7 @@
                         b.invalidate!()
                         @test b.cb.obj(x) == value
                         @test b.cb.grad!(similar(x),x) == gradient
-                        @test !any(b.policy.failed)
+                        @test !any(b.w.failed)
                     end
                     curv(y) = b.cb.objh!(zeros(length(b.cb.O.I)),y)
                     H0 = curv(x)

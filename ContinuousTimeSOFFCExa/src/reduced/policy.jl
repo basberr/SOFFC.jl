@@ -17,7 +17,7 @@ function policy_storage(w,e,k)
     end
     steps = [policy_step(r.nodes[j].c) for j in eachindex(r.nodes)]
     scratch = [(zeros(k.nv),zeros(e.nu,e.nu)) for _ in w.chunk]
-    (;stages,steps,scratch,failed=zeros(Bool,length(w.chunk)),terminal=zeros(e.nx,e.nx),
+    (;stages,steps,scratch,terminal=zeros(e.nx,e.nx),
         correction=zeros(length(steps)),errors=zeros(length(steps)),stats=Ref((0,0.)))
 end
 
@@ -48,26 +48,11 @@ function policy_stage(c,k)
         T=zeros(n,n),U=zeros(n,m),X=zeros(n,m),price=zeros(ny,ny),sensor=zeros(ny,n))
 end
 
-# Catch numerical failures inside the worker so the caller can retry
-# from zero shifts. Each chunk has its own scratch and failure flag.
-function policy_chunks!(f,policy,w)
-    Threads.@threads for t in eachindex(w.chunk)
-        policy.failed[t] = false
-        try
-            f(t,w.chunk[t])
-        catch err
-            err isa Union{SingularException,PosDefException} || rethrow()
-            policy.failed[t] = true
-        end
-    end
-    !any(policy.failed)
-end
-
 function policy_setup!(policy,w,k,e,x)
     r = w.r
     copyto!(r.terminal,1,x,first(first(ranges(e,e.M))),e.nx)
     r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
-    policy_chunks!(policy,w) do t,work
+    moment_chunks!(w) do t,work
         for i in t:length(w.chunk):e.M
             a = r.grid.edge[i]
             s = policy.stages[i]
@@ -112,7 +97,7 @@ end
 # substep owns its two Padé flows and reads the frozen interval data.
 function policy_flows!(policy,w)
     r = w.r
-    policy_chunks!(policy,w) do t,work
+    moment_chunks!(w) do t,work
         for j in t:length(w.chunk):length(r.nodes)
             i = searchsortedlast(r.grid.edge,j)
             policy_update!(r.nodes[j],policy.stages[i],policy.steps[j],r.dt[j],work)

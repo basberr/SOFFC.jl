@@ -333,7 +333,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
         if ws !== nothing
             sol = try
                 # A reduced warm state already supplies the nominal primal.
-                start = reduced ? (;substeps=ws.substeps) : guess
+                start = reduced ? (;substeps=something(ws.substeps, :auto)) : guess
                 _exa_solve(prob, b, opts; autoscale, warm=ws.warm, start...)
             catch err
                 err isa InterruptException && rethrow()
@@ -355,7 +355,8 @@ _from_exa_u(U) = hcat(U[:, 1], U)
 _midpoint_controls(u::AbstractMatrix) = @views (u[:,1:end-1] .+ u[:,2:end]) ./ 2
 _midpoint_controls(ini::ContinuousTimeSOFFC.Iniguess) =
     isnothing(ini.u_mid) ? _midpoint_controls(ini.u) : ini.u_mid
-_midpoint_controls(sol::ContinuousTimeSOFFC.AbstractSolution) = sol.nlp.u.values
+_midpoint_controls(sol::ContinuousTimeSOFFC.AbstractSolution) =
+    isnothing(sol.nlp) ? _midpoint_controls(sol.u) : sol.nlp.u.values
 
 # The wrapper already stores the node table. Mirror nominal_grid(::CTE.Solution).
 function CTE.nominal_grid(sol::Union{DetSolution,SoocSolution,ContinuousTimeSOFFC.SoffcSolution})
