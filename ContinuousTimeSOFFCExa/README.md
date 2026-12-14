@@ -16,7 +16,7 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
 - **Block structure.** The default full KKT method has a block-diagonal Lagrangian Hessian by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
 - **Reduced KKT method.** For SOFFC on the CPU, `method=:reduced_kkt` combines implicit midpoint dynamics with moment integration inside the objective, analytic adjoints and an approximate Hessian. See the [user guide](docs/src/guide.md#full-and-reduced-kkt-systems).
 - **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. [Linear solver options](docs/src/backends.md)
-- **Scaling and terminal weights.** Optional automatic scaling of moment variables and support for state-dependent terminal cost weights.
+- **Scaling and terminal weights.** The standard Float64 CPU solve for SOOC and SOFFC selects sweeps and scales the moments automatically. Terminal cost weights can depend on the state.
 - **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
 
 ## Installation
@@ -58,10 +58,12 @@ sol_det    = solve(det_prob)
 
 soffc_prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
 guess      = complete_guess(soffc_prob, states(sol_det), controls(sol_det))
-sol_soffc  = solve(soffc_prob; guess=guess, autoscale=true)
+sol_soffc  = solve(soffc_prob; guess=guess)  # method=:full_kkt
 
 # Optional experimental midpoint solve from the deterministic trajectory
 sol_mid = solve(soffc_prob; method=:reduced_kkt, guess=sol_det)
+grid = nominal_grid(sol_mid)  # grid.x, grid.u and grid.P share the N state nodes
+gain = sol_mid.nlp.L(sol_mid.tf / 2)
 
 println("Objective: ", sol_soffc.objective)
 ```

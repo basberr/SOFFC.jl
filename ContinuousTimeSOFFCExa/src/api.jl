@@ -43,12 +43,12 @@ SOFFC on CPU, `method=:reduced_kkt` uses implicit midpoint with moment
 propagation and discrete adjoints inside the objective. It supports both
 fixed and free final time for `:cost_to_go`. Reduced `:covariance` supports
 noise orders zero and one on fixed horizons. By default `gain_policy=:explicit`
-optimizes one gain per interval. Experimental `gain_policy=:riccati` eliminates
+optimizes one gain per interval. Experimental `gain_policy=:eliminated` eliminates
 unbounded gains via Riccati sweeps. It returns midpoint samples of a varying
 gain. Holding those samples constant can change the cost significantly.
-Use `linear_solver=:auto`
-or `:mumps` for this path. Its stochastic Hessian is approximate (local
-curvature and SR1). It recomputes moments from the mean and gains.
+For reduced KKT, `linear_solver=:auto` uses `:blocktridiag` for fixed-time
+lifted descriptor dynamics without explicit gains and `:mumps` otherwise.
+Its stochastic Hessian uses approximate local curvature and SR1 corrections.
 
 The keyword arguments are all optional:
 
@@ -62,8 +62,10 @@ The keyword arguments are all optional:
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
               `warm_start`, `mu_init`, and anything else, forwarded to MadNLP.
 
-For `:full_kkt`, `linear_solver` is `:mumps` by default; `:sweeps` is the package's structured solver
-for SOOC and SOFFC (P and S eliminated by Lyapunov sweeps; docs/src/backends.md).
+For `:full_kkt`, the default `linear_solver=:auto` selects `:sweeps` with
+moment scaling on standard Float64 CPU SOOC and SOFFC models. Deterministic
+problems, alternate KKT layouts and `nlp_scaling=true` use MUMPS on CPU.
+Explicit solver selection preserves the engine's scales unless requested otherwise.
 `engine` must be built for `prob` (up to `update_boundary!`/`update_params!`).
 `warm_start = true` claims the guess is essentially optimal; see `_warm_opts`.
 For a covariance problem on the same fixed grid, a converged cost-to-go guess can
@@ -73,7 +75,8 @@ the target's moment adjoint. This works with either noise order.
 starts from a previous solve's point WITH its multipliers and barrier, as a warm
 [`resolve!`](@ref) does: the fast start from a saved or neighbouring solution of the
 same problem structure (same `N`).  Its P/S scales are used (`autoscale` is ignored).
-`autoscale` divides `P` and `S` to O(1) (`true`, `:P` or `:S`); off by default.
+`autoscale` divides `P` and `S` to O(1) (`true`, `:P` or `:S`). The default
+`:auto` scales a fresh engine when `:auto` selects sweeps. Use `false` to skip scaling.
 
 After a converged full KKT CPU first-order covariance solve, a gain jump with
 `norm(L₁ - L₂) > norm(L₂)` is eligible for replacement with the second stage's gain.
@@ -225,7 +228,7 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
     e.hasP && !isempty(ws.sP) && set_scales!(e; sP=ws.sP)
     e.hasW && !isempty(ws.sS) && set_scales!(e; sS=ws.sS)
     kw = (k => v for (k, v) in pairs(kwargs) if k ∉ (:autoscale, :scale_P, :scale_S))
-    ips = build_solver(prob; engine=e, guess=guess, dual_initialized=true, kw...)
+    ips = build_solver(prob; engine=e, guess=guess, autoscale=false, dual_initialized=true, kw...)
     ca = e.cache[]
     n = length(ca.model.meta.x0)
     (length(ws.x) == n && length(ws.y) == length(ips.y) &&

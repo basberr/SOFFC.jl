@@ -54,7 +54,7 @@ covariance. Compare solutions on finer grids when checking accuracy.
 
 ```julia
 prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; formulation=:covariance)
-sol = solve(prob; linear_solver=:sweeps)
+sol = solve(prob)
 fb = feedback_gain_cov(sol)
 Lk = fb.L[:, :, k]                   # stage k
 Σ = unpack_P(fb.Σ[:, k+1], data.nx) # right endpoint: estimate covariance
@@ -141,16 +141,20 @@ for gain bounds under `formulation = :covariance`.
 **Solver** — `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
 `warm_start`, `mu_init`, and anything else, forwarded to MadNLP untouched.
 
-`linear_solver` is `:mumps` by default. For a SOOC or SOFFC problem with more than a
-handful of states, use `linear_solver = :sweeps`: it solves the `P`/`S` blocks by
-Lyapunov sweeps, O(nx³) per stage, rather than by a sparse factorisation of their
-O(nx²)-wide dense fronts. See [The structured solver](@ref).
-
 ### Full and reduced KKT systems
 
-`method = :full_kkt` is the default. It keeps the moment equations in the
-implicit Euler NLP. With `linear_solver = :sweeps`, the linear solver eliminates
-their Newton increments.
+```julia
+full = solve(soffc; guess)                       # method=:full_kkt
+mid  = solve(soffc; method=:reduced_kkt, guess)
+```
+
+`method=:full_kkt` keeps the moment equations in the implicit Euler NLP.
+For SOOC and SOFFC with moments, the default `linear_solver=:auto` selects
+`:sweeps` and automatic moment scaling on Float64 CPU models using the
+standard sparse KKT layout and `nlp_scaling=false`. Lyapunov sweeps eliminate
+the moment increments at O(nx³) per stage. The inner solver uses a
+block-tridiagonal factorization. Other CPU configurations use MUMPS.
+See [The structured solver](@ref).
 
 For an SOFFC problem on the CPU, try the experimental
 `method = :reduced_kkt` to integrate the moments inside the objective instead.
@@ -175,12 +179,67 @@ subdivision grid. For comparisons of exactly the same discretized objective,
 pass the same `substeps` vector to both solves or use `resolve!` on the
 existing engine.
 
+#### Sampling at the nominal state nodes
+
+For a reduced solution, use `nominal_grid(s)` to compare signals at the same
+`N` physical times. This is useful for plotting or exporting a table.
+
+```julia
+grid = nominal_grid(s)
+@assert grid.t == times(s)
+@assert grid.x == s.x && grid.P == s.P
+@assert size(grid.u, 2) == length(grid.t)
+```
+
+Time is the last array dimension of `grid.x`, `grid.u`, `grid.P`, `grid.S`,
+`grid.Σ` and `grid.L`. Symmetric matrices are packed. The state nodes are a
+subset of the moment nodes, so the moments need no interpolation. The
+controls and gains are evaluated at those nodes. The original `s.u` retains
+the `N-1` optimized midpoint samples used for warm starts.
+
+#### Using the stored grids for simulation
+
+`s.nlp` stores the nominal grid and the moment subdivisions used during
+optimization, including signals recovered by the oracle. The user chooses
+`N`. Moment subdivision leaves the nominal state nodes and control midpoints
+unchanged. No additional feedback grid is built after the solve.
+
+```julia
+tx, X = s.nlp.x.t, s.nlp.x.values
+tu, U = s.nlp.u.t, s.nlp.u.values
+tm, P = s.nlp.P.t, s.nlp.P.values
+@assert tm[s.nlp.nodes] == tx
+
+t = 0.37 * s.tf
+x, u, gain = s.nlp.x(t), s.nlp.u(t), s.nlp.L(t)
+state_covariance = s.nlp.P(t) + s.nlp.Σ(t)
+# Given an estimate xhat at t, apply u - gain * (xhat - x).
+```
+
+| Signal | Samples and interpolation |
+|---|---|
+| `s.nlp.x` | Linear between nominal state nodes |
+| `s.nlp.u` | Linear between nominal midpoints with bounded endpoint extrapolation |
+| `s.nlp.P`, `s.nlp.Σ` | Linear between moment nodes, including both endpoints |
+| `s.nlp.S` | Same grid as P for cost-to-go and eliminated feedback. Explicit covariance returns `nothing` for this signal and for `grid.S`. |
+| `s.nlp.L` | Linear between the one-sided endpoint gains on each Riccati substep, including existing eliminated midpoint samples. Explicit gains are held over each nominal interval. |
+
+Symmetric matrices are packed in `.values` and returned as full matrices
+when evaluated. Repeated times in `s.nlp.L.t` represent the two limits at
+a jump. At a shared boundary `s.nlp.L(t)` selects the right limit, and at
+final time it selects the left limit. Query any time from zero through
+`s.tf`, including for a free final time.
+
+Both access methods work after `resolve!` without solver workspace or
+Riccati integration. Full KKT solutions have `s.nlp === nothing` and do
+not support `nominal_grid`.
+
 | Problem options | Variables besides the nominal trajectory | Propagation |
 |---|---|---|
 | `:cost_to_go`, order 0 | None | Forward P and backward S |
 | `:covariance`, order 0 | Feedback gains L | Forward P and Σ |
 | `:covariance`, order 1 | Feedback gains L | Coupled forward P and Σ |
-| `:covariance`, `gain_policy=:riccati`, either order | None | Riccati sweeps and recovery of Σ |
+| `:covariance`, `gain_policy=:eliminated`, either order | None | Riccati sweeps and recovery of Σ |
 
 Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
 `T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
@@ -204,27 +263,27 @@ starting gains come from a regulator Riccati sweep at physical midpoints.
 First-order noise also contributes an initial gain correction using the
 process covariance adjoint.
 `L_lb` and `L_ub` are matrices of size `(nu,nx)`. The estimate covariance
-starts at zero. The total state covariance is P + Σ. For `:cost_to_go`,
-`feedback_gain_cov` reconstructs gains and Σ using midpoint coefficients.
+starts at zero. The total state covariance is P + Σ. For reduced
+`:cost_to_go`, `feedback_gain_cov` now samples the stored gain interpolant
+at control midpoints and returns the estimate covariance recovered from
+the moment adjoints at the nominal nodes.
 
 For **unbounded** feedback, an experimental alternative eliminates the gains
 inside the oracle. Use a converged reduced cost-to-go solution as the guess.
 
 ```julia
-sc = solve(cov; method=:reduced_kkt, gain_policy=:riccati, guess=s)
+sc = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
 L, Σ = feedback_gain_cov(sc)
-dense = ContinuousTimeSOFFCExa.Midpoint.sample_gains(sc; refinement=8)
+gain = sc.nlp.L(sc.tf / 2)
 ```
 
 The oracle freezes the nominal coefficients over each interval and lets the
 feedback vary in time. `sc.L` contains one midpoint sample per interval.
-The objective and Σ describe the varying policy. Holding `sc.L` constant can
-give a substantially different cost, especially near a stiff terminal condition.
-The experimental sampler returns `dense.time`, `dense.interval` and `dense.L`
-at the midpoints of eight equal pieces of each moment substep in this example.
-Use the corresponding column of `sc.u` given by `dense.interval`. Sample before
-reusing the engine. Check both the sampling rate and the nominal mesh by
-refinement. For a held gain, gain bounds or an explicit `L_guess`, use
+The objective and Σ describe the varying policy. For simulation use
+`sc.nlp.L(t)` to preserve the within-interval variation. Check terminal
+covariance as well as cost when feedback varies rapidly. To test finer
+moment resolution, solve again with `substeps=2 .* diff(sc.nlp.nodes)`.
+For a held gain, gain bounds or an explicit `L_guess`, use
 `gain_policy=:explicit`.
 
 When a converged reduced solution already satisfies the new nominal
@@ -257,11 +316,20 @@ The moment adjoints are the multipliers of the eliminated discrete
 moment equations. The oracle computes them internally. `autoscale` and moment
 guesses have no effect on the eliminated variables. Keep `nlp_scaling=false`.
 
-Use `linear_solver=:auto` (the default) for automatic selection. The reduced
-method uses a block-tridiagonal base solve for fixed-time lifted descriptor
-dynamics without explicit gains and MUMPS otherwise. You can explicitly select
-`:mumps`. The `:sweeps` solver
-applies only to the full KKT system.
+Leave `linear_solver=:auto` for the reduced method. It selects the base
+factorization from the nominal dynamics and the feedback variables.
+
+| Reduced formulation | Base solver |
+|---|---|
+| Fixed time, lifted drift, cost-to-go or Riccati feedback | `:blocktridiag` |
+| Endpoint averaging without a lifted drift, free time or explicit gains | `:mumps` |
+
+With a lifted drift, the midpoint state is `x_right - h*xdot/2`. This
+keeps nonlinear terms local to one stage. The block solver eliminates
+stage-local variables and factors the remaining chain of states and
+dynamics multipliers. Both base solvers apply the SR1 corrections
+through a small Woodbury solve. Use `linear_solver=:mumps` to force a
+sparse factorization. The `:sweeps` solver applies only to full KKT.
 
 `Engine`, `build_solver` and `solve` accept the same `method` keyword.
 Pass it consistently when supplying an engine. The returned solution
@@ -572,12 +640,12 @@ scales_P(e), scales_S(e)           # what is in force
 ```
 
 Per state component, `S` is scaled from the terminal weight and `P` from `P0`,
-each rounded to a power of two — so the change of variables is an exponent shift
-and introduces no rounding error. With the scale at 1 the whole thing is bit-for-bit
-the identity, which is what you get unless you ask.
-
-It is **off by default**. On a problem that will not converge it often will with
-`autoscale = true`; on one that already converges from a good guess it is a wash.
+each rounded to a power of two. A fresh engine starts with unit scales.
+The default `autoscale=:auto` scales both blocks when `linear_solver=:auto`
+selects sweeps. Non-unit engine scales and explicit block settings take
+precedence. If you specify the solver yourself, pass `autoscale=true` to
+request scaling. Use `autoscale=false` to keep the current scales. A saved
+warm state always restores its own scales.
 
 When a `guess` is passed, `build_solver` widens the boundary-only scale by the
 envelope of that guess's `P`/`S` trajectory automatically — `P0` and `Qf` pin the

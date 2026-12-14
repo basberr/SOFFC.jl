@@ -64,7 +64,7 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`); `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
+| `linear_solver` | The default `:auto` delegates to ContinuousTimeSOFFCExa. Standard Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
@@ -72,6 +72,9 @@ backends, as the ExaModels path traces the user functions itself.
 | `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
 | `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
+
+`solve!` forwards its own `autoscale` setting (default `false`) to Exa.
+Use `solve!(soffc, ExaBackend(); autoscale=true)` to scale the moments.
 
 Scope: Exa's scheme is `:euler_implicit` (a problem built on another grid is
 re-gridded by `solve!`); no `chol`, `chance_bounds`, or `xref_mean = true`. The initial state is fixed: free (`NaN`)

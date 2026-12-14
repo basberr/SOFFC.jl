@@ -4,6 +4,17 @@ using ..LinearControls
 import ...ContinuousTimeSOFFCExa as CT
 using LinearAlgebra
 
+function rk4_step(drift,x,u,signal,t0,tm,t1,h)
+    isnothing(signal) || LinearControls.value!(u,signal,t0)
+    a = drift(x,u,t0)
+    isnothing(signal) || LinearControls.value!(u,signal,tm)
+    b = drift(x+(h/2)*a,u,tm)
+    c = drift(x+(h/2)*b,u,tm)
+    isnothing(signal) || LinearControls.value!(u,signal,t1)
+    f = drift(x+h*c,u,t1)
+    x .+= (h/6).*(a .+ 2 .* b .+ 2 .* c .+ f)
+end
+
 """Integrate the original nominal ODE from x0 using classical RK4.
 Return states at the NLP grid times and the largest sampled state-box violation.
 Steps land on all control knots, including the half-grid interpolation knots.
@@ -36,14 +47,7 @@ function simulate(p,U;linear=true,steps=16,reference=nothing,tf=p.data.T)
         for j in 1:steps
             k = (i-1)*steps+j
             t0,tm,t1 = (k-1)*h,(k-0.5)*h,min(k*h,tf)
-            linear && LinearControls.value!(u,signal,t0)
-            a = drift(x,u,t0)
-            linear && LinearControls.value!(u,signal,tm)
-            b = drift(x+(h/2)*a,u,tm)
-            c = drift(x+(h/2)*b,u,tm)
-            linear && LinearControls.value!(u,signal,t1)
-            f = drift(x+h*c,u,t1)
-            x .+= (h/6).*(a .+ 2 .* b .+ 2 .* c .+ f)
+            rk4_step(drift,x,u,signal,t0,tm,t1,h)
             for l in eachindex(x)
                 peak[l] = max(peak[l],d.x_lb[l]-x[l],x[l]-d.x_ub[l])
                 if !isnothing(reference)

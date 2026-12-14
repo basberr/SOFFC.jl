@@ -1,6 +1,23 @@
 @testset "Reduced KKT" begin
     ct = ContinuousTimeSOFFCExa
     method = :reduced_kkt
+    @testset "Midpoint feedback reconstruction" begin
+        lc = ct.Midpoint.LinearControls
+        L = reshape(collect(1.:12.),2,3,2)
+        c = lc.reconstruct(L,1.)
+        @test size(c.U) == (2,3,4)
+        @test lc.value(c,0.25) == L[:,:,1]
+        @test lc.value(c,0.75) == L[:,:,2]
+        @test lc.value(c,0.5) == (L[:,:,1]+L[:,:,2])/2
+        @test lc.value(c,0.) == L[:,:,1] .- 3
+        @test lc.value(c,1.) == L[:,:,2] .+ 3
+        single = lc.reconstruct(L[:,:,1:1],1.)
+        @test lc.value(single,0.) == lc.value(single,1.) == L[:,:,1]
+        @test lc.rms(c,c) == 0.
+        jump = (;t=[0.,0.5,0.5,1.], U=[0. 0. 2. 2.])
+        @test lc.value(jump,0.5) == [2.]
+        @test lc.rms(jump,lc.reconstruct(zeros(1,1),1.)) ≈ sqrt(2.)
+    end
     p = build_soffc(21)
     @test_throws ArgumentError solve(p;method=:unknown)
     @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
@@ -8,14 +25,17 @@
     @test_throws ArgumentError solve(p;method,nlp_scaling=true)
     @test_throws ArgumentError solve(p;method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
-    @test_throws ArgumentError solve(p;method,gain_policy=:riccati)
-    @test_throws ArgumentError solve(p;gain_policy=:riccati)
+    @test_throws ArgumentError solve(p;method,gain_policy=:eliminated)
+    @test_throws ArgumentError solve(p;gain_policy=:eliminated)
     orig = solve(p;method=:full_kkt,autoscale=true)
     @test orig.engine isa Engine
+    @test isnothing(orig.nlp)
+    @test_throws ArgumentError nominal_grid(orig)
     @test orig.status == :SOLVE_SUCCEEDED
     eng = Engine(p;method)
     sol = solve(p;method,engine=eng,guess=orig,autoscale=true)
     @test sol.engine === eng
+    @test eng.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
     @test sol.status == :SOLVE_SUCCEEDED
     @test length(sol.stats.solution)==eng.nvar < orig.engine.nvar
     @test psd_report(sol).ok && weights_report(sol).ok
@@ -26,6 +46,26 @@
     fb = feedback_gain_cov(sol)
     @test size(fb.L)==(1,2,20)
     @test size(fb.Σ)==(3,21)
+    tr = sol.nlp
+    grid = nominal_grid(sol)
+    @test grid.t == tr.x.t == times(sol)
+    @test grid.x == sol.x && grid.P == sol.P && grid.S == sol.S && grid.Σ == fb.Σ
+    @test size(grid.u) == (1,21) && size(sol.u) == (1,20)
+    @test grid.u[:,2:end-1] ≈ (sol.u[:,1:end-1] + sol.u[:,2:end])/2
+    @test grid.u[:,1] == tr.u(0.) && grid.u[:,end] == tr.u(sol.tf)
+    @test size(grid.L) == (1,2,21) && grid.L[:,:,end] == tr.L(sol.tf)
+    @test tr.x.values == sol.x && tr.u.values == sol.u
+    @test tr.u.t ≈ (collect(1:20) .- 0.5).*0.1
+    @test tr.P.t[tr.nodes] == tr.x.t
+    @test tr.P.values[:,tr.nodes] == sol.P
+    @test tr.S.values[:,tr.nodes] == sol.S
+    @test tr.Σ.values[:,tr.nodes] == fb.Σ
+    @test tr.P(0.) == p.data.P0 && tr.S(sol.tf) == psdstates_cost(sol,21)
+    @test tr.u(tr.u.t[2]) ≈ sol.u[:,2]
+    @test tr.x(0.05) ≈ (sol.x[:,1]+sol.x[:,2])/2
+    @test tr.L(tr.u.t[1]) ≈ fb.L[:,:,1]
+    @test_throws DomainError tr.L(-1.)
+    @test_throws DomainError tr.P(sol.tf+1.)
     @testset "Barrier filter" begin
         guard = ct.Midpoint.RoundoffFilter
         # These accessors are shared by MadNLP 0.11 and 0.12.
@@ -47,6 +87,8 @@
     @test changed.x[:,1] == [0.7,0.1]
     @test psdstates_cov(changed,1) ≈ 2p.data.P0
     @test feedback_gain_cov(sol).L == fb.L
+    @test tr.P(0.) == p.data.P0 && tr.x(0.) == p.data.x0
+    @test tr.Σ.values[:,tr.nodes] == fb.Σ
 
     @testset "Free final time" begin
         mp = ct.Midpoint
@@ -59,12 +101,16 @@
         @test_throws ArgumentError solve(SOFFCProblem(d,maps...;formulation=:covariance);method)
         s = solve(q;method)
         @test s.status == :SOLVE_SUCCEEDED
+        @test s.engine.cache[].solver.kkt.linear_solver.base isa MadNLP.MumpsSolver
         # Different plants, grids and clock layouts share solver types.
         @test typeof(s.engine.nominal) !== typeof(eng.nominal)
         @test typeof(s.engine.cache[].model) === typeof(eng.cache[].model)
         @test typeof(s.engine.cache[].solver) === typeof(eng.cache[].solver)
         @test final_time(s) ≈ 1 atol=2e-6
         @test last(times(s)) == final_time(s)
+        @test s.nlp.L.t[end] == s.nlp.P.t[end] == s.tf
+        @test s.nlp.u.t[end] ≈ 0.95s.tf
+        @test s.nlp.u(s.tf) ≈ [1.] atol=1e-5
         @test s.objective ≈ 2 atol=2e-6
         @test mp.Replay.simulate(q,s.u;tf=s.tf).X ≈ s.x atol=1e-6
         @test maximum(abs,s.u .- 1) < 1e-5
@@ -182,6 +228,7 @@
             @test s.status == :SOLVE_SUCCEEDED
             @test psd_report(s).ok && weights_report(s).ok
             if formulation === :covariance
+                @test s.engine.cache[].solver.kkt.linear_solver.base isa MadNLP.MumpsSolver
                 transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L)
                 @test norm(transferred.cb.res!(zeros(a.e.ncon),transferred.meta.x0),Inf) < 1e-6
                 @test transferred.evaluate(transferred.meta.x0).L == s.L
@@ -194,33 +241,71 @@
                 @test size(s.L)==(1,2,10)
                 @test size(s.Σ)==(3,11)
                 @test isempty(s.S)
+                @test isnothing(s.nlp.S)
+                grid = nominal_grid(s)
+                @test isnothing(grid.S) && grid.Σ == s.Σ
+                @test grid.L[:,:,1:end-1] == s.L && grid.L[:,:,end] == s.L[:,:,end]
+                @test s.nlp.Σ.values[:,s.nlp.nodes] == s.Σ
+                @test s.nlp.L(s.nlp.x.t[2]) == s.L[:,:,2]
+                @test s.nlp.L(s.tf) == s.L[:,:,end]
                 @test iszero(s.Σ[:,1])
                 @test feedback_gain_cov(s).L == s.L
                 @test length(s.stats.solution)==70
                 @testset "Eliminated feedback, noise order $noise_order" begin
-                    engine = Engine(prob;method,gain_policy=:riccati)
+                    engine = Engine(prob;method,gain_policy=:eliminated)
+                    @test engine.gain_policy === :eliminated
+                    @test ct.Midpoint.check_gain_policy(prob,:riccati) === :eliminated
+                    @test_throws ArgumentError Engine(prob;method,gain_policy=:unknown)
                     @test engine.nvar == engine.nominal.nvar == 50
                     @test_throws ArgumentError solve(prob;method,engine,L_lb=zeros(1,2))
                     @test_throws ArgumentError solve(prob;method,engine,L_guess=s.L)
                     @test_throws ArgumentError solve(prob;method,engine,gain_policy=:explicit)
                     r = solve(prob;method,engine,guess=s,substeps=counts)
                     @test r.status == :SOLVE_SUCCEEDED
+                    @test engine.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
                     @test psd_report(r).ok && weights_report(r).ok
                     @test size(r.L) == size(s.L) && all(isfinite,r.L)
                     @test iszero(r.Σ[:,1])
-                    dense = ct.Midpoint.sample_gains(r;refinement=3)
-                    @test size(dense.L) == (1,2,3sum(counts))
-                    @test issorted(dense.time) && 0 < first(dense.time) < last(dense.time) < r.tf
-                    @test dense.interval == [i for i in eachindex(counts) for _ in 1:3counts[i]]
-                    @test_throws ArgumentError ct.Midpoint.sample_gains(r;refinement=0)
+                    tr = r.nlp
+                    @test tr.nodes == cumsum([1;counts])
+                    @test length(tr.P.t) == sum(counts)+1
+                    @test tr.S.t == tr.P.t == tr.Σ.t
+                    @test tr.Σ.values[:,tr.nodes] == r.Σ
+                    @test tr.P.values[:,tr.nodes] == r.P
+                    @test all(tr.L(t) ≈ r.L[:,:,i] for (i,t) in enumerate(tr.u.t))
+                    @test tr.L.t[1] == 0. && tr.L.t[end] == r.tf
+                    @test issorted(tr.L.t)
+                    old = (tr.L(0.04),tr.S(0.04),tr.Σ(0.04))
+                    grid = nominal_grid(r)
+                    @test grid.S == tr.S.values[:,tr.nodes] && grid.Σ == r.Σ
+                    @test all(grid.L[:,:,i] == tr.L(t) for (i,t) in enumerate(grid.t))
                     @test resolve!(engine).objective ≈ r.objective rtol=1e-7
-                    @test_throws ArgumentError ct.Midpoint.sample_gains(r)
-                    @test solve(prob;method,gain_policy=:riccati,warm=warm_state(r),
+                    @test (tr.L(0.04),tr.S(0.04),tr.Σ(0.04)) == old
+                    @test nominal_grid(r).L == grid.L
+                    uneven = repeat([2,3],5)
+                    mix = solve(prob;method,gain_policy=:eliminated,guess=r,substeps=uneven)
+                    @test mix.status == :SOLVE_SUCCEEDED
+                    mt = mix.nlp
+                    @test mt.P.t[mt.nodes] == mt.x.t
+                    @test length(mt.L.t) == 2sum(uneven)+5
+                    @test all(mt.L(t) ≈ mix.L[:,:,i] for (i,t) in enumerate(mt.u.t))
+                    @test mt.P(mt.P.t[2]/2) ≈ (mt.P(0.)+mt.P(mt.P.t[2]))/2
+                    @test solve(prob;method,gain_policy=:eliminated,warm=warm_state(r),
                         substeps=counts).objective ≈ r.objective rtol=1e-7
                     # Several moment substeps share each nominal input.
-                    b = ct.Midpoint.problem(prob;substeps=fill(3,10),gain_policy=:riccati)
+                    b = ct.Midpoint.problem(prob;substeps=fill(3,10),gain_policy=:eliminated)
                     x = v[1:engine.nvar]
                     gradient = b.cb.grad!(similar(x),x)
+                    if noise_order == 1
+                        # A non-PD effective R in one worker must trigger the
+                        # same cold restart as a serial factorization failure.
+                        value = b.cb.obj(x)
+                        b.policy.steps[2].delta[4][1,1] = -1e20
+                        b.invalidate!()
+                        @test b.cb.obj(x) == value
+                        @test b.cb.grad!(similar(x),x) == gradient
+                        @test !any(b.policy.failed)
+                    end
                     curv(y) = b.cb.objh!(zeros(length(b.cb.O.I)),y)
                     H0 = curv(x)
                     for _ in 1:3
@@ -309,7 +394,7 @@
         function sampled_gap(M,order)
             q = scalar(M,:covariance,order)
             substeps = ones(Int,M)
-            a = ct.Midpoint.problem(q;substeps,gain_policy=:riccati)
+            a = ct.Midpoint.problem(q;substeps,gain_policy=:eliminated)
             r = a.evaluate(a.meta.x0)
             b = ct.Midpoint.problem(q;substeps,L_guess=r.L)
             fixed = b.evaluate(b.meta.x0)

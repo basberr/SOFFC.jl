@@ -1,11 +1,10 @@
 # Scaling: the exact power-of-two congruence, and the envelope extension that
 # widens it using an LQG (Newton-Sylvester Riccati) trajectory.
 
-@testset "autoscale!: identity by default, exact and reversible when asked" begin
+@testset "autoscale!: unit scales on a fresh engine" begin
     prob = build_soffc(11)
 
-    # No call at all is the identity change of variables -- "OFF by default...
-    # which is what you get unless you ask" (scaling.jl's own header comment).
+    # Automatic scaling happens in build_solver, after the guess is available.
     e0 = Engine(prob)
     @test all(==(1.0), scales_P(e0))
     @test all(==(1.0), scales_S(e0))
@@ -75,6 +74,32 @@ end
 
     r = psd_report(sol_scaled)
     @test r.ok
+end
+
+@testset "Full KKT automatic solver and moment scales" begin
+    ct = ContinuousTimeSOFFCExa
+    p = build_soffc(11)
+    s = solve(p)
+    @test s.status == :SOLVE_SUCCEEDED
+    @test s.engine.cache[].solver.kkt.linear_solver isa ct.SweepSolver
+    ref = autoscale!(Engine(p))
+    @test scales_P(s.engine) == ref.sP != ones(3)
+    @test scales_S(s.engine) == ref.sS != ones(3)
+    @test build_solver(build_sooc(11)).kkt.linear_solver isa ct.SweepSolver
+    @test build_solver(build_det(11)).kkt.linear_solver isa MadNLP.MumpsSolver
+    @test build_solver(p; nlp_scaling=true).kkt.linear_solver isa MadNLP.MumpsSolver
+    e = Engine(p)
+    @test build_solver(p; engine=e, linear_solver=:mumps).kkt.linear_solver isa MadNLP.MumpsSolver
+    @test all(isone, scales_P(e)) && all(isone, scales_S(e))
+    plain = solve(p; method=:full_kkt, autoscale=false)
+    @test plain.status == :SOLVE_SUCCEEDED
+    @test all(isone, scales_P(plain.engine)) && all(isone, scales_S(plain.engine))
+    restarted = solve(p; warm=warm_state(plain))
+    @test restarted.status == :SOLVE_SUCCEEDED
+    @test all(isone, scales_P(restarted.engine)) && all(isone, scales_S(restarted.engine))
+    set_scales!(e; sP=fill(4.,3))
+    build_solver(p; engine=e)
+    @test scales_P(e) == fill(4.,3)
 end
 
 @testset "set_scales!: explicit factors round-trip" begin

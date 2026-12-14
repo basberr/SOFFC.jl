@@ -405,7 +405,8 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
     function evaluate(v)
         val = update!(v)
         isfinite(val) || error("invalid covariance rollout at solution")
-        (;cost=val,P=copy.(r.P),Σ=copy.(Σ[r.grid.edge]),L=copy(gains(v)))
+        allP,allΣ = copy.(r.allP),copy.(Σ)
+        (;cost=val,P=allP[r.grid.edge],Σ=allΣ[r.grid.edge],L=copy(gains(v)),allP,allΣ)
     end
     Hu = [zeros(m,m) for _ in 1:M]
     HL = [zeros(n*m,n*m) for _ in 1:M]

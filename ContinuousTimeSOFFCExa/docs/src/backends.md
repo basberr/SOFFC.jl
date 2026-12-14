@@ -84,11 +84,15 @@ errors rather than letting it happen.
 
 ## Linear solvers
 
-`linear_solver` takes a symbol or a solver type:
+The full KKT method accepts a solver symbol or a solver type. The default
+`:auto` selects `:sweeps` with automatic moment scaling for Float64 CPU
+models with moments, the standard sparse KKT layout and `nlp_scaling=false`.
+Other CPU configurations use MUMPS. Metal retains `:sds`.
+For reduced KKT see [Full and reduced KKT systems](@ref).
 
 | symbol | solver |
 |---|---|
-| `:mumps` | `MadNLP.MumpsSolver` (default) |
+| `:mumps` | `MadNLP.MumpsSolver` |
 | `:umfpack` | `MadNLP.UmfpackSolver` |
 | `:ldl` | `MadNLP.LDLSolver` |
 | `:cholmod` | `MadNLP.CHOLMODSolver` — **Cholesky, needs a POSITIVE-DEFINITE matrix; the default `SparseKKTSystem` is indefinite, so this is only usable with a `kkt_system` that condenses to one** |

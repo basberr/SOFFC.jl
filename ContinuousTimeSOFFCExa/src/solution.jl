@@ -2,6 +2,31 @@
 # solution.jl --- what comes back: Solution, the accessors, the PSD report
 # =============================================================================
 
+# A signal owns its data independently of the solver workspace. Only u needs
+# additional interpolation knots (the two bounded endpoints).
+struct TrajectorySignal{D}
+    t::Vector{Float64}
+    values::Array{Float64,D}
+    knots::NamedTuple{(:t,:U),Tuple{Vector{Float64},Array{Float64,D}}}
+    nx::Int  # nonzero for a packed symmetric matrix
+end
+TrajectorySignal(t,A; knots=(;t,U=A), nx=0) = TrajectorySignal(t,A,knots,nx)
+
+function (s::TrajectorySignal)(t::Real)
+    v = Midpoint.LinearControls.value(s.knots,t)
+    s.nx == 0 ? v : unpack_P(v,s.nx)
+end
+
+struct ReducedTrajectory
+    x::TrajectorySignal{2}
+    u::TrajectorySignal{2}
+    P::TrajectorySignal{2}
+    S::Union{Nothing,TrajectorySignal{2}}
+    Σ::TrajectorySignal{2}
+    L::TrajectorySignal{3}
+    nodes::Vector{Int}
+end
+
 """
     Solution
 
@@ -20,6 +45,14 @@ horizon flown (solved for when free). `sol.stats` holds the raw MadNLP result an
 its multipliers. For first-order covariance solves, the returned policy and
 moments can include the initial-gain correction described in `solve`.
 `sol.params` holds the declared parameter values at solve time.
+
+For reduced KKT, `sol.nlp` holds signals on the physical grids used by the
+solve, including quantities recovered by the oracle. Use [`nominal_grid`](@ref)
+to sample all available signals at the same N state nodes.
+For example, `sol.nlp.P.t` and `.values` give times and packed columns,
+and `sol.nlp.P(t)` interpolates and unpacks a matrix. The same interface
+applies to x, u, S, Σ and L. S is absent (`nothing`) for explicit covariance.
+The full KKT method leaves `sol.nlp` as `nothing`.
 """
 struct Solution{E}
     engine::E
@@ -36,7 +69,34 @@ struct Solution{E}
     params::NamedTuple
     Σ::Matrix{Float64}
     L::Array{Float64,3}
+    nlp::Union{Nothing,ReducedTrajectory}
 end
+
+"""
+    nominal_grid(sol)
+
+Return `(t, x, u, P, S, Σ, L)` at the N nominal state nodes of a reduced KKT
+solution. The last array dimension indexes time. Symmetric matrices are
+packed as in `sol.P`. Explicit covariance feedback has `S === nothing`.
+
+States and moments are taken directly from the solution. Controls interpolate
+the midpoint samples, with extrapolated endpoints clipped to the control
+bounds. At a gain jump use the right limit, except at the terminal node.
+The returned arrays can share storage with `sol`.
+"""
+function nominal_grid(sol::Solution)
+    nlp = sol.nlp
+    isnothing(nlp) && throw(ArgumentError("nominal_grid requires method=:reduced_kkt"))
+    t = nlp.x.t
+    S = isnothing(nlp.S) ? nothing : nlp.S.values[:,nlp.nodes]
+    Σ = nlp.Σ.values[:,nlp.nodes]
+    (;t, x=sol.x, u=stack(nlp.u,t), P=sol.P, S, Σ, L=stack(nlp.L,t))
+end
+
+Solution{E}(e::E,x,u,P,S,tf,obj,status,iter,time,stats,p,Σ,L) where E =
+    Solution{E}(e,x,u,P,S,tf,obj,status,iter,time,stats,p,Σ,L,nothing)
+Solution(e,x,u,P,S,tf,obj,status,iter,time,stats,p,Σ,L) =
+    Solution{typeof(e)}(e,x,u,P,S,tf,obj,status,iter,time,stats,p,Σ,L)
 
 function Solution{E}(e::E, x, u, P, S, tf, objective, status, iter, time, stats, p;
     primal=nothing) where E
@@ -82,13 +142,13 @@ the N nodes (column 1 is zero).  Σ is not the state covariance: that is P + Σ,
 P (`psdstates_cov`) the estimation-error covariance.
 
 For `formulation=:covariance`, return the solved gains and Σ. With reduced
-`gain_policy=:riccati`, L contains midpoint samples and Σ corresponds to the
-varying gain. Use `Midpoint.sample_gains(sol; refinement=8)` before engine
-reuse to sample the policy within each moment substep.
+`gain_policy=:eliminated`, L contains midpoint samples and Σ corresponds to the
+varying gain. Use `sol.nlp.L(t)` to interpolate the stored policy.
 For `:cost_to_go`, reconstruct
 the Riccati gain `R^-1 (B' S + N')` per stage and Σ propagated forward by implicit Euler
-on the solution's grid under `:full_kkt`. Under `:reduced_kkt` the reconstruction
-uses midpoint weights and a Padé Lyapunov step for the estimate covariance.
+on the solution's grid under `:full_kkt`. Under `:reduced_kkt` read the
+interpolated midpoint gains and the estimate covariance from the stored
+moment adjoints at the nominal nodes.
 """
 feedback_gain_cov(s::Solution) = _solution_feedback(s; propagate_covariance=true)
 

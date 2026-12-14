@@ -17,7 +17,7 @@ function policy_storage(w,e,k)
     end
     steps = [policy_step(r.nodes[j].c) for j in eachindex(r.nodes)]
     scratch = [(zeros(k.nv),zeros(e.nu,e.nu)) for _ in w.chunk]
-    (;stages,steps,scratch,terminal=zeros(e.nx,e.nx),
+    (;stages,steps,scratch,failed=zeros(Bool,length(w.chunk)),terminal=zeros(e.nx,e.nx),
         correction=zeros(length(steps)),errors=zeros(length(steps)),stats=Ref((0,0.)))
 end
 
@@ -89,6 +89,26 @@ function policy_update!(node,s,step,h,work)
     mul!(copyto!(c.Qc,c.Q),c.N,step.K,-1.,1.)
     refresh_flow!(node.fp,h,c.A,c.D,c.V)
     refresh_flow!(node.fs,h,c.Ac',c.L,c.Qc)
+end
+
+# Only the propagation and its adjoint need chronological order. Each
+# substep owns its two Padé flows and reads the frozen interval data.
+function policy_flows!(policy,w)
+    r = w.r
+    Threads.@threads for t in eachindex(w.chunk)
+        policy.failed[t] = false
+        try
+            for j in t:length(w.chunk):length(r.nodes)
+                i = searchsortedlast(r.grid.edge,j)
+                policy_update!(r.nodes[j],policy.stages[i],policy.steps[j],r.dt[j],w.chunk[t])
+            end
+        catch err
+            # Keep numerical failures local so policy_solve! can retry from zero.
+            err isa Union{SingularException,PosDefException} || rethrow()
+            policy.failed[t] = true
+        end
+    end
+    !any(policy.failed)
 end
 
 function policy_target!(s,step,c,work,h)
@@ -236,9 +256,7 @@ function policy_iterate!(policy,w,e,k,v,Hu)
     policy_setup!(policy,w,k,e,v)
     tol = 1e-10
     for iter in 1:80
-        for (i,s) in enumerate(policy.stages), j in r.grid.edge[i]:r.grid.edge[i+1]-1
-            policy_update!(r.nodes[j],s,policy.steps[j],r.dt[j],first(w.chunk))
-        end
+        policy_flows!(policy,w) || return Inf
         value = propagate!(w)
         isfinite(value) || return Inf
         b = adjoints!(w)
@@ -267,50 +285,20 @@ end
 # The adjoint of a regulator impulse equals the covariance of the estimate.
 # In the discrete objective the innovation enters half on either side of
 # the regulator flow, so restore the right half to get each node value.
-function policy_snapshot(w,k)
+function estimate_snapshot(w)
     r = w.r
     adjoints!(w)
-    L = riccati_gains(w,k;noise=false)
-    Σ = [zero(r.P[1]) for _ in r.P]
-    for i in axes(L,3)
-        j = r.grid.edge[i+1]-1
+    Σ = [zero(r.P[1]) for _ in r.allP]
+    for j in eachindex(r.dt)
         Z = (r.allP[j]+r.allP[j+1])/2
-        Σ[i+1] .= w.ls[j] + (r.dt[j]/2)*(Z*r.nodes[j].c.D*Z)
-        sym!(Σ[i+1])
+        Σ[j+1] .= w.ls[j] + (r.dt[j]/2)*(Z*r.nodes[j].c.D*Z)
+        sym!(Σ[j+1])
     end
-    (;L,Σ)
+    Σ
 end
 
-"""Sample the last Riccati solve at equally spaced midpoints within each
-moment substep. Call before reusing the engine. The returned arrays are
-independent of later solves. The nominal control is indexed by interval."""
-function sample_gains(sol::CT.Solution; refinement::Integer=1)
-    refinement > 0 || throw(ArgumentError("refinement must be positive"))
-    e = sol.engine
-    e isa CT.ReducedEngine && e.gain_policy === :riccati ||
-        throw(ArgumentError("sample_gains requires gain_policy=:riccati"))
-    cache = e.cache[]
-    get(cache,:policy_result,nothing) === sol.L ||
-        throw(ArgumentError("sample gains before reusing the solver"))
-    a = cache.a
-    a.cb.obj(sol.stats.solution)
-    r = a.w.r
-    n = e.nx
-    f,U,S = flow_storage(n),lu_storage(n),zeros(n,n)
-    ns = length(r.dt)*refinement
-    L = zeros(e.nu,n,ns)
-    time,interval = zeros(ns),zeros(Int,ns)
-    for i in 1:e.M
-        start = r.grid.edge[i]
-        for j in start:r.grid.edge[i+1]-1, k in 1:refinement
-            t = (j-1)*refinement+k
-            c = r.nodes[j].c
-            δ = (k-0.5)*(r.dt[j]/refinement)
-            time[t] = (i-1)*e.nominal.dtau+(j-start)*r.dt[j]+δ
-            interval[t] = i
-            regulator_sample!(S,f,U,r,j,r.dt[j]-δ)
-            L[:,:,t] = c.R \ (c.B'*S+c.N')
-        end
-    end
-    (;time,interval,L)
+function policy_snapshot(w,k)
+    allΣ = estimate_snapshot(w)
+    L = riccati_gains(w,k;noise=false)
+    (;L,Σ=allΣ[w.r.grid.edge],allΣ)
 end

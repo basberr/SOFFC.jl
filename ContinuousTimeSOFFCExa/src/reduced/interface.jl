@@ -23,10 +23,8 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
     p isa SOFFCProblem || throw(ArgumentError("method=:reduced_kkt requires SOFFCProblem"))
     _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
-    policy = something(gain_policy,engine isa ReducedEngine ? engine.gain_policy : :explicit)
-    policy in (:explicit,:riccati) || throw(ArgumentError("gain_policy must be :explicit or :riccati"))
-    policy === :riccati && !_covariance(p) && throw(ArgumentError(
-        "gain_policy=:riccati requires formulation=:covariance"))
+    policy = Midpoint.check_gain_policy(p,
+        something(gain_policy, engine isa ReducedEngine ? engine.gain_policy : :explicit))
     isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&
         codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
         "reduced KKT uses the Float64 CPU oracle with automatic code generation"))
@@ -174,48 +172,87 @@ function warm_state(e::ReducedEngine)
 end
 
 _pack_nodes(X) = reduce(hcat,pack_vech.(X))
+
+# The regulator weights may change at a substep boundary. Keep both
+# one-sided limits. LinearControls selects the right limit at a shared knot.
+function _gain_signal(a,r,tx,tu,tm)
+    if !hasproperty(r,:allS)
+        # Explicit feedback is held over each nominal interval.
+        t = repeat(tx;inner=2)[2:end-1]
+        return TrajectorySignal(t,repeat(r.L;inner=(1,1,2)))
+    end
+    # Retain exact midpoint samples already computed for the legacy L field
+    # if they fall inside a substep. Endpoint gains need only a small solve.
+    edge = a.w.r.grid.edge
+    nk = 2length(a.w.r.dt) + (hasproperty(r,:L) ? count(isodd,a.counts) : 0)
+    t = Vector{Float64}(undef,nk)
+    L = Array{Float64}(undef,a.e.nu,a.e.nx,nk)
+    b = 0
+    for i in eachindex(tu)
+        lo,hi = edge[i],edge[i+1]
+        for j in lo:hi-1
+            c = a.w.r.nodes[j].c
+            F = cholesky(Symmetric(c.R))
+            for k in j:j+1
+                b += 1
+                t[b] = tm[k]
+                L[:,:,b] = F \ (c.B'*r.allS[k]+c.N')
+                if k == j && hasproperty(r,:L) && 2j+1 == lo+hi
+                    b += 1
+                    t[b] = tu[i]
+                    @views L[:,:,b] .= r.L[:,:,i]
+                end
+            end
+        end
+    end
+    TrajectorySignal(t,L)
+end
+
+function _reduced_trajectory(a,r,X,U,tf)
+    e = a.e
+    d = e.prob.data
+    nodes = copy(a.w.r.grid.edge)
+    tx = collect(range(0.,tf;length=e.M+1))
+    u = Midpoint.LinearControls.reconstruct(U,tf;lower=d.u_lb,upper=d.u_ub)
+    tu = u.t[2:end-1]
+    # The free-time oracle integrates on [0,1]. Return physical time for
+    # every signal and use identical knot values at coincident samples.
+    tm = Vector{Float64}(undef,last(nodes))
+    for i in eachindex(tu)
+        lo,hi = nodes[i],nodes[i+1]
+        tm[lo:hi] .= range(tx[i],tx[i+1];length=hi-lo+1)
+        iseven(hi-lo) && (tm[(lo+hi)÷2] = tu[i])
+    end
+    moment(A) = TrajectorySignal(tm,_pack_nodes(A);nx=e.nx)
+    Σ = hasproperty(r,:allΣ) ? r.allΣ : Midpoint.estimate_snapshot(a.w)
+    ReducedTrajectory(TrajectorySignal(tx,X),TrajectorySignal(tu,U;knots=u),
+        moment(r.allP),hasproperty(r,:allS) ? moment(r.allS) : nothing,
+        moment(Σ),_gain_signal(a,r,tx,tu,tm),nodes)
+end
+
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
     X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
     r = a.evaluate(st.solution)
-    P = _pack_nodes(r.P)
-    if _covariance(e.prob)
-        S,Σ,L = zeros(0,0),_pack_nodes(r.Σ),r.L
-        e.gain_policy === :riccati && (e.cache[] = merge(e.cache[],(;policy_result=L)))
-    else
-        S,Σ,L = _pack_nodes(r.S),zeros(0,0),zeros(0,0,0)
-    end
     tf = e.nominal.oclk == 0 ? e.prob.data.T : st.solution[e.nominal.oclk+1]
+    tr = _reduced_trajectory(a,r,X,U,tf)
+    P = tr.P.values[:,tr.nodes]
+    if _covariance(e.prob)
+        S,Σ,L = zeros(0,0),tr.Σ.values[:,tr.nodes],r.L
+    else
+        S,Σ,L = tr.S.values[:,tr.nodes],zeros(0,0),zeros(0,0,0)
+    end
     sol = Solution{typeof(e)}(e,X,U,P,S,tf,st.objective,Symbol(st.status),
-                             st.iter,t,st,params(e),Σ,L)
+                             st.iter,t,st,params(e),Σ,L,tr)
     _check_solution(sol,check_psd,check_weights)
 end
 
 _eltype(::ReducedEngine) = Float64
 
-# Only use the solution snapshot here. A later resolve! can already have
-# changed both the live parameters and the oracle's internal substep grid.
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
-    p = s.engine.prob
-    _covariance(p) && return (;s.L,s.Σ)
-    n,m,M = s.engine.nx,s.engine.nu,s.engine.M
-    L = zeros(m,n,M)
-    Σ = propagate_covariance ? zeros(_np(n),M+1) : zeros(0,0)
-    Y = zeros(n,n)
-    h = s.tf/M
-    par = _stage_params(p.data,s.params,h)
-    for i in 1:M
-        x,u,t = (s.x[:,i]+s.x[:,i+1])/2,s.u[:,i],(i-0.5)*h
-        _,A,B,_,C,W,Ri = _init_node(p,x,u,t,par)
-        Si = unpack_P((s.S[:,i]+s.S[:,i+1])/2,n)
-        K = Ri*B'*Si
-        _cross_terms(p) && (K .+= Ri*_weight_N(p,x,u,t,par)')
-        L[:,:,i] = K
-        if propagate_covariance
-            PC = unpack_P((s.P[:,i]+s.P[:,i+1])/2,n)*C'
-            Y = Midpoint.estimate_step(A-B*K,Y,PC*W*PC',h).Ynext
-            Σ[:,i+1] = pack_vech(Y)
-        end
-    end
+    _covariance(s.engine.prob) && return (;s.L,s.Σ)
+    tr = s.nlp
+    L = stack(tr.L,tr.u.t)
+    Σ = propagate_covariance ? tr.Σ.values[:,tr.nodes] : zeros(0,0)
     (;L,Σ)
 end

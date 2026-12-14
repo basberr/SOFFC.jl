@@ -137,6 +137,15 @@ function terminal_pullback!(out,r,W)
     end
 end
 
+function check_gain_policy(p, policy)
+    policy === :riccati && (policy = :eliminated) # earlier research scripts
+    policy in (:explicit, :eliminated) ||
+        throw(ArgumentError("gain_policy must be :explicit or :eliminated"))
+    policy === :eliminated && !CT._covariance(p) && throw(ArgumentError(
+        "gain_policy=:eliminated requires formulation=:covariance"))
+    policy
+end
+
 """Build a CPU problem with one control per interval.
 Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
@@ -144,12 +153,10 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
-    if gain_policy === :riccati
-        CT._covariance(p) || throw(ArgumentError("Riccati policy requires :covariance"))
+    gain_policy = check_gain_policy(p, gain_policy)
+    if gain_policy === :eliminated
         any(!isnothing,(L_guess,L_lb,L_ub)) && throw(ArgumentError(
             "gain guesses and bounds require gain_policy=:explicit"))
-    elseif gain_policy !== :explicit
-        throw(ArgumentError("unknown gain policy"))
     end
     !CT._covariance(p) && any(!isnothing,(L_guess,L_lb,L_ub)) &&
         throw(ArgumentError("gain inputs require formulation=:covariance"))
@@ -198,13 +205,13 @@ function problem(p::CT.SOFFCProblem; substeps=:auto, use_cache=true,
             initial = refresh!(w,e,k,v)
         end
     end
-    if gain_policy === :riccati
+    if gain_policy === :eliminated
         policy = policy_storage(w,e,k)
         a = build_oracle(e,k,nominal,base.meta,counts,w,initial,policy)
         function recover(x)
             val = a.evaluate(x)
             isfinite(val.cost) || error("Riccati policy iteration failed at the final point")
-            (;val.cost,val.P,policy_snapshot(w,k)...)
+            (;val.cost,val.P,val.allP,val.allS,policy_snapshot(w,k)...)
         end
         return merge(a,(;evaluate=recover))
     end

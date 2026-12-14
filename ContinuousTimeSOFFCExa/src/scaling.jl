@@ -8,7 +8,7 @@
 # symmetric congruence, and the flow rows are divided by the same scale, so the
 # change of variables is exact; with scale 1 it is the identity bit for bit.
 # The scales live in the kernel parameter vector, so `set_scales!` re-traces
-# nothing.  Off by default: it is a robustness lever, not a speed one.
+# nothing. A fresh engine starts at unit scale. build_solver selects scaling.
 
 """
     _scale_from_diag(d, nx; rtol=1e-6) -> Vector{Float64}

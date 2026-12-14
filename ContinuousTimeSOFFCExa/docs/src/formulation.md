@@ -82,11 +82,22 @@ subdivision without increasing the number of controls.
 
 ### Eliminating unconstrained feedback
 
-The experimental `gain_policy=:riccati` option solves a **continuous-time**
-feedback problem on each frozen nominal interval. The feedback can vary
-within that interval. Explicit gains solve a different finite-dimensional
-problem, with one constant matrix per interval. They remain the default
-and are required for feedback bounds.
+The experimental `gain_policy=:eliminated` option computes feedback inside
+the oracle. The current implementation minimizes over the gain at each
+time. It freezes the nominal coefficients over a control interval, but
+the cost-to-go matrix S(t) evolves backward from the terminal condition.
+Using the public sign convention, the gain solves
+`R L(t) = Bᵀ S(t) + Nᵀ` with the effective weights on that substep.
+
+For example, consider a scalar integrator with unit effort and terminal
+weights and zero running state and mixed weights. With additive noise,
+`L(t) = S(t) = 1/(1 + T - t)`. All coefficients are constant, yet the
+gain rises from 0.5 to 1 over the last unit of time.
+
+Elimination alone places no restriction on time variation. Eliminating
+a held gain would require minimizing the interval cost over one shared
+matrix. Use the default `gain_policy=:explicit` for one held gain per
+interval or for gain bounds.
 
 For additive noise the usual two Riccati sweeps suffice. For first-order
 noise the forward and backward equations are coupled. The oracle iterates
@@ -140,6 +151,14 @@ only a solve with the effective effort matrix. No inverse of Σ or dense
 trajectory Hessian is needed. A sweep costs linear work in the number of
 substeps, with cubic dense matrix operations for fixed channel counts.
 First-order noise multiplies this cost by the number of inner iterations.
+
+The oracle starts each new evaluation from the last converged corrections.
+Within an iteration, the local Padé flows depend only on the current
+corrections and frozen nominal data. Julia threads build them independently
+across moment substeps. The Riccati propagation and adjoint recursions then
+follow their time order. The convergence test uses the largest relative
+block residual over all substeps, with a scale floor of `1e-4` and tolerance
+`1e-10`. A failed iteration can restart from zero corrections.
 
 The inner iteration reuses the last shifts. It stops at a maximum block
 residual of `1e-10`, scaling each block by the larger of `1e-4` and the
