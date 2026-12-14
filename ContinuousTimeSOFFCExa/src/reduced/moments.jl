@@ -93,15 +93,51 @@ function step!(Y,fac,f,X)
     sym!(rdiv!(Y,factor!(fac)))
 end
 
+# The two chains have no cross-dependence until the running cost or
+# adjoint sources are evaluated. Avoid spawning for short, small systems.
+function riccati_pair!(first!,second!,w)
+    if Threads.nthreads() == 1 || length(w.r.nodes)*size(w.r.allP[1],1)^3 < 32768
+        first!(w)
+        second!(w)
+        return
+    end
+    task = Threads.@spawn try
+        second!(w)
+        nothing
+    catch err
+        err isa SingularException || rethrow()
+        err
+    end
+    try
+        first!(w)
+    finally
+        # Always join before reusing the workspace. A singular graph must
+        # reach the policy retry as a SingularException.
+        err = fetch(task)
+        isnothing(err) || throw(err)
+    end
+    nothing
+end
+
+function filter_steps!(w)
+    r = w.r
+    for i in eachindex(r.nodes)
+        step!(r.allP[i+1],r.U[i],r.nodes[i].fp,r.allP[i])
+    end
+end
+
+function regulator_steps!(w)
+    r = w.r
+    for j in reverse(eachindex(r.nodes))
+        step!(r.allS[j],r.V[j],r.nodes[j].fs,r.allS[j+1])
+    end
+end
+
 function propagate!(w)
+    riccati_pair!(filter_steps!,regulator_steps!,w)
     r = w.r
     P,S = r.allP,r.allS
     N = length(r.nodes)
-    for i in 1:N
-        step!(P[i+1],r.U[i],r.nodes[i].fp,P[i])
-        j = N+1-i
-        step!(S[j],r.V[j],r.nodes[j].fs,S[j+1])
-    end
     X,Y,T,Z = w.seq
     cost = dot(S[end],P[end])
     for i in 1:N

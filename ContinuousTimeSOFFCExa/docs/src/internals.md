@@ -291,7 +291,37 @@ including for multiplicative noise. Changes of moment adjoints, mixed
 control and gain terms, and other omitted curvature are approximated
 through positive SR1 updates.
 
+## Reduced feedback iteration
+
+Only `formulation=:covariance` with `gain_policy=:eliminated` and
+`noise_order=1` uses this iteration. At a new trial point, `policy_setup!`
+evaluates the nominal coefficients and noise Jacobians once per interval.
+Each pass rebuilds the flows with the current corrections, propagates P and
+S, then runs both adjoints. These adjoints supply the new noise and cost
+corrections even for an objective-only evaluation.
+
+For each moment substep, `policy_weights!` compares the current and target
+corrections for V, W, Q, R and N. For each block it divides the largest
+absolute entry of the difference by the larger of `1e-4` and the largest
+absolute target entry. When all five errors are below `1e-10` on a substep,
+`policy_pullback!` computes its gradient contribution and local control
+curvature. The oracle accepts these derivatives only if **every** substep
+passes in the same iteration. Otherwise the next pass recomputes them.
+
+The solver reuses the previous corrections as a starting point. If an
+attempt fails numerically or reaches 80 passes without convergence, it
+retries once from zero corrections. A second failure returns `Inf` for
+that trial point.
+
 ## Reduced CPU callbacks
+
+The Riccati integrator distributes independent interval work with
+`Threads.@threads`, using separate scratch buffers for each chunk.
+`riccati_pair!` runs one sweep on the calling task and starts the other
+with `Threads.@spawn`. Both finish before the running cost is evaluated.
+The reverse sweeps can then run as another pair. Each pair runs sequentially
+if Julia has one thread or `nsteps * nx^3 < 32768`, where `nsteps` counts
+all moment substeps. This threshold applies only to pairing.
 
 The midpoint oracle wraps the generated nominal callbacks before composing
 them with the moment integrator and SR1 updates. This keeps plant-specific

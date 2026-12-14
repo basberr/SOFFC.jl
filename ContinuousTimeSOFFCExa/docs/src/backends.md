@@ -2,12 +2,16 @@
 
 ## Backend and code generation
 
-**`backend`** decides where the *oracle* runs — the residual, Jacobian and Hessian
-kernels.
+For full KKT, **`backend`** selects where the residual, Jacobian and Hessian
+kernels run.
 
 - `nothing` (default): `Polyester.@batch` over OS threads.
 - any `KernelAbstractions.Backend` — `CPU()`, `CUDABackend()`, `MetalBackend()`:
   the KA kernels in `oracle.jl`.
+
+Reduced KKT runs on the CPU. Its moment integrator uses Julia's
+`Threads.@threads` and `Threads.@spawn`. The specialized block solver uses
+`Polyester.@batch` for stage elimination. See [Reduced CPU callbacks](@ref).
 
 `KA.CPU()` is not a performance option. It is how the device code path gets
 exercised on a machine with no device, and it is what the test suite uses to assert

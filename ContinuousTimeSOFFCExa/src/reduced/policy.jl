@@ -48,24 +48,41 @@ function policy_stage(c,k)
         T=zeros(n,n),U=zeros(n,m),X=zeros(n,m),price=zeros(ny,ny),sensor=zeros(ny,n))
 end
 
+# Catch numerical failures inside the worker so the caller can retry
+# from zero shifts. Each chunk has its own scratch and failure flag.
+function policy_chunks!(f,policy,w)
+    Threads.@threads for t in eachindex(w.chunk)
+        policy.failed[t] = false
+        try
+            f(t,w.chunk[t])
+        catch err
+            err isa Union{SingularException,PosDefException} || rethrow()
+            policy.failed[t] = true
+        end
+    end
+    !any(policy.failed)
+end
+
 function policy_setup!(policy,w,k,e,x)
     r = w.r
-    work = first(w.chunk)
     copyto!(r.terminal,1,x,first(first(ranges(e,e.M))),e.nx)
     r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
-    for (i,s) in enumerate(policy.stages)
-        a = r.grid.edge[i]
-        refresh_stage!(r.z[i],e,x,i)
-        refresh_node!(r.nodes[a],work,k,r.z[i],r.dt[a];regulator=false)
-        c = r.nodes[a].c
-        k.cross || fill!(c.N,0.)
-        noise_maps!(s.maps,k,c,r.z[i],work)
-        V,W,Q,R,N = s.base
-        copyto!(V,c.V)
-        mul!(W,c.H,c.H')
-        copyto!(Q,c.Q)
-        copyto!(R,c.R)
-        copyto!(N,c.N)
+    policy_chunks!(policy,w) do t,work
+        for i in t:length(w.chunk):e.M
+            a = r.grid.edge[i]
+            s = policy.stages[i]
+            refresh_stage!(r.z[i],e,x,i)
+            refresh_node!(r.nodes[a],work,k,r.z[i],r.dt[a];regulator=false)
+            c = r.nodes[a].c
+            k.cross || fill!(c.N,0.)
+            noise_maps!(s.maps,k,c,r.z[i],work)
+            V,W,Q,R,N = s.base
+            copyto!(V,c.V)
+            mul!(W,c.H,c.H')
+            copyto!(Q,c.Q)
+            copyto!(R,c.R)
+            copyto!(N,c.N)
+        end
     end
 end
 
@@ -95,20 +112,12 @@ end
 # substep owns its two Padé flows and reads the frozen interval data.
 function policy_flows!(policy,w)
     r = w.r
-    Threads.@threads for t in eachindex(w.chunk)
-        policy.failed[t] = false
-        try
-            for j in t:length(w.chunk):length(r.nodes)
-                i = searchsortedlast(r.grid.edge,j)
-                policy_update!(r.nodes[j],policy.stages[i],policy.steps[j],r.dt[j],w.chunk[t])
-            end
-        catch err
-            # Keep numerical failures local so policy_solve! can retry from zero.
-            err isa Union{SingularException,PosDefException} || rethrow()
-            policy.failed[t] = true
+    policy_chunks!(policy,w) do t,work
+        for j in t:length(w.chunk):length(r.nodes)
+            i = searchsortedlast(r.grid.edge,j)
+            policy_update!(r.nodes[j],policy.stages[i],policy.steps[j],r.dt[j],work)
         end
     end
-    !any(policy.failed)
 end
 
 function policy_target!(s,step,c,work,h)
@@ -189,7 +198,7 @@ function policy_pullback!(out,Hu,s,step,k,c,z,work,h)
     for j in s.sensors
         mul!(b[o+2nw+j],s.price,mul!(s.sensor,s.maps.hx[j],q),2/h,0.)
     end
-    cov_pullback!(out,k,c,z,s.maps,work)
+    cov_pullback!(out,k,c,z,s.maps,work,s.channels)
     control_curvature!(Hu,work,k,c,z)
 end
 
@@ -253,7 +262,7 @@ end
 
 function policy_iterate!(policy,w,e,k,v,Hu)
     r = w.r
-    policy_setup!(policy,w,k,e,v)
+    policy_setup!(policy,w,k,e,v) || return Inf
     tol = 1e-10
     for iter in 1:80
         policy_flows!(policy,w) || return Inf

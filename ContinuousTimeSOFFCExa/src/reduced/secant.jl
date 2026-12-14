@@ -35,24 +35,27 @@ Base.@kwdef mutable struct Options <: MN.AbstractOptions
     sweep_layout::Union{Nothing,CT.SweepLayout} = nothing
     general_chain::Bool = false
     reduced_nvar::Int = 0
+    sr1_memory::Int = 6
 end
 
 mutable struct Solver <: MN.AbstractLinearSolver{Float64}
     base::MN.AbstractLinearSolver{Float64}
     dim::Int
-    U::Matrix{Float64}
+    U::typeof(view(zeros(0,0),:,1:0))  # active prefix of the SR1 basis
     Z::Matrix{Float64}
-    W::Matrix{Float64}
+    W::typeof(lu_storage(1))
+    tmp::Vector{Float64}
 end
 function Solver(csc;opt,logger=MN.MadNLPLogger())
     base = if isnothing(opt.sweep_layout)
         CT._make_linear_solver(MN.MumpsSolver,csc;opt=MN.default_options(MN.MumpsSolver),logger)
     elseif opt.general_chain
-        ChainSolver(csc,opt.sweep_layout)
+        ChainSolver(csc,opt.sweep_layout,max(1,opt.sr1_memory))
     else
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
     end
-    Solver(base,size(csc,1),zeros(opt.reduced_nvar,0),zeros(size(csc,1),0),zeros(0,0))
+    Solver(base,size(csc,1),view(zeros(opt.reduced_nvar,0),:,1:0),
+           zeros(size(csc,1),0),lu_storage(0),Float64[])
 end
 if isdefined(MN,:create_linear_solver)
     MN.create_linear_solver(::Type{Solver},csc::SparseMatrixCSC;kwargs...) = Solver(csc;kwargs...)
@@ -72,6 +75,12 @@ function base_solve!(base,x)
     end
 end
 
+function solve_updates!(base,Z,U)
+    for z in eachcol(Z)
+        base_solve!(base,z)
+    end
+end
+
 function MN.factorize!(B::Solver)
     MN.factorize!(B.base)
     n,m = size(B.U)
@@ -79,19 +88,32 @@ function MN.factorize!(B::Solver)
     # Positive updates preserve correct inertia of the regularized KKT.
     # Let MadNLP correct an indefinite base before applying Woodbury.
     MN.inertia(B.base) == (n,0,B.dim-n) || return
-    Z = zeros(B.dim,m)
-    Z[1:n,:] .= B.U
-    for z in eachcol(Z)
-        base_solve!(B.base,z)
+    if size(B.Z,2) < m
+        B.Z = Matrix{Float64}(undef,B.dim,m)
+        resize!(B.tmp,m)
     end
-    B.Z = Z
-    B.W = I + B.U'*view(Z,1:n,:)
+    Z = view(B.Z,:,1:m)
+    copyto!(view(Z,1:n,:),B.U)
+    fill!(view(Z,n+1:B.dim,:),0.)
+    solve_updates!(B.base,Z,B.U)
+    size(B.W,1) == m || (B.W = lu_storage(m))
+    W = B.W.factors
+    mul!(W,B.U',view(Z,1:n,:))
+    for j in 1:m
+        W[j,j] += 1
+    end
+    factor!(B.W)
     nothing
 end
 function MN.solve_linear_system!(B::Solver,x::AbstractVector{Float64})
     base_solve!(B.base,x)
     n,m = size(B.U)
-    m == 0 || mul!(x,B.Z,B.W\(B.U'*view(x,1:n)),-1.,1.)
+    if m > 0
+        rhs = view(B.tmp,1:m)
+        mul!(rhs,B.U',view(x,1:n))
+        ldiv!(B.W,rhs)
+        mul!(x,view(B.Z,:,1:m),rhs,-1.,1.)
+    end
     x
 end
 
@@ -119,7 +141,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
         get(opts,:kkt_system,MN.SparseKKTSystem) === MN.SparseKKTSystem &&
         get(opts,:equality_treatment,MN.EnforceEquality) === MN.EnforceEquality ||
         throw(ArgumentError("reduced KKT requires the standard sparse system, RelaxBound and EnforceEquality"))
-    memory >= 0 || throw(ArgumentError("memory must be nonnegative"))
+    memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
     n = length(a.meta.x0)
@@ -133,6 +155,8 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     lastg,lastx,at = similar(g),fill(NaN,n),fill(NaN,n)
     solver = Ref{Solver}()
     history = Tuple{Vector{Float64},Vector{Float64}}[]
+    basis = Matrix{Float64}(undef,n,memory)
+    projection = zeros(memory)
     function grad!(out,x)
         cb.grad!(out,x)
         nominal.grad!(nom,x)
@@ -144,7 +168,9 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
         x == at || grad!(similar(g),x)
         cb.objh!(out,x)
         if isfinite(lastx[1]) && lastx != x
-            s,y = x-lastx,g-lastg
+            s,y = length(history) == memory ? popfirst!(history) : (similar(g),similar(g))
+            s .= x .- lastx
+            y .= g .- lastg
             o = cb.O
             for i in length(nominal.O.I)+1:length(out)
                 r,c = o.I[i],o.J[i]
@@ -152,16 +178,25 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
                 r == c || (y[c] -= out[i]*s[r])
             end
             push!(history,(s,y))
-            length(history) > memory && popfirst!(history)
-            U = zeros(n,0)
+            rank = 0
+            residual = nom  # nominal gradient scratch is free during the update
             for (p,q) in Iterators.reverse(history)
-                r = q - U*(U'*p)
-                b = dot(p,r)
-                if b > max(0.1*abs(dot(p,q)),1e-6*norm(p)*norm(r))
-                    U = hcat(U,r/sqrt(b))
+                if rank == 0
+                    copyto!(residual,q)
+                else
+                    U = view(basis,:,1:rank)
+                    coeff = view(projection,1:rank)
+                    mul!(coeff,U',p)
+                    mul!(residual,U,coeff)
+                    residual .= q .- residual
+                end
+                b = dot(p,residual)
+                if b > max(0.1*abs(dot(p,q)),1e-6*norm(p)*norm(residual))
+                    rank += 1
+                    basis[:,rank] .= residual ./ sqrt(b)
                 end
             end
-            solver[].U = U
+            solver[].U = view(basis,:,1:rank)
         end
         copyto!(lastx,x)
         copyto!(lastg,g)
@@ -170,7 +205,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     callbacks = iszero(memory) ? cb : merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!)))
     m = model(e,callbacks,a.meta)
     ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
-        general_chain=!local_midpoint(e),
+        general_chain=!local_midpoint(e),sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
         tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
@@ -178,7 +213,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     function reset!()
         empty!(history)
         lastx[1] = at[1] = NaN
-        solver[].U = zeros(n,0)
+        solver[].U = view(basis,:,1:0)
     end
     (;solver=ips,model=m,last=nothing,reset!,a)
 end

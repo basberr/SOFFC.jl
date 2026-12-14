@@ -106,11 +106,19 @@ function terminal_expr(p)
     (;rows,cols,val=CT._emit_expr(:iip,vec(Q),z),jac=CT._emit_expr(:iip,j,z))
 end
 
+# Keep each generated function's identity out of the Riccati workspace
+# and threaded sweeps, so different plants share the compiled methods.
+struct CoefficientKernel
+    f::Function
+end
+(k::CoefficientKernel)(out,z) = (k.f(out,z); nothing)
+kernel(expr) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf))
+
 materialize(a::AbstractMatrix) = a
 function materialize(a)
     data = Base.structdiff(a,(;val=nothing,jac=nothing,hess=nothing))
-    merge(data,(;values! = CT._compile_expr(a.val,:rgf), jac! = CT._compile_expr(a.jac,:rgf),
-                 hess! = CT._compile_expr(get(a,:hess,nothing),:rgf)))
+    merge(data,(;values! = kernel(a.val), jac! = kernel(a.jac),
+                 hess! = kernel(get(a,:hess,nothing))))
 end
 trace_coefficients(p, lifted) = materialize(coefficient_expr(p,lifted))
 terminal_weight(p) = materialize(terminal_expr(p))

@@ -5,14 +5,12 @@ function congruence!(W,F,L)
     sym!(rdiv!(W,F'))
 end
 
-function adjoints!(w)
+function filter_adjoint!(w)
     r = w.r
     P,S = r.allP,r.allS
-    X,Y,T,Z,a,b = w.seq
+    X,Y,T,Z,a = w.seq
     copyto!(a,S[end])
-    fill!(b,0.)
-    N = length(r.nodes)
-    for i in N:-1:1
+    for i in reverse(eachindex(r.nodes))
         X .= (P[i].+P[i+1])./2
         Y .= (S[i].+S[i+1])./2
         c = r.nodes[i].c
@@ -22,7 +20,16 @@ function adjoints!(w)
         a .+= T
         congruence!(w.lp[i],r.U[i],a)
         a .= w.lp[i] .+ T
-        j = N+1-i
+    end
+end
+
+function regulator_adjoint!(w)
+    r = w.r
+    P = r.allP
+    t = first(w.chunk)
+    X,T,Z,b = t.x,t.tmp,t.y,w.seq[6]
+    fill!(b,0.)
+    for j in eachindex(r.nodes)
         X .= (P[j].+P[j+1])./2
         mul!(T,X,r.nodes[j].c.D)
         mul!(Z,T,X)
@@ -31,7 +38,11 @@ function adjoints!(w)
         congruence!(w.ls[j],r.V[j],b)
         b .= w.ls[j] .+ Z
     end
-    b
+end
+
+function adjoints!(w)
+    riccati_pair!(filter_adjoint!,regulator_adjoint!,w)
+    w.seq[6]
 end
 
 # Compute each flow's three graph derivatives using the Padé stages. add_weights!

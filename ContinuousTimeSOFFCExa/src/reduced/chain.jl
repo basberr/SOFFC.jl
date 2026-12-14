@@ -10,8 +10,8 @@ struct ChainStage
     piv::Vector{LinearAlgebra.BlasInt}
     E::Matrix{Float64}
     W::Matrix{Float64}
-    rhs::Vector{Float64}
-    tmp::Vector{Float64}
+    rhs::Matrix{Float64}
+    tmp::Matrix{Float64}
 end
 
 mutable struct ChainSolver <: CT.AbstractBlockTridiagSolver
@@ -30,7 +30,7 @@ mutable struct ChainSolver <: CT.AbstractBlockTridiagSolver
     nfallback::Int
 end
 
-function ChainSolver(A,L)
+function ChainSolver(A,L,nrhs=1)
     n,M = L.n,L.M
     size(A) == (n,n) && n == L.nvar+M*L.nrow && L.nvar-M*L.nnode in (0,1) ||
         throw(ArgumentError("unexpected reduced KKT dimensions"))
@@ -64,7 +64,7 @@ function ChainSolver(A,L)
         link = [(k,r,searchsortedfirst(cols,c)) for (k,r,c) in links[i]]
         d,m = length(indices[i]),length(cols)
         ChainStage(indices[i],diag[i],link,cols,zeros(d,d),zeros(LinearAlgebra.BlasInt,d),
-                   zeros(d,m),zeros(d,m),zeros(d),zeros(m))
+                   zeros(d,m),zeros(d,m),zeros(d,nrhs),zeros(m,nrhs))
     end
     m = maximum(s->length(s.cols),stages)
     ChainSolver(A,stages,zeros(CT._dsytrf_lwork(maximum(length,indices))),zeros(m,m),
@@ -108,29 +108,58 @@ function MN.factorize!(B::ChainSolver)
     B
 end
 
+# Use GEMV for one right-hand side and GEMM for SR1 columns.
+chain_buffer(A,x::AbstractVector) = view(A,:,1)
+chain_buffer(A,x::AbstractMatrix) = view(A,:,axes(x,2))
+chain_rows(x::AbstractVector,idx) = view(x,idx)
+chain_rows(x::AbstractMatrix,idx) = view(x,idx,:)
+
 function solve_chain!(B::ChainSolver,x)
     for s in B.stages
-        copyto!(s.rhs,view(x,s.indices))
+        copyto!(chain_buffer(s.rhs,x),chain_rows(x,s.indices))
     end
     for i in reverse(eachindex(B.stages))
         s = B.stages[i]
+        rhs = chain_buffer(s.rhs,x)
         if !isempty(s.cols)
-            mul!(s.tmp,transpose(s.W),s.rhs)
+            tmp = chain_buffer(s.tmp,x)
+            mul!(tmp,transpose(s.W),rhs)
             prev = B.stages[i-1].rhs
-            for (j,c) in enumerate(s.cols)
-                prev[c] -= s.tmp[j]
+            for k in axes(x,2), (j,c) in enumerate(s.cols)
+                prev[c,k] -= tmp[j,k]
             end
         end
-        LAPACK.sytrs!('L',s.D,s.piv,s.rhs)
+        LAPACK.sytrs!('L',s.D,s.piv,rhs)
     end
     for (i,s) in enumerate(B.stages)
+        rhs = chain_buffer(s.rhs,x)
         if !isempty(s.cols)
-            copyto!(s.tmp,view(B.stages[i-1].rhs,s.cols))
-            mul!(s.rhs,s.W,s.tmp,-1.,1.)
+            tmp = chain_buffer(s.tmp,x)
+            copyto!(tmp,chain_rows(chain_buffer(B.stages[i-1].rhs,x),s.cols))
+            mul!(rhs,s.W,tmp,-1.,1.)
         end
-        copyto!(view(x,s.indices),s.rhs)
+        copyto!(chain_rows(x,s.indices),rhs)
     end
     x
+end
+
+function solve_updates!(B::ChainSolver,Z,U)
+    if B.use_fallback || size(Z,2) == 1
+        for z in eachcol(Z)
+            MN.solve_linear_system!(B,z)
+        end
+        return
+    end
+    solve_chain!(B,Z)
+    n = size(U,1)
+    for (j,z) in enumerate(eachcol(Z))
+        copyto!(B.rhs_buf,view(U,:,j))
+        fill!(view(B.rhs_buf,n+1:length(z)),0.)
+        # Keep the scalar refinement and sparse retry for difficult columns.
+        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > 1e-9
+            MN.solve_linear_system!(B,copyto!(z,B.rhs_buf))
+        end
+    end
 end
 
 function MN.solve_linear_system!(B::ChainSolver,x::AbstractVector{Float64})

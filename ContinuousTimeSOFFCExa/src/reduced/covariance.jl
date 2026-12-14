@@ -240,7 +240,7 @@ function cov_reverse!(work,c,K,maps,step,barP,barS,dK,HK,ws,offset)
 end
 
 # Contract the raw coefficient Jacobian only after reversing all mass solves.
-function cov_pullback!(out,k,c,z,maps,work)
+function cov_pullback!(out,k,c,z,maps,work,channels=nothing)
     b = work.blocks
     nz = work.nz
     k.jac!(nz,z)
@@ -249,9 +249,17 @@ function cov_pullback!(out,k,c,z,maps,work)
         mul!(b[1],b[i],Y',-1.,1.)
     end
     if k.noise
-        for j in eachindex(maps.gx)
-            reverse_mass!(maps.offset+j,maps.gx[j])
-            reverse_mass!(maps.offset+length(maps.gx)+j,maps.gu[j])
+        nw = length(maps.gx)
+        if isnothing(channels)
+            for j in eachindex(maps.gx)
+                reverse_mass!(maps.offset+j,maps.gx[j])
+                reverse_mass!(maps.offset+nw+j,maps.gu[j])
+            end
+        else
+            for (j,hasx,hasu) in channels
+                hasx && reverse_mass!(maps.offset+j,maps.gx[j])
+                hasu && reverse_mass!(maps.offset+nw+j,maps.gu[j])
+            end
         end
         # The independent input gs in d(G_rhs - M*gs)/dx also depends on z.
         for i in eachindex(nz)

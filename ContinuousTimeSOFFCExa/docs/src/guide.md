@@ -239,7 +239,8 @@ not support `nominal_grid`.
 | `:cost_to_go`, order 0 | None | Forward P and backward S |
 | `:covariance`, order 0 | Feedback gains L | Forward P and Σ |
 | `:covariance`, order 1 | Feedback gains L | Coupled forward P and Σ |
-| `:covariance`, `gain_policy=:eliminated`, either order | None | Riccati sweeps and recovery of Σ |
+| `:covariance`, `gain_policy=:eliminated`, order 0 | None | Cost-to-go sweeps and recovery of Σ |
+| `:covariance`, `gain_policy=:eliminated`, order 1 | None | Coupled Riccati and adjoint sweeps until the noise and cost corrections converge |
 
 Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
 `T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
@@ -277,6 +278,13 @@ L, Σ = feedback_gain_cov(sc)
 gain = sc.nlp.L(sc.tf / 2)
 ```
 
+With `noise_order=1` (multiplicative noise), eliminating the gains requires
+an inner iteration even when the line search requests only the objective.
+The [moment adjoints](@ref "Eliminating unconstrained feedback") determine
+the corrections for the next pair of Riccati sweeps. With `noise_order=0`,
+one pair suffices. Explicit gains use forward covariance propagation at
+both orders.
+
 The oracle freezes the nominal coefficients over each interval and lets the
 feedback vary in time. `sc.L` contains one midpoint sample per interval.
 The objective and Σ describe the varying policy. For simulation use
@@ -306,6 +314,13 @@ Hessian is block diagonal. The only supported setting, `hessian=:sr1`,
 approximates the remaining curvature with positive SR1 updates.
 `memory` defaults to 6. Set `memory=0` to keep only the nominal Hessian
 and local stochastic blocks.
+
+For cost-to-go and covariance with eliminated gains, the reduced solver
+can run the forward and backward Riccati sweeps concurrently, then do the
+same for their adjoints. Each sweep keeps its time order. Small problems
+and single-threaded sessions run each pair sequentially. For timing
+comparisons, try `julia -t4` and `LinearAlgebra.BLAS.set_num_threads(1)`
+to avoid nested BLAS parallelism. The solver leaves BLAS settings unchanged.
 
 For the high-dimensional arm benchmarks, reduced covariance can fail
 to converge. The explicit oracle rejects trial steps with indefinite P or
@@ -338,8 +353,10 @@ Endpoint averaging and free final time use a more general block
 factorization. It keeps all couplings between neighboring stages and
 groups the initial clock with the first stage. Both block solvers fall
 back to a sparse factorization if a stage pivot fails or a solve has
-excessive backward error. All base solvers apply the SR1 corrections
-through a small Woodbury solve.
+excessive backward error. The general block factorization solves the SR1
+columns together and checks each column's backward error. All base solvers
+reuse the small Woodbury factorization for repeated solves at the same
+KKT factorization.
 
 For a compatible layout, compare `:auto` with `linear_solver=:mumps` on
 the same grid and initial guess. Dense stage costs depend on the block

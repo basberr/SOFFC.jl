@@ -448,3 +448,27 @@
         end
     end
 end
+
+@testset "Independent Riccati chains" begin
+    mp = ContinuousTimeSOFFCExa.Midpoint
+    n,N = 16,12
+    mats(m) = [zeros(n,n) for _ in 1:m]
+    flow = mp.flow_storage(n)
+    A,D,Q = (-0.2Matrix{Float64}(I,n,n),diagm(fill(0.1,n)),diagm(fill(0.5,n)))
+    mp.refresh_flow!(flow,0.01,A,D,Q)
+    nodes = [(;fp=flow,fs=flow,c=(;D,Q)) for _ in 1:N]
+    r = (;nodes,dt=fill(0.01,N),allP=mats(N+1),allS=mats(N+1),
+         U=[mp.lu_storage(n) for _ in 1:N],V=[mp.lu_storage(n) for _ in 1:N])
+    w = (;r,seq=mats(6),lp=mats(N),ls=mats(N),chunk=[(;x=zeros(n,n),tmp=zeros(n,n),y=zeros(n,n))])
+    mp.filter_steps!(w)
+    mp.regulator_steps!(w)
+    mp.filter_adjoint!(w)
+    mp.regulator_adjoint!(w)
+    arrays = [r.allP; r.allS; w.lp; w.ls]
+    reference = copy.(arrays)
+    foreach(M->fill!(M,NaN),[r.allP[2:end]; r.allS[1:end-1]; w.lp; w.ls])
+    @test isfinite(mp.propagate!(w))
+    mp.adjoints!(w)
+    @test arrays == reference
+    @test_throws SingularException mp.riccati_pair!(identity,_ -> throw(SingularException(1)),w)
+end
