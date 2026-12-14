@@ -90,7 +90,7 @@ function coefficient_expr(p, lifted)
     keep = findall(t -> t[2] >= t[3],entries)
     curvature = entries[keep]
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
-    (; openloop,sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
+    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
@@ -129,22 +129,25 @@ function materialize(a)
     merge(data,(;values! = kernel(a.val), jac! = kernel(a.jac),
                  hess! = kernel(get(a,:hess,nothing))))
 end
-trace_coefficients(p, lifted) = materialize(coefficient_expr(p,lifted))
+# Older SOFFC traces have no openloop field. Derive it from the live problem
+# after either a disk or a session cache hit.
+kernel_for(p,k) = merge(k,(;openloop=p isa CT.SOOCProblem))
+trace_coefficients(p, lifted) = kernel_for(p,materialize(coefficient_expr(p,lifted)))
 terminal_weight(p) = materialize(terminal_expr(p))
 const traces = Dict{Any,Any}()
 const trace_version = CT._code_fingerprint(@__FILE__)
 function coefficients(p,lifted,use_cache,cache_dir)
-    generate() = (coefficient_expr(p,lifted),terminal_expr(p))
-    use_cache || return map(materialize,generate())
+    use_cache || return (trace_coefficients(p,lifted),terminal_weight(p))
     key = merge(CT.compute_cache_key(p),(;midpoint=trace_version,lifted))
-    get!(traces,key) do
+    k,Qf = get!(traces,key) do
         ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
         if isnothing(ast)
-            ast = generate()
+            ast = (coefficient_expr(p,lifted),terminal_expr(p))
             CT.save_cached_node_ast(p,ast;key,cache_dir)
         end
         map(materialize,ast)
     end
+    kernel_for(p,k),Qf
 end
 
 function terminal_pullback!(out,r,W)

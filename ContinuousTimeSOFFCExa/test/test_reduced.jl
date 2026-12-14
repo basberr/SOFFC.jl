@@ -28,6 +28,21 @@
         @test lc.rms(jump,lc.reconstruct(zeros(1,1),1.)) ≈ sqrt(2.)
     end
     p = build_soffc(21)
+    @testset "Midpoint traces predating SOOC" begin
+        mp = ct.Midpoint
+        key = merge(ct.compute_cache_key(p),(;midpoint=mp.trace_version,lifted=true))
+        old = Base.structdiff(mp.coefficient_expr(p,true),(;openloop=nothing))
+        mktempdir() do cache_dir
+            ct.save_cached_node_ast(p,(old,mp.terminal_expr(p));key,cache_dir)
+            delete!(mp.traces,key)
+            disk = mp.problem(p;cache_dir)
+            session = mp.problem(p;cache_dir)
+            @test !disk.k.openloop && !session.k.openloop
+            @test disk.k.values! === session.k.values!
+            @test isfinite(session.cb.obj(session.meta.x0))
+            @test mp.problem(build_sooc(21);use_cache=false).k.openloop
+        end
+    end
     @test_throws ArgumentError solve(p;method=:unknown)
     @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
     @test_throws ArgumentError solve(build_det(21);method,hessian=:sr1)
