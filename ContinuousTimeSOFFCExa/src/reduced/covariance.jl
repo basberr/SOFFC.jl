@@ -416,10 +416,9 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         out
     end
     O = control_pattern(nom.O,e)
-    for i in 1:M, j in 1:m*n, row in j:m*n
+    for i in 1:M
         off = e.nvar+(i-1)*m*n
-        push!(O.I,off+row)
-        push!(O.J,off+j)
+        append_triangle!(O,off+1:off+m*n)
     end
     function objh!(out,v)
         prev == v || grad!(gradbuf,v)

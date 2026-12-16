@@ -17,8 +17,8 @@ avoid a symbolic inverse of `M`. The default `method=:full_kkt` uses implicit
 Euler and lifts the required identities into the NLP. For all three problem types
 on the CPU, `solve(prob; method=:reduced_kkt)` uses implicit midpoint.
 Det uses the exact Hessian. SOOC and SOFFC propagate moments inside the
-objective. See
-[Full and reduced KKT systems](@ref).
+objective. SOOC defaults to exact Hessian–vector products and SOFFC to
+an approximation with SR1 updates. See [Full and reduced KKT systems](@ref).
 
 ## Documentation
 

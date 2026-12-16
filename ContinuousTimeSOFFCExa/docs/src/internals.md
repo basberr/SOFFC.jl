@@ -262,8 +262,8 @@ MadNLP returns multipliers for the retained constraints separately.
 
 Let `cᵣ` denote a scalar raw coefficient before the descriptor solves,
 and `wᵣ` the derivative of the stochastic objective with respect to that
-coefficient. The reduced oracle adds the following block to the nominal
-control Hessian at each interval.
+coefficient. With `hessian=:approx`, the reduced oracle adds the following
+block to the nominal control Hessian at each interval.
 
 ```math
 2 \sum_j (\partial_u G_j)^\top W (\partial_u G_j)
@@ -286,10 +286,43 @@ require selected third derivatives of drift and diffusion when their
 linearizations are nonlinear in controls. For weights derived from a
 nonquadratic running cost, differentiating its second derivatives twice
 can require fourth derivatives. Each chunk reuses a numeric buffer.
-No full trajectory Hessian is formed. This is a local approximation,
-including for multiplicative noise. Changes of moment adjoints, mixed
-control and gain terms, and other omitted curvature are approximated
-through positive SR1 updates.
+Positive SR1 updates approximate the remaining curvature, including
+changes of moment adjoints and mixed control and gain terms.
+
+## Exact reduced Hessian products
+
+For SOOC and cost-to-go SOFFC, let `z` denote the nominal decisions,
+`c(z)` the collocation constraints, and `J(z)` the objective including
+the propagated moments. At fixed constraint multipliers `λ`, Krylov
+requests products in trial directions `v`,
+
+```math
+H_{\mathcal L}v =
+\nabla^2 J(z) v + \sum_i \lambda_i \nabla^2 c_i(z) v.
+```
+
+The nominal callbacks supply the constraint term and the nominal part of
+the objective. The remaining term is the directional derivative of the
+moment gradient. The calculation splits into two parts.
+
+1. Once per Hessian evaluation, differentiate each step with its incoming
+   moments and outgoing adjoints held fixed. The resulting local blocks
+   enter the sparse KKT matrix. Substeps share the interval coefficients,
+   so the solver sums their adjoints before applying ForwardDiff to the
+   generated sparse Jacobian. The matrix solves use Float64 tangents.
+2. For each Krylov direction, propagate the incoming moment perturbations
+   through the linearized steps, then differentiate the adjoint sweeps.
+   This supplies the coupling omitted by holding the incoming data fixed.
+   MadNLP uses the same product for iterative refinement.
+
+SOOC propagates a covariance perturbation forward and its adjoint
+perturbation backward. Cost-to-go SOFFC also differentiates the backward
+regulator, the innovation cost that couples the two trajectories, and the
+regulator adjoint. A variable terminal weight contributes both its own
+curvature and the change in the regulator boundary condition. The
+implementation caches local maps for each moment substep. With fixed
+state and control dimensions, storage grows linearly with the number
+of substeps.
 
 ## Reduced feedback iteration
 
@@ -330,7 +363,7 @@ if Julia has one thread or `nsteps * nx^3 < 32768`, where `nsteps` counts
 all moment substeps. This threshold applies only to pairing.
 
 The midpoint oracle wraps the generated nominal callbacks before composing
-them with the moment integrator and SR1 updates. This keeps plant-specific
+them with the moment integrator and chosen Hessian. This keeps plant-specific
 function types out of the outer solver. Each wrapper owns reusable slots
 for input and output views and for its scalar return value. Dispatch occurs
 once per bulk operation. The device kernels keep their concrete types.

@@ -8,8 +8,8 @@ function workspace(e,k,P0,weight,counts)
         throw(ArgumentError("provide a positive substep count per interval"))
     n,m = e.nx,e.nu
     ny,nw = k.sizes[5][1],k.sizes[4][2]
-    grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts)
-    parent = [i for i in 1:e.M for j in 1:counts[i]]
+    parent = [i for i in 1:e.M for _ in 1:counts[i]]
+    grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts,parent)
     N = length(parent)
     function node()
         common = (;fac=lu_storage(n),A=zeros(n,n),G=zeros(n,nw),

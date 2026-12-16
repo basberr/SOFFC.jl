@@ -99,7 +99,7 @@ function policy_flows!(policy,w)
     r = w.r
     moment_chunks!(w) do t,work
         for j in t:length(w.chunk):length(r.nodes)
-            i = searchsortedlast(r.grid.edge,j)
+            i = r.grid.parent[j]
             policy_update!(r.nodes[j],policy.stages[i],policy.steps[j],r.dt[j],work)
         end
     end
@@ -220,10 +220,7 @@ function policy_weights!(policy,w,k,Hu,tol)
                 step = policy.steps[j]
                 c,h = r.nodes[j].c,r.dt[j]
                 fill!(work.raw,0.)
-                foreach(A->fill!(A,0.),work.adj)
-                fill!(work.crossA,0.)
-                fill!(work.crossQ,0.)
-                add_weights!(work,w,j)
+                feedback_weights!(work,w,j:j)
                 policy.correction[j] = policy_target!(s,step,c,work,h)
                 err = 0.
                 for (D,E) in zip(step.delta,step.target)

@@ -437,8 +437,8 @@ Float64 CPU. The same backend selects the Hessian for each problem.
 | Problem | What the solver optimizes | Hessian | Meaning of `P` |
 |---|---|---|---|
 | Det | Nominal trajectory cost | Exact Lagrangian Hessian | Absent |
-| SOOC | Nominal cost plus the cost of state uncertainty under open-loop control | Exact nominal terms, local stochastic curvature and SR1 | State covariance |
-| SOFFC | Expected cost with feedback from the state estimate | Exact nominal terms, local stochastic curvature and SR1 | Estimation-error covariance |
+| SOOC | Nominal cost plus the cost of state uncertainty under open-loop control | `:exact` by default, or `:approx` with SR1 | State covariance |
+| SOFFC | Expected cost with feedback from the state estimate | `:approx` with SR1 by default, experimental `:exact` for cost-to-go | Estimation-error covariance |
 
 Solve any of the three independently, or transfer the nominal trajectory
 with `init`. For example, `solve!(sooc; init=0.0)` starts SOOC directly.
@@ -469,6 +469,18 @@ With `linear_solver=:auto` all three use `:blocktridiag`. To compare with
 MUMPS, use `ExaBackend(backend; linear_solver=:mumps)` on the same grid.
 SOOC propagates `P` from the initial covariance and differentiates the
 cost with one backward pass. It requires no covariance guess or gains.
+
+Choose the Hessian through the backend's `kwargs` field. SOOC uses exact
+Hessian–vector products from the first evaluation. SOFFC defaults to an
+approximation with SR1 updates. The examples below override these defaults.
+
+```julia
+approx_sooc = ExaBackend(method=:reduced_kkt, kwargs=(; hessian=:approx))
+exact_ctg = ExaBackend(method=:reduced_kkt, kwargs=(; hessian=:exact))
+```
+
+Exact products can reduce the iteration count while increasing the work
+per iteration. They are experimental for cost-to-go SOFFC.
 
 The reduced SOFFC covariance formulation requires fixed final time
 and supports noise order zero or one. Choose `:explicit`

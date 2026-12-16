@@ -45,10 +45,9 @@
     end
     @test_throws ArgumentError solve(p;method=:unknown)
     @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
-    @test_throws ArgumentError solve(build_det(21);method,hessian=:sr1)
-    @test_throws ArgumentError solve(build_sooc(21);method,hessian=:exact)
+    @test_throws ArgumentError solve(build_det(21);method,hessian=:approx)
+    @test_throws ArgumentError solve(p;method,hessian=:sr1)
     @test_throws ArgumentError solve(p;method,nlp_scaling=true)
-    @test_throws ArgumentError solve(p;method,hessian=:exact)
     @test_throws ArgumentError solve(p;method,discretization=:euler_implicit)
     @test_throws ArgumentError solve(p;method,gain_policy=:eliminated)
     @test_throws ArgumentError solve(p;gain_policy=:eliminated)
@@ -61,6 +60,7 @@
     sol = solve(p;method,engine=eng,guess=orig,autoscale=true)
     @test sol.engine === eng
     @test eng.cache[].solver.kkt.linear_solver.base isa ct.BlockTridiagSolver
+    @test isnothing(eng.cache[].solver.kkt.linear_solver.newton)
     @test sol.status == :SOLVE_SUCCEEDED
     restart = ct._reduced_model(eng;guess=sol)
     @test norm(restart.cb.res!(zeros(eng.ncon),restart.meta.x0),Inf) < 1e-6
@@ -279,6 +279,9 @@
         for (formulation,noise_order) in ((:cost_to_go,0),(:covariance,0),(:covariance,1))
             prob = SOFFCProblem(plant_data(11),f_plant,G,g_plant,H,l,phi_plant;
                 mass_matrix=M_plant,formulation,noise_order,cross_terms=true)
+            if formulation === :covariance
+                @test_throws ArgumentError solve(prob;method,hessian=:exact)
+            end
             a = ct.Midpoint.problem(prob;substeps=fill(2,10))
             v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
             g = a.cb.grad!(similar(v),v)
@@ -530,7 +533,7 @@ end
     method = :reduced_kkt
     for p in (build_det(21),build_sooc(21))
         det = p isa DetProblem
-        s = solve(p;method,hessian=det ? :exact : :sr1)
+        s = solve(p;method,hessian=det ? :exact : :approx)
         ref = solve(p;method,linear_solver=:mumps)
         @test s.status == ref.status == :SOLVE_SUCCEEDED
         @test s.objective ≈ ref.objective rtol=1e-8
@@ -557,7 +560,7 @@ end
     rng = MersenneTwister(44)
     v = a.meta.x0 + 0.02randn(rng,a.e.nvar)
     d,y = randn(rng,length(v)),randn(rng,a.e.ncon)
-    function laggrad(x)
+    function laggrad(cb,x)
         g = cb.grad!(similar(x),x)
         J = cb.jac!(zeros(length(cb.J.I)),x)
         for (i,j,z) in zip(cb.J.I,cb.J.J,J)
@@ -565,15 +568,18 @@ end
         end
         g
     end
-    Hd = zeros(length(v))
-    for (pat,vals) in ((cb.H,cb.hess!(zeros(length(cb.H.I)),v,y)),
-                       (cb.O,cb.objh!(zeros(length(cb.O.I)),v)))
-        for (i,j,z) in zip(pat.I,pat.J,vals)
-            Hd[i] += z*d[j]
-            i == j || (Hd[j] += z*d[i])
+    function sparse_product(cb)
+        Hd = zeros(length(v))
+        for (pat,vals) in ((cb.H,cb.hess!(zeros(length(cb.H.I)),v,y)),
+                           (cb.O,cb.objh!(zeros(length(cb.O.I)),v)))
+            for (i,j,z) in zip(pat.I,pat.J,vals)
+                Hd[i] += z*d[j]
+                i == j || (Hd[j] += z*d[i])
+            end
         end
+        Hd
     end
-    @test Hd ≈ (laggrad(v+1e-5d)-laggrad(v-1e-5d))/2e-5 rtol=1e-8
+    @test sparse_product(cb) ≈ (laggrad(cb,v+1e-5d)-laggrad(cb,v-1e-5d))/2e-5 rtol=1e-8
 
     # Variable terminal weight, multiplicative control dependence and a free clock.
     G(x,u,t) = reshape([0.,0.2+0.03u[1]^2+t/10],2,1)
@@ -582,6 +588,40 @@ end
     b = mp.problem(p;substeps=fill(2,10))
     g = b.cb.grad!(similar(v),v)
     @test dot(g,d) ≈ (b.cb.obj(v+1e-5d)-b.cb.obj(v-1e-5d))/2e-5 rtol=2e-7
+
+    @testset "Exact stochastic Hessian products" begin
+        # Mix time, mass, state and control dependence in both Riccati flows.
+        drift(x,u,t) = f_plant(x,u,t)+[0.,x[1]*u[1]/4+0.2*u[1]^2]
+        cost(x,u,t) = ell_plant(x,u,t)+0.01*x[2]*u[1]+0.02*x[1]^2*u[1]^2+0.002*x[1]^4
+        obs(x,t) = [x[1]+0.1*x[2]^2]
+        sensor(x,t) = reshape([0.3+0.01*x[1]^2],1,1)
+        fb = SOFFCProblem(data,drift,G,obs,sensor,cost,phi;mass_matrix=M_plant,cross_terms=true)
+        for model in (SOOCProblem(data,drift,G,cost,phi;mass_matrix=M_plant),fb)
+            problem = mp.problem(model;substeps=[1+isodd(i) for i in 1:10])
+            exact,_,nk = mp.newton_callbacks(problem)
+            local_product = sparse_product(exact)
+            @test nk.ready
+            hv = mp.coupling!(local_product,nk,d)
+            @test hv ≈ (laggrad(exact,v+1e-5d)-laggrad(exact,v-1e-5d))/2e-5 rtol=1e-7
+        end
+        for model in (build_sooc(21),build_soffc(21))
+            ref = solve(model;method,hessian=:approx)
+            @test isnothing(ref.engine.cache[].solver.kkt.linear_solver.newton)
+            for linear_solver in (:blocktridiag,:mumps)
+                options = model isa SOOCProblem && linear_solver === :blocktridiag ? (;) : (;hessian=:exact)
+                sol = solve(model;method,linear_solver,options...)
+                @test sol.status == :SOLVE_SUCCEEDED
+                @test sol.objective ≈ ref.objective rtol=1e-8
+                ips = sol.engine.cache[].solver
+                nk = ips.kkt.linear_solver.newton
+                @test nk.iterations > 0
+                MadNLP.eval_lag_hess_wrapper!(ips,ips.kkt,ips.x,ips.y;is_resto=true)
+                @test !nk.ready && !nk.active
+                update_boundary!(sol.engine;x0=[0.8,0.1])
+                @test resolve!(sol.engine).status == :SOLVE_SUCCEEDED
+            end
+        end
+    end
 
     # With no drift the analytic covariance is P0 + t G² and trapezoidal
     # quadrature is exact. Open-loop control needs no invertible R.

@@ -71,8 +71,8 @@ function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_gues
         L_lb,L_ub,substeps,use_cache,cache_dir,P0=e.P0)
 end
 
-# The raw model exposes the local Hessian. SR1 needs the custom linear solver
-# installed by build_solver, since it is applied outside the sparse pattern.
+# Only build_solver installs the cross-interval products or SR1 updates.
+# The raw model exposes the sparse local Hessian.
 function build_model(e::ReducedEngine;kwargs...)
     a = _reduced_model(e;kwargs...)
     Midpoint.model(a.e,a.cb,a.meta)
@@ -97,11 +97,8 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,warm=nothing,warm_start=nothing,
         mu_init=nothing,tol=1e-8,autoscale=false,nlp_scaling=false,
-        discretization=:implicit_midpoint,hessian=nothing,kwargs...)
+        discretization=:implicit_midpoint,kwargs...)
     discretization === :implicit_midpoint || throw(ArgumentError("reduced KKT requires :implicit_midpoint"))
-    expected = e.prob isa DetProblem ? :exact : :sr1
-    something(hessian,expected) === expected || throw(ArgumentError(
-        "reduced $(kind_of(e.prob)) requires hessian=:$expected"))
     nlp_scaling && throw(ArgumentError("reduced KKT requires nlp_scaling=false"))
     for (name,g) in (("P_guess",P_guess),("S_guess",S_guess),("Σ_guess",Σ_guess))
         isnothing(g) || _spread(g,_np(e.nx),e.M+1,name)

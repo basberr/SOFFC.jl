@@ -169,14 +169,14 @@ P = psdstates_cov(s)
 L, Σ = feedback_gain_cov(s)
 ```
 
-The problem type selects the Hessian. Omit `hessian` when sharing options
+The problem type selects the default Hessian. Omit `hessian` when sharing options
 across models. All three rows below support fixed and free final time.
 
 | Problem | Moment computation | Hessian | Signals in `nominal_grid` and `sol.nlp` |
 |---|---|---|---|
 | Det | None | `:exact` | `x, u` |
-| SOOC | Forward state covariance, one backward adjoint | `:sr1` | `x, u, P` |
-| SOFFC cost-to-go | Forward filter and backward regulator, then their adjoints | `:sr1` | `x, u, P, S, Σ, L` |
+| SOOC | Forward state covariance, one backward adjoint | `:exact` (default) or `:approx` | `x, u, P` |
+| SOFFC cost-to-go | Forward filter and backward regulator, then their adjoints | `:approx` (default) or experimental `:exact` | `x, u, P, S, Σ, L` |
 
 Unavailable signals are `nothing`. In SOOC, `P` is the state covariance.
 In SOFFC, `P` is the estimation-error covariance and the state covariance
@@ -351,15 +351,40 @@ and line search options. The KKT stopping tolerance stays unchanged.
 Explicit settings override the defaults. Use `warm_start=false` to
 disable this automatic treatment.
 
-SOOC and SOFFC differentiate the discretized objective by reversing the
-moment integration steps. They reuse the adjoints to compute local
-curvature from control-dependent diffusion and nonlinear control maps
-such as smooth saturation. For SOFFC with `noise_order=1` this includes
-the diffusion derivatives. Propagating moments also couples controls at
-different times. The only supported setting for these stochastic problems,
-`hessian=:sr1`, approximates the remaining curvature with positive SR1 updates.
-`memory` defaults to 6. Set `memory=0` to keep only the nominal Hessian
-and local stochastic blocks.
+#### Choosing the reduced Hessian
+
+SOOC and SOFFC compute the gradient by reversing the discrete moment
+integration. Perturbing a control can change the moments many intervals
+later. The two Hessian choices differ in how they account for this coupling.
+
+- **`hessian=:approx`** combines the exact nominal Hessian with local
+  stochastic curvature and positive SR1 updates. Local terms include
+  derivatives of control-dependent diffusion and nonlinear control maps.
+  The SR1 history length `memory` defaults to 6. Set `memory=0` to keep
+  only the local and nominal terms.
+- **`hessian=:exact`** differentiates the moment and adjoint recursions
+  to compute Hessian–vector products across the horizon. For each Newton
+  step, projected conjugate gradients use the sparse local KKT factorization
+  as a preconditioner. The solver never assembles a dense trajectory Hessian.
+
+SOOC defaults to exact products. They can help when the dynamics are
+feasible but stationarity improves slowly. SOFFC defaults to the SR1
+approximation. Exact products are experimental for `:cost_to_go`.
+Both gain policies in `:covariance` require `:approx`.
+
+```julia
+s = solve(sooc; method=:reduced_kkt, hessian=:approx)
+sfb = solve(soffc; method=:reduced_kkt, hessian=:exact)  # cost-to-go
+```
+
+Exact products cost more per iteration. Compare elapsed time as well as
+iteration counts. The Krylov solve can fall back to the local KKT step
+on nonpositive curvature or after 60 iterations. If an exact local
+derivative fails numerically, the solver uses the nominal Hessian and
+local stochastic curvature for that evaluation. MadNLP retains its
+barrier, line search and stopping criteria.
+
+#### Moment integration and threading
 
 For cost-to-go and covariance with eliminated gains, the reduced solver
 can run the forward and backward Riccati sweeps concurrently, then do the
@@ -399,10 +424,9 @@ Endpoint averaging and free final time use a more general block
 factorization. It keeps all couplings between neighboring stages and
 groups the initial clock with the first stage. Both block solvers fall
 back to a sparse factorization if a stage pivot fails or a solve has
-excessive backward error. The general block factorization solves the SR1
-columns together and checks each column's backward error. All base solvers
-reuse the small Woodbury factorization for repeated solves at the same
-KKT factorization.
+excessive backward error. With SR1, the general block factorization solves
+the update columns together and checks each column's backward error.
+Repeated solves reuse the small Woodbury factorization.
 
 For a compatible layout, compare `:auto` with `linear_solver=:mumps` on
 the same grid and initial guess. Dense stage costs depend on the block

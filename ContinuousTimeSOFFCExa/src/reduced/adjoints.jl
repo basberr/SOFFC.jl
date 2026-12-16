@@ -1,5 +1,4 @@
-# Retain the reference left/right solve order. The secant history is
-# sensitive to roundoff from equivalent transposed solves.
+# W = F⁻¹ L F⁻ᵀ, using the existing factors of F.
 function congruence!(W,F,L)
     ldiv!(F,copyto!(W,L))
     sym!(rdiv!(W,F'))
@@ -107,7 +106,18 @@ function add_weights!(work,w,i)
     nothing
 end
 
-function descriptor_vjp!(g,Hu,work,k,c,z)
+function feedback_weights!(work,w,steps)
+    foreach(A->fill!(A,0.),work.adj)
+    if length(work.blocks) > 8
+        fill!(work.crossA,0.)
+        fill!(work.crossQ,0.)
+    end
+    for j in steps
+        add_weights!(work,w,j)
+    end
+end
+
+function descriptor_vjp!(work,k,c)
     a,d,v,l,q = work.adj
     jm,ja,jb,jg,jc,jh,jq,jr = work.blocks
     ldiv!(c.fac',copyto!(ja,a))
@@ -136,13 +146,7 @@ function descriptor_vjp!(g,Hu,work,k,c,z)
         jr .+= U*K'
     end
     copyto!(jq,q)
-    coefficient_pullback!(g,Hu,work,k,c,z)
-end
-
-function coefficient_pullback!(g,Hu,work,k,c,z)
-    k.jac!(work.nz,z)
-    contract_jacobian!(g,work,k)
-    control_curvature!(Hu,work,k,c,z)
+    nothing
 end
 
 function contract_jacobian!(g,work,k)
@@ -155,10 +159,8 @@ function contract_jacobian!(g,work,k)
     end
 end
 
-# Reuse the raw coefficient adjoints after all descriptor solves have
-# been reversed. The first term differentiates G*G' with respect to G.
-# The second contracts the Hessians of the raw coefficients with their
-# adjoints. Sensitivity of the adjoints across stages is left to SR1.
+# Local control curvature combines the second variation of G*G' with
+# the coefficient Hessians weighted by their adjoints.
 function control_curvature!(Hu,work,k,c,z)
     J,nz,v = work.noise,work.nz,work.adj[3]
     n,m = size(J,1),size(J,2)
@@ -207,19 +209,16 @@ function workspace_gradient!(out,e,k,w,Hu)
         for i in t:length(w.chunk):e.M
             start = r.grid.edge[i]
             steps = start:r.grid.edge[i+1]-1
+            c,z = r.nodes[start].c,r.z[i]
             if k.openloop
-                openloop_pullback!(w.grads[i],Hu[i],work,k,w,steps,r.z[i])
+                openloop_weights!(work,w,steps)
             else
-                foreach(A->fill!(A,0.),work.adj)
-                if k.cross
-                    fill!(work.crossA,0.)
-                    fill!(work.crossQ,0.)
-                end
-                for j in steps
-                    add_weights!(work,w,j)
-                end
-                descriptor_vjp!(w.grads[i],Hu[i],work,k,r.nodes[start].c,r.z[i])
+                feedback_weights!(work,w,steps)
+                descriptor_vjp!(work,k,c)
             end
+            k.jac!(work.nz,z)
+            contract_jacobian!(w.grads[i],work,k)
+            control_curvature!(Hu[i],work,k,c,z)
         end
     end
     scatter_gradient!(out,e,w.grads)

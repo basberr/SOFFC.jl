@@ -49,7 +49,11 @@ unbounded gains via Riccati sweeps. It returns midpoint samples of a varying
 gain. Holding those samples constant can change the cost significantly.
 For reduced KKT, `linear_solver=:auto` uses `:mumps` for explicit feedback
 gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
-Its stochastic Hessian uses approximate local curvature and SR1 corrections.
+Reduced Det and SOOC default to `hessian=:exact`. SOOC uses exact
+Hessian–vector products in a preconditioned Newton–Krylov solve.
+SOFFC defaults to `hessian=:approx`, combining local curvature with
+positive SR1 updates. SOOC also accepts `:approx` and cost-to-go SOFFC
+accepts `:exact` experimentally. Reduced covariance requires `:approx`.
 
 The keyword arguments are all optional:
 

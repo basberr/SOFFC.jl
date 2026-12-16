@@ -13,6 +13,7 @@ include("openloop.jl")
 include("covariance.jl")
 include("policy.jl")
 include("chain.jl")
+include("newton.jl")
 include("secant.jl")
 include("linear_controls.jl")
 include("replay.jl")
@@ -129,9 +130,8 @@ function materialize(a)
     merge(data,(;values! = kernel(a.val), jac! = kernel(a.jac),
                  hess! = kernel(get(a,:hess,nothing))))
 end
-# Older SOFFC traces have no openloop field. Derive it from the live problem
-# after either a disk or a session cache hit.
-kernel_for(p,k) = merge(k,(;openloop=p isa CT.SOOCProblem))
+# Formulation flags belong to the live problem, including on cache hits.
+kernel_for(p,k) = merge(k,(;openloop=p isa CT.SOOCProblem,covariance=CT._covariance(p)))
 trace_coefficients(p, lifted) = kernel_for(p,materialize(coefficient_expr(p,lifted)))
 terminal_weight(p) = materialize(terminal_expr(p))
 const traces = Dict{Any,Any}()
@@ -250,16 +250,19 @@ function initial_cost!(w,e,k,v)
     cost
 end
 
-# SR1 subtracts these local blocks from the stochastic gradient differences.
-# Keep the nominal entries first, then pack each lower triangle by column.
+# Sparse Hessian coordinates follow the same column order as pack_curvature!.
+function append_triangle!(O,ids)
+    for j in eachindex(ids), i in j:lastindex(ids)
+        push!(O.I,ids[i])
+        push!(O.J,ids[j])
+    end
+    O
+end
+
 function control_pattern(nominal,e)
     O = (;I=copy(nominal.I),J=copy(nominal.J))
     for i in 1:e.M
-        _,iu,_ = ranges(e,i)
-        for j in iu, row in j:last(iu)
-            push!(O.I,row)
-            push!(O.J,j)
-        end
+        append_triangle!(O,ranges(e,i)[2])
     end
     O
 end
@@ -275,14 +278,16 @@ end
 function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     last = copy(meta.x0)
     cost = Ref(initial)
-    prev = fill(NaN,e.nvar)
+    gradient_ready = Ref(false)
     Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
     isnothing(policy) || (last[1] = NaN)
+    function invalidate!()
+        last[1] = NaN
+        gradient_ready[] = false
+    end
     function update!(v)
         if last != v
-            last[1] = NaN  # Invalidate before any in-place work.
-            # The policy objective also overwrites the local curvature.
-            isnothing(policy) || (prev[1] = NaN)
+            invalidate!()
             cost[] = isnothing(policy) ? refresh!(w,e,k,v) : policy_solve!(policy,w,e,k,v,Hu)
             copyto!(last,v)
         end
@@ -301,22 +306,26 @@ function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     function grad!(out,v)
         isfinite(update!(v)) || return fill!(out,NaN)
         nominal.grad!(out,v)
-        prev[1] = NaN
+        gradient_ready[] = false
         isnothing(policy) ? workspace_gradient!(out,e,k,w,Hu) : policy_gradient!(out,e,w,policy)
-        copyto!(prev,v)
+        gradient_ready[] = true
         out
     end
     O = control_pattern(nominal.O,e)
+    function ensure_gradient!(v)
+        isfinite(update!(v)) || return false
+        gradient_ready[] || grad!(similar(v),v)
+        true
+    end
     function objh!(out,v)
-        prev == v || grad!(similar(prev),v)
+        ensure_gradient!(v) || return fill!(out,NaN)
         j = length(nominal.O.I)
         nominal.objh!(view(out,1:j),v)
         pack_curvature!(out,j,Hu)
         out
     end
     cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))
-    invalidate!() = (last[1] = prev[1] = NaN)
-    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!,policy)
+    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!,policy,ensure_gradient!)
 end
 
 """Extract physical trajectories and a bounded continuous control interpolant."""

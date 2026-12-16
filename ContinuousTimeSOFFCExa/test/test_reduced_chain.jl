@@ -37,7 +37,7 @@ end
     A = SparseMatrixCSC{Float64,Int32}(sparse([3. 0 0 0; 1 2 0 0; 0 1 -1 0; 1 0 1 -3]))
     base = mp.ChainSolver(A,layout,3)
     basis = [0.1 0.3 -0.5; 0.4 -0.2 0.8]
-    B = mp.Solver(base,4,view(basis,:,1:0),0,zeros(4,0),mp.lu_storage(0),Float64[])
+    B = mp.Solver(base,4,view(basis,:,1:0),0,zeros(4,0),mp.lu_storage(0),Float64[],nothing)
     # Wrong inertia both before the first update and after a valid one.
     for (pivot,rank) in ((-3.,2),(3.,0),(3.,3),(-3.,3),(3.,1),(3.,2),(3.,0),(3.,3))
         A[1,1] = pivot

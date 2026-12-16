@@ -1,4 +1,3 @@
-# Positive SR1 correction for the reduced stochastic Hessian.
 module RoundoffFilter
 import MadNLP as MN
 struct Guard <: MN.AbstractUserCallback end
@@ -46,6 +45,7 @@ mutable struct Solver <: MN.AbstractLinearSolver{Float64}
     Z::Matrix{Float64}
     W::typeof(lu_storage(1))
     tmp::Vector{Float64}
+    newton::Union{Nothing,NewtonKrylov}
 end
 function Solver(csc;opt,logger=MN.MadNLPLogger())
     base = if isnothing(opt.sweep_layout)
@@ -56,7 +56,7 @@ function Solver(csc;opt,logger=MN.MadNLPLogger())
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
     end
     Solver(base,size(csc,1),view(zeros(opt.reduced_nvar,0),:,1:0),0,
-           zeros(size(csc,1),0),lu_storage(0),Float64[])
+           zeros(size(csc,1),0),lu_storage(0),Float64[],nothing)
 end
 if isdefined(MN,:create_linear_solver)
     MN.create_linear_solver(::Type{Solver},csc::SparseMatrixCSC;kwargs...) = Solver(csc;kwargs...)
@@ -86,10 +86,14 @@ function MN.factorize!(B::Solver)
     B.active = 0
     MN.factorize!(B.base)
     n,m = size(B.U)
-    m == 0 && return
-    # Positive updates preserve correct inertia of the regularized KKT.
+    nk = B.newton
+    if nk !== nothing
+        nk.active = nk.ready && MN.inertia(B.base) == (n,0,B.dim-n)
+        nk.solved = false
+        return
+    end
     # Let MadNLP correct an indefinite base before applying Woodbury.
-    MN.inertia(B.base) == (n,0,B.dim-n) || return
+    m > 0 && MN.inertia(B.base) == (n,0,B.dim-n) || return
     if size(B.Z,2) < m
         B.Z = Matrix{Float64}(undef,B.dim,m)
         resize!(B.tmp,m)
@@ -110,6 +114,18 @@ function MN.factorize!(B::Solver)
 end
 function MN.solve_linear_system!(B::Solver,x::AbstractVector{Float64})
     base_solve!(B.base,x)
+    nk = B.newton
+    if nk !== nothing && nk.active
+        if newton_solve!(B,x,nk)
+            nk.solved = true
+        else
+            # Once refinement has started, keep the same target operator
+            # even if a correction uses just the sparse preconditioner.
+            nk.active = nk.solved
+            nk.fallbacks += 1
+        end
+        return x
+    end
     n,m = size(B.U,1),B.active
     if m > 0
         rhs = view(B.tmp,1:m)
@@ -125,6 +141,24 @@ if isdefined(MN,:LinearSolverBarrier)
         ::Type{Solver};kwargs...) = CT._concrete_kkt(cb,Solver;kwargs...)
 end
 
+# Feasibility restoration sets the objective weight to zero in the sparse
+# Hessian. Its matrix-free objective terms must vanish as well.
+function MN.eval_lag_hess_wrapper!(s::MN.AbstractMadNLPSolver,
+    kkt::MN.SparseKKTSystem{T,VT,MT,QN,Solver}, x::MN.PrimalVector{T},
+    y::AbstractVector{T};is_resto=false) where {T,VT,MT,QN<:MN.ExactHessian}
+    h = invoke(MN.eval_lag_hess_wrapper!,
+        Tuple{typeof(s),MN.AbstractKKTSystem,typeof(x),typeof(y)},s,kkt,x,y;is_resto)
+    if is_resto
+        B = kkt.linear_solver
+        B.active = 0
+        B.U = view(B.U,:,1:0)
+        if B.newton !== nothing
+            B.newton.ready = B.newton.active = false
+        end
+    end
+    h
+end
+
 # The iterative refinement residual must include exactly the same update.
 function MN.mul!(w::MN.AbstractKKTVector{T},
     kkt::MN.SparseKKTSystem{T,VT,MT,QN,Solver}, x::MN.AbstractKKTVector,
@@ -132,16 +166,26 @@ function MN.mul!(w::MN.AbstractKKTVector{T},
     invoke(MN.mul!,Tuple{typeof(w),MN.SparseKKTSystem{T,VT,MT,QN},
         typeof(x),typeof(α),typeof(β)},w,kkt,x,α,β)
     B = kkt.linear_solver
+    nk = B.newton
+    if nk !== nothing && nk.active
+        coupling!(MN.primal(w),nk,MN.primal(x),α)
+    end
     iszero(B.active) && return w
     U = B.U
     mul!(MN.primal(w),U,U'*MN.primal(x),α,one(T))
     w
 end
 
-"""Run MadNLP with positive SR1 updates and roundoff-aware filter pruning."""
+"""Solve the reduced model with roundoff-aware filter pruning."""
 optimize(a;kwargs...) = MN.solve!(solver_model(a;kwargs...).solver)
 
-function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
+function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothing,opts...)
+    deterministic = isnothing(a.w)
+    hessian = something(hessian,deterministic || a.k.openloop ? :exact : :approx)
+    hessian in (:exact,:approx) || throw(ArgumentError("reduced hessian must be :exact or :approx"))
+    deterministic && hessian !== :exact && throw(ArgumentError("reduced Det requires hessian=:exact"))
+    !deterministic && a.k.covariance && hessian !== :approx &&
+        throw(ArgumentError("reduced :covariance requires hessian=:approx"))
     get(opts,:fixed_variable_treatment,MN.RelaxBound) === MN.RelaxBound &&
         get(opts,:kkt_system,MN.SparseKKTSystem) === MN.SparseKKTSystem &&
         get(opts,:equality_treatment,MN.EnforceEquality) === MN.EnforceEquality ||
@@ -149,7 +193,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
-    isnothing(a.w) && (memory = 0) # The deterministic midpoint Hessian is exact.
+    hessian === :exact && (memory = 0)
     n = length(a.meta.x0)
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
@@ -157,7 +201,13 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
     layout = block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     e = a.e
     solver = Ref{Solver}()
-    callbacks,reset! = iszero(memory) ? (a.cb,Returns(nothing)) : secant_callbacks(a,solver,n,memory)
+    callbacks,reset!,nk = if hessian === :exact && !deterministic
+        newton_callbacks(a)
+    elseif iszero(memory)
+        a.cb,Returns(nothing),nothing
+    else
+        (secant_callbacks(a,solver,n,memory)...,nothing)
+    end
     m = model(e,callbacks,a.meta)
     ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
         general_chain=!local_midpoint(e),sr1_memory=memory,
@@ -165,6 +215,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,opts...)
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
         tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
     solver[] = ips.kkt.linear_solver
+    solver[].newton = nk
     (;solver=ips,model=m,last=nothing,reset!,a)
 end
 

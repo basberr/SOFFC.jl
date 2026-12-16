@@ -56,7 +56,7 @@ function openloop_adjoint!(w)
     r.P[end]
 end
 
-function openloop_pullback!(g,Hu,work,k,w,steps,z)
+function openloop_weights!(work,w,steps)
     r = w.r
     P = r.allP
     c = r.nodes[first(steps)].c
@@ -76,5 +76,5 @@ function openloop_pullback!(g,Hu,work,k,w,steps,z)
     mul!(jm,ja,c.A',-1.,0.)
     mul!(jm,jg,c.G',-1.,1.)
     copyto!(jq,q)
-    coefficient_pullback!(g,Hu,work,k,c,z)
+    nothing
 end
