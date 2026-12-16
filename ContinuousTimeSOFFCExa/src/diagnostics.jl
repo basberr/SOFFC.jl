@@ -71,13 +71,16 @@ The assembled `J` and `H` against ForwardDiff applied to `residual_oop` -- the
 residual the solver evaluates -- and the objective's gradient and Hessian against
 ForwardDiff on `obj_val_oop`.  Matrix-free: one directional derivative per direction.
 
-Returns the relative errors, the nonzero counts, the dimensions and the engine.
+This checks the full KKT formulation. Returns the relative errors, the nonzero
+counts, the dimensions and the engine.
 """
 function check_derivatives(prob::AbstractOptimalControlProblem;
     engine=nothing, code=nothing, v=nothing, ndir::Int=6,
     full_hess::Bool=false, rtol::Float64=1e-6, seed::Int=20260905,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
 
+    engine isa ReducedEngine && throw(ArgumentError(
+        "check_derivatives checks full KKT only. For reduced KKT, compare the midpoint gradient with finite differences on a fixed substep grid."))
     e = engine === nothing ?
         Engine(prob; code=code, use_cache=use_cache, cache_dir=cache_dir) : engine
     vv = v === nothing ? _probe_point(e; seed=seed) : v

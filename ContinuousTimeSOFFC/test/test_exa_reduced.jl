@@ -8,13 +8,20 @@ const ext = Base.get_extension(CT, :ContinuousTimeSOFFCExaExt)
 drift(s,u,t,ξ,xr;ocp) = ([u[1]-0.2s[1]], fill(0.1+0.02u[1],1,1))
 cost(s,u,t,ξ,xr;ocp) = (5*(s[1]-xr[1])^2 + 0.5u[1]^2 + 1, 50*(s[1]-1)^2)
 sensor(s,t,ξ;ocp) = ([s[1]], fill(ocp.par.η + 0.01s[1],1,1))
-function setup(;free=false)
+function setup(;free=false, r=1.0, costs=cost)
     d = Dimensions(N=21,ns=1,nu=1,nw=1,ny=1,nn=1)
     bounds = free ? (;Tmin=0.5,Tmax=4.0) : (;)
     settings = Settings(d; umin=[-10.], umax=[10.], s0=[0.], P0=fill(0.01,1,1),
-        T=1.5, ref=(t,T)->[t/T], bounds...)
+        T=1.5, ref=(t,T)->[t/T], r, bounds...)
     o = Ocp(d,(η=0.2,),settings)
-    o,build_funcs(drift,cost,sensor,o)
+    o,build_funcs(drift,costs,sensor,o)
+end
+
+function check_cost(prob)
+    expected = prob.cost
+    prob.cost = NaN
+    @test compute_cost!(prob) === nothing
+    @test prob.cost ≈ expected rtol=1e-10
 end
 
 function check_reduced()
@@ -35,6 +42,7 @@ function check_reduced()
     @test sooc.cost > det.cost
     @test nominal_grid(sooc.sol).P == sooc.sol.nlp.P.values[:,sooc.sol.nlp.nodes]
     for prob in (det,sooc)
+        check_cost(prob)
         grid = nominal_grid(prob.sol)
         @test grid.u == stack(prob.sol.nlp.u,grid.t)
         @test isnothing(grid.S) && isnothing(grid.L) && isnothing(grid.Σ)
@@ -140,6 +148,22 @@ function check_reduced()
         solve!(prob;init=0.5,opts...)
         @test is_solved(prob)
         @test 0.5 <= prob.sol.T <= 4.0 && prob.sol.T == prob.sol.nlp.x.t[end]
+        check_cost(prob)
+    end
+    @testset "Cost on unequal moment grids" begin
+        # Mean-only penalties contribute to the value but leave Q unchanged.
+        extra(s,u,t,ξ,xr;ocp) = (cost(s,u,t,ξ,xr;ocp)..., s[1]^2, 2s[1]^2)
+        om,fm = setup(r=2.0, costs=extra)
+        substeps = repeat([2,1,3,4],5)
+        prob = build_sooc(om,fm,ExaBackend(b;kwargs=(;substeps)))
+        solve!(prob;init=0.,save_inifile=false,opts...)
+        @test is_solved(prob)
+        check_cost(prob)
+        # The first interior sample contributes half of each adjacent step.
+        before = prob.cost
+        prob.sol.nlp.P.values[1,2] += 0.1
+        compute_cost!(prob)
+        @test prob.cost - before ≈ 0.1 * (2 * 5) * (prob.sol.T / 20) / substeps[1]
     end
     ft = build_soffc(of,ff,b)
     solve!(ft;init=0.5,opts...)

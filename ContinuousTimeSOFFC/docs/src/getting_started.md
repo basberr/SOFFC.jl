@@ -503,6 +503,12 @@ controls. The usual solution fields and `nominal_grid(sol)` give samples
 at the N state nodes. Unavailable fields such as `grid.L` for SOOC are
 `nothing`.
 
+For reduced Det and SOOC, `compute_cost!` uses the native controls in
+`sol.nlp.u.values` at the interval midpoints. SOOC also integrates the
+covariance on every substep in `sol.nlp.P`, with one state weight per
+nominal interval. Keep `sol.nlp` when saving a solution for recomputation.
+The node table alone loses these samples.
+
 With `save_inifile=true`, reduced solves also save a primal-dual restart
 beside the trajectory. Set `ExaBackend(backend; kwargs=(; warm_state=false))`
 to skip both reading and writing this extra file.

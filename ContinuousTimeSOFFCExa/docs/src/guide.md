@@ -812,6 +812,9 @@ psd_report(sol)             # are P and S actually PSD
 weights_report(sol)         # evaluate R, Q, Qpsi with the parameters saved in sol.params
 ```
 
-`check_derivatives` is the strongest check available: it differentiates the
-residual the solver actually evaluates, never generated derivatives against
-generated derivatives. It covers the objective too.
+`check_derivatives` checks the full KKT residual and objective against ForwardDiff.
+It builds a full KKT engine by default and rejects a reduced engine. For reduced
+KKT, compare the midpoint objective's directional derivative with a centered
+difference, keeping the substep counts fixed. The reduced tests in
+`test/test_reduced.jl` also check the exact Hessian action against differences
+of gradients.

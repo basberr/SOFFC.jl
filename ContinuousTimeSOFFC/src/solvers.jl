@@ -272,12 +272,52 @@ function _update_det_model!(det::Det, opts::SolveOptions)
     return nothing
 end
 
+# The node table interpolates controls and omits interior moment samples.
+# Recompute the objective from the native midpoint trajectory in physical time.
+function _midpoint_cost!(cfg::Union{Det,Sooc})
+    (; ocp, sol, fun) = cfg
+    (; x, T, nlp) = sol
+    isnothing(nlp) && throw(ArgumentError("Midpoint cost requires the native trajectory in sol.nlp"))
+    (; ref) = ocp.set
+    nx = ocp.dim.nx
+    par = get_par_array(ocp.par)
+    h = T / length(nlp.u.t)
+    cost = 0.0
+    for (i, t) in enumerate(nlp.u.t)
+        xm = (x[:, i] + x[:, i+1]) / 2
+        u = nlp.u.values[:, i]
+        xr = _xr(fun, ref, xm, t, T)
+        cost += h * fun.ℓ_fun(xm, u, t, xr, par)
+        if cfg isa Sooc
+            # Q is frozen for the interval. Integrate P on its finer grid.
+            Q = vec2symm(fun.Q_fun(xm, u, t, xr, par), nx, fun.i_nnzQ)
+            lo, hi = nlp.nodes[i], nlp.nodes[i+1]
+            dt = h / (hi - lo)
+            P = nlp.P.values
+            for j in lo:hi-1
+                pm = (P[:, j] + P[:, j+1]) / 2
+                cost += dt * dot(Q, vech2symm(pm))
+            end
+        end
+    end
+    xf = x[:, end]
+    xr = _xr(fun, ref, xf, T, T)
+    cost += fun.ϕ_fun(xf, T, xr, par)
+    if cfg isa Sooc
+        Qf = vec2symm(fun.Qf_fun(xf, T, xr, par), nx, fun.i_nnzQf)
+        cost += dot(Qf, vech2symm(nlp.P.values[:, end]))
+    end
+    cfg.cost = cost
+    return nothing
+end
+
 """
     compute_cost!(det)
 
 `det.cost = ∫ℓ + ϕ` along `det.sol` (quadrature matching the discretization).
 """
 function compute_cost!(det::Det)
+    det.discretization === :implicit_midpoint && return _midpoint_cost!(det)
     (; ocp, sol, fun) = det
     (; ref) = ocp.set
     (; ℓ_fun, ϕ_fun) = fun
@@ -360,6 +400,7 @@ end
 matching the discretization).
 """
 function compute_cost!(sooc::Sooc)
+    sooc.discretization === :implicit_midpoint && return _midpoint_cost!(sooc)
     (; ocp, sol, fun) = sooc
     (; ref) = ocp.set
     (; nx) = ocp.dim

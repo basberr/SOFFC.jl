@@ -527,8 +527,10 @@ function _same_problem(prob, q)
     a, b = prob.data, q.data
     _covariance(prob) == _covariance(q) || return false
     _noise1(prob) == _noise1(q) || return false
+    _cross_terms(prob) == _cross_terms(q) || return false
     same_fns = typeof(prob) == typeof(q) &&
-        all(f -> f in (:data, :formulation, :noise_order) || _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
+        all(f -> f in (:data, :formulation, :noise_order, :cross_terms) ||
+                 _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
     same_field(f) = f in (:x0, :P0, :params) || isequal(getfield(a, f), getfield(b, f)) ||
                     (a.Qf isa Function && f === :Qf && _same_fn(a.Qf, b.Qf))
     same_data = all(same_field, fieldnames(ProblemData)) &&

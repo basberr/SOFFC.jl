@@ -40,6 +40,24 @@ end
     @test !Engine(default).code.cross
     @test Engine(enabled).code.cross
     @test CTC.compute_cache_key(default) != CTC.compute_cache_key(enabled)
+    @test !CTC._engine_fits(enabled, Engine(default))
+    @test !CTC._engine_fits(default, Engine(enabled))
+    @testset "Changing mixed costs rebuilds the reduced engine" begin
+        opts = (; method=:reduced_kkt, substeps=ones(Int, 20))
+        off = solve(default; opts...)
+        on = solve(enabled; opts...)
+        @test off.status == on.status == :SOLVE_SUCCEEDED
+        @test !isapprox(off.objective, on.objective)
+        @test_throws ArgumentError solve(enabled; engine=off.engine, opts...)
+        @test_throws ArgumentError solve(default; engine=on.engine, opts...)
+        @test_throws ArgumentError check_derivatives(default; engine=off.engine)
+        for reuse in (true, false)
+            sols = solve_continuation(identity, [default, enabled, default]; reuse, opts...)
+            @test length(sols) == 3
+            @test all(s -> s.status == :SOLVE_SUCCEEDED, sols)
+            @test [s.objective for s in sols] ≈ [off.objective, on.objective, off.objective] rtol=1e-8
+        end
+    end
     wdefault = CTC._weights_scan(Engine(default), ones(2, 21), ones(1, 20), 2.0)
     @test wdefault.ok && iszero(wdefault.cross.max)
     @test !Engine(build_soffc(11)).code.cross
