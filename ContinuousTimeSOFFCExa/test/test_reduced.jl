@@ -134,6 +134,13 @@
     @test_throws DomainError tr.P(sol.tf+1.)
     @testset "Barrier filter" begin
         guard = ct.Midpoint.RoundoffFilter
+        tol = 1e-6
+        @test guard.eligible(tol, 1.43e-4, 2.19e-13, 1.845e-6)
+        @test guard.eligible(tol, sqrt(tol), tol, 2 * tol)
+        @test !guard.eligible(tol, sqrt(tol), tol, nextfloat(2 * tol))
+        @test !guard.eligible(tol, sqrt(tol), nextfloat(tol), tol)
+        @test !guard.eligible(tol, nextfloat(sqrt(tol)), tol, tol)
+        @test !guard.eligible(tol, tol, tol, tol)
         # These accessors are shared by MadNLP 0.11 and 0.12.
         solver = eng.cache[].solver
         @test isfinite(MadNLP.get_varphi(solver))

@@ -370,8 +370,9 @@ once per bulk operation. The device kernels keep their concrete types.
 
 Near convergence, the default CPU callback can prune filter entries
 indistinguishable from the current barrier objective within roundoff.
-It runs only when the primal residual and barrier parameter are at most
-`tol` and the total KKT residual is between `tol` and `sqrt(tol)`. It
-leaves the stopping criteria unchanged. The callback checks the MadNLP
-filter representation before modifying it. Recheck this assumption when
-upgrading MadNLP.
+It runs only when the primal residual is at most `tol`, the barrier
+parameter is at most `2 * tol`, and the total KKT residual is above `tol`
+and at most `sqrt(tol)`. This lets the line search progress just before
+the final barrier decrease without changing the stopping criteria.
+The callback checks the MadNLP filter representation before modifying it.
+Recheck this assumption when upgrading MadNLP.

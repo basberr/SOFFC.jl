@@ -83,11 +83,24 @@ const SOOC_REF = 94242.5462                    # the SOOC optimum at N = 201, T 
     @test sooc.objective ≈ SOOC_REF rtol = 1e-6
 
     prob = SOFFCProblem(data(N), f_rhs, G_rhs, g_obs, H_obs, ell, phi; mass_matrix=M_desc)
-    sol = solve(prob; guess=complete_guess(prob, states(sooc), controls(sooc)),
-        linear_solver=:sweeps, tol=1e-6, max_iter=500)
+    guess = complete_guess(prob, states(sooc), controls(sooc))
+    sol = solve(prob; guess, linear_solver=:sweeps, tol=1e-6, max_iter=500)
     @test sol.status === :SOLVE_SUCCEEDED
     @test psd_report(sol).ok
     @test all(abs.(states(sol)[2:3, end] .- π) .< deg2rad(5))   # both poles end upright
+
+    # At μ ≈ 1.845e-6 the line search used to enter restoration with
+    # feasible dynamics but unresolved stationarity for both histories.
+    @testset "Midpoint SR1 memory $memory" for memory in (6, 12)
+        mid = solve(prob; guess, method=:reduced_kkt, hessian=:approx, memory,
+                    tol=1e-6, max_iter=500)
+        @test mid.status === :SOLVE_SUCCEEDED
+        @test mid.stats.primal_feas <= 1e-6
+        @test mid.stats.dual_feas <= 1e-6
+        @test mid.objective ≈ 41980.861294 rtol=1e-6
+        @test psd_report(mid).ok
+        @test all(abs.(states(mid)[2:3, end] .- π) .< deg2rad(5))
+    end
 end
 
 end # module

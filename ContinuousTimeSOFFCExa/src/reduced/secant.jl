@@ -13,12 +13,17 @@ function prune!(entries,phi,tol)
     before-length(entries)
 end
 
+# Feasible trajectories can stall against roundoff-level filter entries
+# just before the last barrier decrease. Keep the primal and KKT gates.
+eligible(tol, total, primal, mu) =
+    tol < total <= sqrt(tol) && primal <= tol && mu <= 2 * tol
+
 # MadNLP 0.11 and MadNLPCore (MadNLP 0.12) call the regular callback
 # after updating residuals. Use their barrier objective and only touch the
 # known mutable filter representation. Never prune after convergence.
 function (::Guard)(s,::MN.UserCallbackRegular)
     tol = MN.get_opt(s).tol
-    if tol < MN.get_inf_total(s) <= sqrt(tol) && MN.get_inf_pr(s) <= tol && MN.get_mu(s) <= tol
+    if eligible(tol, MN.get_inf_total(s), MN.get_inf_pr(s), MN.get_mu(s))
         isdefined(MN,:get_filter) && isdefined(MN,:get_varphi) &&
             applicable(MN.get_filter,s) && applicable(MN.get_varphi,s) || return true
         entries = MN.get_filter(s)
