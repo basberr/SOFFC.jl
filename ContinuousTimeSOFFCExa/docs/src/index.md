@@ -116,6 +116,8 @@ julia --project=test -e 'using Pkg; Pkg.instantiate()'   # once
 julia --project=test test/runtests.jl
 ```
 
-Set `SOFFC_PROBLEM_TESTS=true` to include the inverted forearm, cart-pole,
-double cart-pole and planar-arm problems. The first run compiles the generated
+The default suite checks reduced midpoint with 6 and 12 SR1 updates on
+two saved double cart-pole trajectories. Set `SOFFC_PROBLEM_TESTS=true`
+to include the full swing-up from a fresh open-loop solve and the inverted
+forearm, cart-pole and planar-arm problems. The first run compiles the generated
 kernels, and runtime depends on the Julia and BLAS thread counts.

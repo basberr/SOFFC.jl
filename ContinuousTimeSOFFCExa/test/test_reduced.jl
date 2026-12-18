@@ -70,7 +70,7 @@
         @test MadNLP.solve!(ips).status == MadNLP.SOLVE_SUCCEEDED
         @test_throws ErrorException warm_state(raw)
         B = ips.kkt.linear_solver
-        @test B.base isa MadNLP.MumpsSolver
+        @test is_mumps(B.base)
         @test isempty(B.U)
         x,y = deepcopy(ips.d),deepcopy(ips.d)
         fill!(MadNLP.full(x),1.)
@@ -132,7 +132,7 @@
     @test tr.L(tr.u.t[1]) ≈ fb.L[:,:,1]
     @test_throws DomainError tr.L(-1.)
     @test_throws DomainError tr.P(sol.tf+1.)
-    @testset "Barrier filter" begin
+    @testset "Barrier filter and SR1 restart" begin
         guard = ct.Midpoint.RoundoffFilter
         tol = 1e-6
         @test guard.eligible(tol, 1.43e-4, 2.19e-13, 1.845e-6)
@@ -141,6 +141,17 @@
         @test !guard.eligible(tol, sqrt(tol), nextfloat(tol), tol)
         @test !guard.eligible(tol, nextfloat(sqrt(tol)), tol, tol)
         @test !guard.eligible(tol, tol, tol, tol)
+
+        resets = Ref(0)
+        sr1 = guard.Guard(() -> (resets[] += 1))
+        for (k, alpha) in ((0, tol), (1, 0.), (1, nextfloat(sqrt(tol))), (1, 1.))
+            guard.restart_if_stalled!(sr1, k, alpha, tol)
+        end
+        @test resets[] == 0
+        guard.restart_if_stalled!(sr1, 1, sqrt(tol), tol)
+        @test resets[] == 1
+        @test isnothing(guard.restart_if_stalled!(guard.Guard(), 1, tol, tol))
+
         # These accessors are shared by MadNLP 0.11 and 0.12.
         solver = eng.cache[].solver
         @test isfinite(MadNLP.get_varphi(solver))
@@ -323,7 +334,7 @@
             @test s.status == :SOLVE_SUCCEEDED
             @test psd_report(s).ok && weights_report(s).ok
             if formulation === :covariance
-                @test s.engine.cache[].solver.kkt.linear_solver.base isa MadNLP.MumpsSolver
+                @test is_mumps(s.engine.cache[].solver.kkt.linear_solver.base)
                 @test_throws ArgumentError solve(prob;method,linear_solver=:blocktridiag)
                 transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L)
                 @test norm(transferred.cb.res!(zeros(a.e.ncon),transferred.meta.x0),Inf) < 1e-6

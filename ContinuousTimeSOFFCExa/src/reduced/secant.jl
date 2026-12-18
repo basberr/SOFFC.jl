@@ -1,6 +1,9 @@
 module RoundoffFilter
 import MadNLP as MN
-struct Guard <: MN.AbstractUserCallback end
+struct Guard <: MN.AbstractUserCallback
+    reset_sr1!::Union{Nothing,Function}
+end
+Guard() = Guard(nothing)
 (::Guard)(s,phase) = true
 
 function prune!(entries,phi,tol)
@@ -18,12 +21,23 @@ end
 eligible(tol, total, primal, mu) =
     tol < total <= sqrt(tol) && primal <= tol && mu <= 2 * tol
 
+# The callback precedes the Hessian evaluation. After severe backtracking,
+# discard the tiny secant and rebuild from the local curvature at this point.
+# Iteration zero has no accepted step, including on a warm restart.
+function restart_if_stalled!(guard, iteration, alpha, tol)
+    if !isnothing(guard.reset_sr1!) && iteration > 0 && 0 < alpha <= sqrt(tol)
+        guard.reset_sr1!()
+    end
+    nothing
+end
+
 # MadNLP 0.11 and MadNLPCore (MadNLP 0.12) call the regular callback
 # after updating residuals. Use their barrier objective and only touch the
 # known mutable filter representation. Never prune after convergence.
-function (::Guard)(s,::MN.UserCallbackRegular)
+function (guard::Guard)(s,::MN.UserCallbackRegular)
     tol = MN.get_opt(s).tol
     if eligible(tol, MN.get_inf_total(s), MN.get_inf_pr(s), MN.get_mu(s))
+        restart_if_stalled!(guard,MN.get_cnt(s).k,MN.get_alpha(s),tol)
         isdefined(MN,:get_filter) && isdefined(MN,:get_varphi) &&
             applicable(MN.get_filter,s) && applicable(MN.get_varphi,s) || return true
         entries = MN.get_filter(s)
@@ -216,7 +230,7 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     m = model(e,callbacks,a.meta)
     ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
         general_chain=!local_midpoint(e),sr1_memory=memory,
-        intermediate_callback=RoundoffFilter.Guard(),
+        intermediate_callback=RoundoffFilter.Guard(iszero(memory) ? nothing : reset!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
         tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
     solver[] = ips.kkt.linear_solver

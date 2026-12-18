@@ -113,8 +113,10 @@ Run the regression suite from this directory.
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-Set `SOFFC_PROBLEM_TESTS=true` to include the inverted forearm, cart-pole,
-double cart-pole and planar-arm problems. The examples initialize SOFFC from a
+The default suite checks reduced midpoint with 6 and 12 SR1 updates on
+two saved double cart-pole trajectories. Set `SOFFC_PROBLEM_TESTS=true`
+to include the full swing-up from a fresh open-loop solve and the inverted
+forearm, cart-pole and planar-arm problems. The examples initialize SOFFC from a
 deterministic or stochastic open-loop solution. To run just the planar arm,
 including the divergent-field cases, use the test environment.
 

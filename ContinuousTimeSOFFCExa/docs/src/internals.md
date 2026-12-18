@@ -376,3 +376,15 @@ and at most `sqrt(tol)`. This lets the line search progress just before
 the final barrier decrease without changing the stopping criteria.
 The callback checks the MadNLP filter representation before modifying it.
 Recheck this assumption when upgrading MadNLP.
+
+A trial can pass the filter and still fail MadNLP's sufficient progress
+test. After severe backtracking the change in gradient can be too small
+to give reliable curvature information. Under the same residual and
+barrier conditions, if the last accepted step fraction satisfies
+`0 < α ≤ sqrt(tol)`, the callback clears the SR1 history before the next
+Hessian evaluation. The next direction uses the nominal Hessian and
+local stochastic curvature. New secants start at the current iterate.
+The primal and dual variables, barrier and stopping tolerances are preserved.
+This reset is inactive at iteration zero, with `memory=0` and with exact
+Hessian products. A user-supplied `intermediate_callback` replaces the
+default callback.

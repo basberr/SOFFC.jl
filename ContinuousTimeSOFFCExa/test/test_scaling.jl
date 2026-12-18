@@ -86,10 +86,10 @@ end
     @test scales_P(s.engine) == ref.sP != ones(3)
     @test scales_S(s.engine) == ref.sS != ones(3)
     @test build_solver(build_sooc(11)).kkt.linear_solver isa ct.SweepSolver
-    @test build_solver(build_det(11)).kkt.linear_solver isa MadNLP.MumpsSolver
-    @test build_solver(p; nlp_scaling=true).kkt.linear_solver isa MadNLP.MumpsSolver
+    @test is_mumps(build_solver(build_det(11)).kkt.linear_solver)
+    @test is_mumps(build_solver(p; nlp_scaling=true).kkt.linear_solver)
     e = Engine(p)
-    @test build_solver(p; engine=e, linear_solver=:mumps).kkt.linear_solver isa MadNLP.MumpsSolver
+    @test is_mumps(build_solver(p; engine=e, linear_solver=:mumps).kkt.linear_solver)
     @test all(isone, scales_P(e)) && all(isone, scales_S(e))
     plain = solve(p; method=:full_kkt, autoscale=false)
     @test plain.status == :SOLVE_SUCCEEDED
