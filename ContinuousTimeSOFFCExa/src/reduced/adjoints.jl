@@ -1,24 +1,28 @@
-# W = F⁻¹ L F⁻ᵀ, using the existing factors of F.
-function congruence!(W,F,L)
-    ldiv!(F,copyto!(W,L))
-    sym!(rdiv!(W,F'))
+# Ω = U⁻¹ Λ U⁻ᵀ using the factors from the forward evaluation.
+function congruence!(Ω, U, Λ)
+    ldiv!(U, copyto!(Ω, Λ))
+    sym!(rdiv!(Ω, U'))
 end
 
+# Each midpoint contributes half its cost weight to each endpoint.
+# Add the output half before transferring Λ, then the input half after.
 function filter_adjoint!(w)
     r = w.r
-    P,S = r.allP,r.allS
-    X,Y,T,Z,a = w.seq
-    copyto!(a,S[end])
+    P, S = r.allP, r.allS
+    P̄, S̄, halfWP, tmp, ΛP = w.seq
+    UP, ΩP = r.U, w.lp
+    copyto!(ΛP, S[end])
     for i in reverse(eachindex(r.nodes))
-        X .= (P[i].+P[i+1])./2
-        Y .= (S[i].+S[i+1])./2
+        P̄ .= (P[i] .+ P[i+1]) ./ 2
+        S̄ .= (S[i] .+ S[i+1]) ./ 2
         c = r.nodes[i].c
-        mul!(T,c.D,X)
-        mul!(Z,T,Y)
-        T .= (r.dt[i]/2).*(c.Q .+ Z .+ Z')
-        a .+= T
-        congruence!(w.lp[i],r.U[i],a)
-        a .= w.lp[i] .+ T
+        # Wᴾ/2 = h (Q + D P̄ S̄ + S̄ P̄ D) / 2.
+        mul!(halfWP, c.D, P̄)
+        mul!(tmp, halfWP, S̄)
+        halfWP .= (r.dt[i]/2) .* (c.Q .+ tmp .+ tmp')
+        ΛP .+= halfWP
+        congruence!(ΩP[i], UP[i], ΛP)
+        ΛP .= ΩP[i] .+ halfWP
     end
 end
 
@@ -26,16 +30,18 @@ function regulator_adjoint!(w)
     r = w.r
     P = r.allP
     t = first(w.chunk)
-    X,T,Z,b = t.x,t.tmp,t.y,w.seq[6]
-    fill!(b,0.)
+    P̄, tmp, halfWS, ΛS = t.x, t.tmp, t.y, w.seq[6]
+    US, ΩS = r.V, w.ls
+    fill!(ΛS, 0.)
     for j in eachindex(r.nodes)
-        X .= (P[j].+P[j+1])./2
-        mul!(T,X,r.nodes[j].c.D)
-        mul!(Z,T,X)
-        Z .*= r.dt[j]/2
-        b .+= Z
-        congruence!(w.ls[j],r.V[j],b)
-        b .= w.ls[j] .+ Z
+        P̄ .= (P[j] .+ P[j+1]) ./ 2
+        # Wˢ/2 = h P̄ D P̄ / 2.
+        mul!(tmp, P̄, r.nodes[j].c.D)
+        mul!(halfWS, tmp, P̄)
+        halfWS .*= r.dt[j]/2
+        ΛS .+= halfWS
+        congruence!(ΩS[j], US[j], ΛS)
+        ΛS .= ΩS[j] .+ halfWS
     end
 end
 
@@ -44,65 +50,71 @@ function adjoints!(w)
     w.seq[6]
 end
 
-# Compute each flow's three graph derivatives using the Padé stages. add_weights!
-# combines the two drift contributions, transposing the one for S.
-function graph_add!(work,a,d,q,f,X,W,h)
-    Z,Δ,G = work.Z,work.delta,work.tmp
-    n = size(X,1)
-    E = f.E
+# Δ = Z₁ − Z₀, Z = (Z₀ + Z₁)/2 − ΘΔ/12. Each stack [M1; M2] below
+# contributes to the gradients of the drift A, source W and weight D.
+function graph_add!(work, ΓA, ΓD, ΓW, f, Xin, Ω, h)
+    Z, Δ, tmp = work.Z, work.delta, work.tmp
+    n = size(Xin, 1)
+    Θ, pade = f.T, f.E
     @views begin
-        copyto!(Δ,E[:,1:n])
-        mul!(Δ,E[:,n+1:end],X,1.,1.)
-        Δ[n+1:end,:] .-= X
+        copyto!(Δ, pade[:, 1:n])
+        mul!(Δ, pade[:, n+1:end], Xin, 1., 1.)
+        Δ[n+1:end, :] .-= Xin
         for i in 1:n
-            Δ[i,i] -= 1
+            Δ[i, i] -= 1
         end
-        Z .= Δ./2
-        Z[n+1:end,:] .+= X
+        Z .= Δ ./ 2
+        Z[n+1:end, :] .+= Xin
         for i in 1:n
-            Z[i,i] += 1
+            Z[i, i] += 1
         end
     end
-    mul!(Z,f.T,Δ,-1/12,1.)
+    mul!(Z, Θ, Δ, -1/12, 1.)
+    # Sum over [M1; M2] = Z and Δ/√12, scaling Δ in place.
     Δ ./= sqrt(12.)
-    for B in (Z,Δ)
-        u,v = view(B,1:n,:),view(B,n+1:2n,:)
-        mul!(G,u,W)
-        mul!(a,G,v',2h,1.)
-        mul!(q,G,u',h,1.)
-        if !isnothing(d)
-            mul!(G,v,W)
-            mul!(d,G,v',-h,1.)
+    for B in (Z, Δ)
+        M1, M2 = view(B, 1:n, :), view(B, n+1:2n, :)
+        mul!(tmp, M1, Ω)
+        mul!(ΓA, tmp, M2', 2h, 1.)
+        mul!(ΓW, tmp, M1', h, 1.)
+        if !isnothing(ΓD)
+            mul!(tmp, M2, Ω)
+            mul!(ΓD, tmp, M2', -h, 1.)
         end
     end
     nothing
 end
 
-function add_weights!(work,w,i)
+function add_weights!(work, w, i)
     r = w.r
-    P,S = r.allP,r.allS
-    X,Y,T = work.x,work.y,work.tmp
-    a,d,v,l,q = work.adj
-    node,h = r.nodes[i],r.dt[i]
-    foreach(B->fill!(B,0.),work.weights)
-    ap,dp,vp,as,ls,qs = work.weights
-    graph_add!(work,ap,dp,vp,node.fp,P[i],w.lp[i],h)
-    graph_add!(work,as,ls,qs,node.fs,S[i+1],w.ls[i],h)
-    X .= (P[i].+P[i+1])./2
-    Y .= (S[i].+S[i+1])./2
-    a .+= ap .+ as'
+    P, S = r.allP, r.allS
+    P̄, S̄, tmp = work.x, work.y, work.tmp
+    ΓA, ΓD, ΓW, ΓDu, ΓQ = work.adj
+    node, h = r.nodes[i], r.dt[i]
+    foreach(B->fill!(B, 0.), work.weights)
+    ΓAp, ΓDp, ΓWp, ΓAs, ΓDs, ΓWs = work.weights
+    ΩP, ΩS = w.lp[i], w.ls[i]
+    graph_add!(work, ΓAp, ΓDp, ΓWp, node.fp, P[i], ΩP, h)
+    graph_add!(work, ΓAs, ΓDs, ΓWs, node.fs, S[i+1], ΩS, h)
+    P̄ .= (P[i] .+ P[i+1]) ./ 2
+    S̄ .= (S[i] .+ S[i+1]) ./ 2
+    # The regulator slots are Aᵀ, Q, Du, so transpose its drift weight.
+    ΓA .+= ΓAp .+ ΓAs'
     if length(work.blocks) > 8
-        # a includes the shifted regulator drift A-B R⁻¹ Nᵀ.
-        work.crossA .+= as'
-        work.crossQ .+= qs
+        # The regulator uses the shifted drift A − B R⁻¹ Ncᵀ.
+        work.crossA .+= ΓAs'
+        work.crossQ .+= ΓWs
     end
-    ap .= h.*X
-    mul!(T,ap,Y)
-    mul!(Y,T,X)
-    d .+= sym!(dp) .+ Y
-    v .+= sym!(vp)
-    l .+= sym!(ls)
-    q .+= sym!(qs) .+ ap
+    # Reuse ΓAp for hP̄ and overwrite S̄ only after its last read.
+    # The direct terms are hP̄ on Q and hP̄ S̄ P̄ on D.
+    directQ, directD = ΓAp, S̄
+    directQ .= h .* P̄
+    mul!(tmp, directQ, S̄)
+    mul!(directD, tmp, P̄)
+    ΓD .+= sym!(ΓDp) .+ directD
+    ΓW .+= sym!(ΓWp)
+    ΓDu .+= sym!(ΓDs)
+    ΓQ .+= sym!(ΓWs) .+ directQ
     nothing
 end
 
@@ -117,35 +129,36 @@ function feedback_weights!(work,w,steps)
     end
 end
 
-function descriptor_vjp!(work,k,c)
-    a,d,v,l,q = work.adj
-    jm,ja,jb,jg,jc,jh,jq,jr = work.blocks
-    ldiv!(c.fac',copyto!(ja,a))
-    mul!(jb,l,c.BR,2.,0.)
+function descriptor_vjp!(work, k, c)
+    ΓA, ΓD, ΓW, ΓDu, ΓQ = work.adj
+    jm, ja, jb, jg, jc, jh, jq, jr = work.blocks
+    ZB, ZC, Nc = c.BR, c.WC, c.N
+    ldiv!(c.fac', copyto!(ja, ΓA))
+    mul!(jb, ΓDu, ZB, 2., 0.)
     if k.cross
-        K = c.R \ c.N'
-        jb .-= work.crossA*K'
+        Z = c.R \ Nc'
+        jb .-= work.crossA*Z'
     end
-    ldiv!(c.fac',jb)
-    mul!(jg,v,c.G,2.,0.)
-    ldiv!(c.fac',jg)
-    mul!(jm,ja,c.A')
-    mul!(work.tmp,jb,c.B')
+    ldiv!(c.fac', jb)
+    mul!(jg, ΓW, c.G, 2., 0.)
+    ldiv!(c.fac', jg)
+    mul!(jm, ja, c.A')
+    mul!(work.tmp, jb, c.B')
     jm .+= work.tmp
-    mul!(work.tmp,jg,c.G')
+    mul!(work.tmp, jg, c.G')
     jm .= .-(jm .+ work.tmp)
-    mul!(jc,c.WC,d,2.,0.)
-    mul!(work.sensor,jc,c.WC')
-    mul!(jh,work.sensor,c.H,-1.,0.)
-    mul!(work.BT,c.BR',l)
-    mul!(jr,work.BT,c.BR,-1.,0.)
+    mul!(jc, ZC, ΓD, 2., 0.)
+    mul!(work.sensor, jc, ZC')
+    mul!(jh, work.sensor, c.H, -1., 0.)
+    mul!(work.BT, ZB', ΓDu)
+    mul!(jr, work.BT, ZB, -1., 0.)
     if k.cross
-        # Reverse the two shifts Ac=A-B*K, Qc=Q-N*K, K=R\N'.
-        U = c.R \ (c.B'*work.crossA + c.N'*work.crossQ)
-        work.blocks[9] .= -work.crossQ*K' - U'
-        jr .+= U*K'
+        # Reverse the two shifts Ac=A-B*Z, Qc=Q-Nc*Z, Z=R\Nc'.
+        U = c.R \ (c.B'*work.crossA + Nc'*work.crossQ)
+        work.blocks[9] .= -work.crossQ*Z' - U'
+        jr .+= U*Z'
     end
-    copyto!(jq,q)
+    copyto!(jq, ΓQ)
     nothing
 end
 
@@ -162,7 +175,7 @@ end
 # Local control curvature combines the second variation of G*G' with
 # the coefficient Hessians weighted by their adjoints.
 function control_curvature!(Hu,work,k,c,z)
-    J,nz,v = work.noise,work.nz,work.adj[3]
+    J,nz,ΓW = work.noise,work.nz,work.adj[3]
     n,m = size(J,1),size(J,2)
     fill!(J,0.)
     for i in eachindex(nz)
@@ -175,11 +188,11 @@ function control_curvature!(Hu,work,k,c,z)
     end
     fill!(Hu,0.)
     if !iszero(J)
-        W = work.tmp
-        ldiv!(c.fac',copyto!(W,v))
-        rdiv!(W,c.fac)
+        massWeight = work.tmp
+        ldiv!(c.fac',copyto!(massWeight,ΓW))
+        rdiv!(massWeight,c.fac)
         for D in eachslice(J;dims=3)
-            mul!(work.tmpG,W,D)
+            mul!(work.tmpG,massWeight,D)
             mul!(Hu,D',work.tmpG,2.,1.)
         end
     end
@@ -197,19 +210,19 @@ end
 
 function workspace_gradient!(out,e,k,w,Hu)
     r = w.r
-    b = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
+    # ΓQf = P_N from the terminal trace, plus ΛS_N when S_N = Qf.
+    ΓQf = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
     if !(r.weight isa AbstractMatrix)
         ix = first(ranges(e,e.M))
         indices = e.oclk == 0 ? ix : [ix;clock(e,e.M)]
-        k.openloop || (b .+= r.P[end])
-        terminal_pullback!(view(out,indices),r,b)
+        k.openloop || (ΓQf .+= r.P[end])
+        terminal_pullback!(view(out,indices),r,ΓQf)
     end
     Threads.@threads for t in eachindex(w.chunk)
         work = w.chunk[t]
         for i in t:length(w.chunk):e.M
-            start = r.grid.edge[i]
-            steps = start:r.grid.edge[i+1]-1
-            c,z = r.nodes[start].c,r.z[i]
+            steps = interval_steps(r,i)
+            c,z = r.nodes[first(steps)].c,r.z[i]
             if k.openloop
                 openloop_weights!(work,w,steps)
             else

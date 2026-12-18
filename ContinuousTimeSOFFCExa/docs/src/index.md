@@ -10,7 +10,7 @@ Three problem kinds, in order of how much they know about the noise:
 |----------------|-----------------------------|-------------------------------------|
 | `DetProblem`   | nothing stochastic          | a mean trajectory                   |
 | `SOOCProblem`  | a covariance `P`            | mean + open-loop covariance (stochastic optimal open-loop control) |
-| `SOFFCProblem` | a covariance and cost-to-go | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
+| `SOFFCProblem` | filter covariance and either cost-to-go or estimate covariance | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
 
 The dynamics support **descriptor form**, `M(x) ẋ = f_rhs(x, u)`. Both methods
 avoid a symbolic inverse of `M`. The default `method=:full_kkt` uses implicit
@@ -22,8 +22,8 @@ an approximation with SR1 updates. See [Full and reduced KKT systems](@ref).
 
 ## Documentation
 
-- **[formulation.md](formulation.md)** — the mathematics: descriptor form, what is
-  lifted, the collocation rows, the objective.
+- **[formulation.md](formulation.md)** covers the [reduced midpoint method](@ref "Reduced midpoint transcription"),
+  [its gradient](@ref "How the adjoints give the gradient") and full KKT collocation.
 - **[guide.md](guide.md)** — how to use it: problem setup, initial guesses,
   scaling, parameters, free horizons, terminal conditions, caching.
 - **[api.md](api.md)** — reference for every exported name.

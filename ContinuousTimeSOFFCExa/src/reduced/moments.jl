@@ -62,47 +62,51 @@ function factor!(fac)
     fac
 end
 
-function refresh_flow!(f,h,A,D,Q)
-    T,E = f.T,f.E
-    n = size(A,1)
+# X′ = A X + X A′ + W − X D X. Both sweeps use this same step.
+function refresh_flow!(f, h, A, D, W)
+    Θ, pade = f.T, f.E
+    n = size(A, 1)
     @views begin
-        T[1:n,1:n] .= (-h).*A'
-        T[1:n,n+1:end] .= h.*D
-        T[n+1:end,1:n] .= h.*Q
-        T[n+1:end,n+1:end] .= h.*A
+        Θ[1:n, 1:n] .= (-h) .* A'
+        Θ[1:n, n+1:end] .= h .* D
+        Θ[n+1:end, 1:n] .= h .* W
+        Θ[n+1:end, n+1:end] .= h .* A
     end
+    # B = I − Θ/2 + Θ²/12.
     B = f.den.factors
-    B .= -0.5 .* T
-    for i in axes(B,1)
-        B[i,i] += 1
+    B .= -0.5 .* Θ
+    for i in axes(B, 1)
+        B[i, i] += 1
     end
-    # Padé [2/2] numerator = denominator + T, so E = I + B \ T.
-    mul!(B,T,T,1/12,1.0)
-    ldiv!(factor!(f.den),copyto!(E,T))
-    for i in axes(E,1)
-        E[i,i] += 1
+    # The [2/2] Padé numerator is B + Θ, so r(Θ) = I + B \ Θ.
+    mul!(B, Θ, Θ, 1/12, 1.0)
+    ldiv!(factor!(f.den), copyto!(pade, Θ))
+    for i in axes(pade, 1)
+        pade[i, i] += 1
     end
     nothing
 end
 
-function step!(Y,fac,f,X)
-    n = size(X,1)
-    U,E = fac.factors,f.E
+# [U; V] = r(Θ) [I; Xin]. Factor U once and keep it for the adjoint.
+function step!(Xout, fac, f, Xin)
+    n = size(Xin, 1)
+    U, pade = fac.factors, f.E
     @views begin
-        copyto!(U,E[1:n,1:n])
-        mul!(U,E[1:n,n+1:end],X,1.,1.)
+        copyto!(U, pade[1:n, 1:n])
+        mul!(U, pade[1:n, n+1:end], Xin, 1., 1.)
     end
-    graph_step!(Y,factor!(fac),E,X)
+    graph_step!(Xout, factor!(fac), pade, Xin)
 end
 
 # SOOC reuses the factored denominator for every substep of an interval.
-function graph_step!(Y,fac,E,X)
-    n = size(X,1)
+function graph_step!(Xout, fac, pade, Xin)
+    n = size(Xin, 1)
     @views begin
-        copyto!(Y,E[n+1:end,1:n])
-        mul!(Y,E[n+1:end,n+1:end],X,1.,1.)
+        copyto!(Xout, pade[n+1:end, 1:n])
+        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1., 1.)
     end
-    sym!(rdiv!(Y,fac))
+    # Xout holds V until the right solve Xout * U = V.
+    sym!(rdiv!(Xout, fac))
 end
 
 # The two chains have no cross-dependence until the running cost or
@@ -146,60 +150,64 @@ function regulator_steps!(w)
 end
 
 function propagate!(w)
-    riccati_pair!(filter_steps!,regulator_steps!,w)
+    riccati_pair!(filter_steps!, regulator_steps!, w)
     r = w.r
-    P,S = r.allP,r.allS
+    P, S = r.allP, r.allS
     N = length(r.nodes)
-    X,Y,T,Z = w.seq
-    cost = dot(S[end],P[end])
+    P̄, S̄, tmp, innovation = w.seq
+    # S_N = Qf. Each running correction uses the two endpoint averages.
+    cost = dot(S[end], P[end])
     for i in 1:N
         c = r.nodes[i].c
-        X .= (P[i].+P[i+1])./2
-        Y .= (S[i].+S[i+1])./2
-        mul!(T,X,c.D)
-        mul!(Z,T,X)
-        cost += r.dt[i]*(dot(c.Q,X)+dot(Y,Z))
+        P̄ .= (P[i] .+ P[i+1]) ./ 2
+        S̄ .= (S[i] .+ S[i+1]) ./ 2
+        mul!(tmp, P̄, c.D)
+        mul!(innovation, tmp, P̄)
+        cost += r.dt[i]*(dot(c.Q, P̄)+dot(S̄, innovation))
     end
     cost
 end
 
 # Refresh numeric coefficients without rebuilding the symbolic trace. The
 # flat workspace holds raw inputs in this pass and their adjoints later.
-function refresh_node!(node,work,k,z,h;regulator=true)
+function refresh_node!(node, work, k, z, h;regulator=true)
     c = node.c
-    M,J,F,N,C,H,Q,R = work.blocks
-    fill!(work.raw,0.)
-    k.values!(view(work.raw,k.idx),z)
-    copyto!(c.fac.factors,M)
+    M, J, B_rhs, G_rhs, C, H, Q, R = work.blocks
+    W = c.V
+    fill!(work.raw, 0.)
+    k.values!(view(work.raw, k.idx), z)
+    copyto!(c.fac.factors, M)
     factor!(c.fac)
-    ldiv!(c.fac,copyto!(c.A,J))
-    ldiv!(c.fac,copyto!(c.G,N))
-    copyto!(c.Q,Q)
-    mul!(c.V,c.G,c.G')
-    k.openloop && return refresh_flow!(node.fp,h,c.A,c.D,c.V)
-    ldiv!(c.fac,copyto!(c.B,F))
-    copyto!(c.C,C)
-    copyto!(c.R,R)
-    k.cross && copyto!(c.N,work.blocks[9])
-    copyto!(c.H,H)
-    mul!(work.sensor,H,H')
-    ldiv!(cholesky!(Symmetric(work.sensor)),copyto!(c.WC,C))
+    ldiv!(c.fac, copyto!(c.A, J))
+    ldiv!(c.fac, copyto!(c.G, G_rhs))
+    copyto!(c.Q, Q)
+    mul!(W, c.G, c.G')
+    k.openloop && return refresh_flow!(node.fp, h, c.A, c.D, W)
+    Y, ZC, ZB, Du, Nc = work.sensor, c.WC, c.BR, c.L, c.N
+    ldiv!(c.fac, copyto!(c.B, B_rhs))
+    copyto!(c.C, C)
+    copyto!(c.R, R)
+    k.cross && copyto!(Nc, work.blocks[9])
+    copyto!(c.H, H)
+    # Solve Y ZC = C and ZB R = B before forming D = Cᵀ ZC and Du = ZB Bᵀ.
+    mul!(Y, H, H')
+    ldiv!(cholesky!(Symmetric(Y)), copyto!(ZC, C))
     regulator || return
-    transpose!(work.BT,c.B)
-    ldiv!(cholesky!(Symmetric(R)),work.BT)
-    transpose!(c.BR,work.BT)
-    mul!(c.D,C',c.WC)
-    mul!(c.L,c.BR,c.B')
+    transpose!(work.BT, c.B)
+    ldiv!(cholesky!(Symmetric(R)), work.BT)
+    transpose!(ZB, work.BT)
+    mul!(c.D, C', ZC)
+    mul!(Du, ZB, c.B')
     if k.cross
-        K = c.R \ c.N'
-        c.Ac .= c.A - c.B*K
-        c.Qc .= c.Q - c.N*K
+        Z = c.R \ Nc'
+        c.Ac .= c.A - c.B*Z
+        c.Qc .= c.Q - Nc*Z
     else
-        copyto!(c.Ac,c.A)
-        copyto!(c.Qc,c.Q)
+        copyto!(c.Ac, c.A)
+        copyto!(c.Qc, c.Q)
     end
-    refresh_flow!(node.fp,h,c.A,c.D,c.V)
-    refresh_flow!(node.fs,h,c.Ac',c.L,c.Qc)
+    refresh_flow!(node.fp, h, c.A, c.D, W)
+    refresh_flow!(node.fs, h, c.Ac', Du, c.Qc)
     nothing
 end
 
@@ -237,17 +245,28 @@ function moment_chunks!(f,w)
     !any(w.failed)
 end
 
-function refresh!(w,e,k,v)
-    r = w.r
+# Moment substeps share a nominal interval and its frozen coefficients.
+interval_steps(r,i) = r.grid.edge[i]:r.grid.edge[i+1]-1
+
+function refresh_terminal!(r,e,v)
     e.oclk == 0 || (r.terminal[e.nx+1] = v[clock(e,e.M)])
     copyto!(r.terminal,1,v,first(first(ranges(e,e.M))),e.nx)
-    if !(r.weight isa AbstractMatrix)
-        r.weight.values!(vec(r.allS[end]),r.terminal)
-    end
+    r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
+end
+
+function refresh_interval!(r,e,k,v,i,work; regulator=true)
+    node = r.nodes[r.grid.edge[i]]
+    refresh_stage!(r.z[i],e,v,i)
+    refresh_node!(node,work,k,r.z[i],r.grid.dt[i];regulator)
+    node.c
+end
+
+function refresh!(w,e,k,v)
+    r = w.r
+    refresh_terminal!(r,e,v)
     ok = moment_chunks!(w) do t,work
         for i in t:length(w.chunk):e.M
-            refresh_stage!(r.z[i],e,v,i)
-            refresh_node!(r.nodes[r.grid.edge[i]],work,k,r.z[i],r.grid.dt[i])
+            refresh_interval!(r,e,k,v,i,work)
         end
     end
     ok || return Inf
@@ -283,8 +302,8 @@ function local_integral(c,P0,S0,h,m)
 end
 
 function running(c,P0,P1,S0,S1)
-    X,Y = (P0+P1)/2,(S0+S1)/2
-    dot(c.Q,X)+dot(Y,X*c.D*X)
+    P̄,S̄ = (P0+P1)/2,(S0+S1)/2
+    dot(c.Q,P̄)+dot(S̄,P̄*c.D*P̄)
 end
 
 function select_grid(r,e,cost)

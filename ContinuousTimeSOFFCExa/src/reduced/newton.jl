@@ -100,7 +100,7 @@ function moment_blocks!(nk,a,x,cache)
             # before differentiating the coefficient Jacobian once.
             k.jac!(t.nz,z)
             fill!(u.coeff.adjoint,0.)
-            for l in w.r.grid.edge[i]:w.r.grid.edge[i+1]-1
+            for l in interval_steps(w.r,i)
                 if k.openloop
                     open_step!(nk.open[l],b.D,l,t,k,w,u)
                 else

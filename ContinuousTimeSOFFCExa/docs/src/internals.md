@@ -2,7 +2,8 @@
 
 ## Variable layout
 
-One **node block** per stage, contiguous:
+This layout describes full KKT. For the reduced decision vector see
+[What the solver chooses](@ref). Full KKT stores one contiguous block per stage.
 
 ```
 v = [ node_1 | node_2 | ... | node_M | s_N | tf_0 ]        M = N - 1
@@ -250,13 +251,96 @@ can use a full KKT factorisation when the iterative solve falls back.
 
 ## Reduced moment multipliers
 
-Write `z` for the retained variables and `m` for all eliminated moment
-values. Let `F(z,m) = 0` denote the discrete moment updates and boundary
-equations. With the convention `J + λᵀ F`, the adjoint sweep solves
-`Fₘᵀ λ = −Jₘ`. These multipliers give the reduced gradient
-`J_z + F_zᵀ λ` without storing the sensitivities of all moments to all
-variables. Reversing the sign of a residual reverses its multiplier.
-MadNLP returns multipliers for the retained constraints separately.
+The [adjoint sweeps](@ref "How the adjoints give the gradient") solve a
+triangular system. Stack the moment entries in `m`. Write `R(v,m) = 0`
+for the boundary equations and the updates in the form `Φ(input,v) − output`.
+With the convention `F + λᵀ R`, solve `Rₘᵀ λ = −Fₘ` and return
+`Fᵥ + Rᵥᵀ λ`. MadNLP reports multipliers for the retained constraints separately.
+
+| Cost-to-go calculation | Implementation in `src/reduced/` |
+|---|---|
+| Freeze the coefficients and integrate P and S | `moments.jl` · `refresh!`, `propagate!` |
+| Transfer each output adjoint through the stored LU factors | `adjoints.jl` · `filter_adjoint!`, `regulator_adjoint!`, `congruence!` |
+| Sum the direct cost and step derivatives over each interval | `adjoints.jl` · `add_weights!`, `graph_add!` |
+| Reverse the mass solves and differentiate the coefficients | `adjoints.jl` · `descriptor_vjp!`, `contract_jacobian!` |
+| Accumulate the endpoint and interval contributions in the decision vector | `midpoint.jl` · `terminal_pullback!` and `adjoints.jl` · `scatter_gradient!` |
+
+### Reading the reduced kernels
+
+The local names follow the reduced midpoint derivation (v5). A Julia
+index `i` in a moment sweep corresponds to mathematical step ``k=i-1``.
+With subdivisions, `interval_steps` gives the steps for one control interval.
+
+| Quantity | Local name | Storage in the cost-to-go sweep |
+|---|---|---|
+| Hamiltonian and Padé map ``\Theta,r(\Theta)`` | `Θ`, `pade` | `f.T`, `f.E` |
+| Process and sensor covariances ``W,Y`` | `W`, `Y` | `c.V`, `work.sensor` (overwritten by Cholesky) |
+| ``Z_C=Y^{-1}C`` and ``Z_B=BR^{-1}`` | `ZC`, `ZB` | `c.WC`, `c.BR` |
+| ``D_u=Z_B B^\top`` and mixed weight ``N_c`` | `Du`, `Nc` | `c.L`, `c.N` |
+| LU factors of ``U^P,U^S`` | `UP`, `US` | `r.U`, `r.V` |
+| Output adjoints ``\Lambda^P,\Lambda^S`` | `ΛP`, `ΛS` | Running accumulators in `w.seq` |
+| Transfers ``\Omega^P,\Omega^S`` | `ΩP`, `ΩS` | `w.lp`, `w.ls` |
+
+### From a step to the decision vector
+
+The gradient needs ``\langle\Lambda,\partial_{v_i}\Phi\rangle`` for
+every coordinate. `graph_add!` computes the derivatives with respect
+to the three matrix coefficients once. For the [Padé step](@ref "How the cost is evaluated"),
+form
+
+```math
+\Delta=Z_1-Z_0,\qquad Z=(Z_0+Z_1)/2-\Theta\Delta/12.
+```
+
+Split each of ``Z`` and ``\Delta/\sqrt{12}`` into a top block ``M_1``
+and a bottom block ``M_2``. Sum over these two pairs using the stored
+input adjoint ``\Omega``.
+
+```math
+\Gamma_A=2h\sum M_1\Omega M_2^\top,\qquad
+\Gamma_W=h\sum M_1\Omega M_1^\top,\qquad
+\Gamma_D=-h\sum M_2\Omega M_2^\top .
+```
+
+Thus each local change contributes
+``\langle\Gamma_A,dA\rangle+\langle\Gamma_W,dW\rangle+\langle\Gamma_D,dD\rangle``.
+In `add_weights!`, suffixes `p` and `s` identify the two calls
+(`ΓAp` for the filter, `ΓAs` for the regulator). The regulator takes
+``A^\top`` as drift and ``Q`` as source. Adding the direct derivatives
+of the midpoint cost gives
+
+```math
+\begin{aligned}
+\Gamma_A &= \Gamma_A^P+(\Gamma_A^S)^\top, &
+\Gamma_W &= \Gamma_W^P, &
+\Gamma_{D_u} &= \Gamma_D^S,\\
+\Gamma_D &= \Gamma_D^P+h\bar P\bar S\bar P, &
+\Gamma_Q &= \Gamma_W^S+h\bar P .
+\end{aligned}
+```
+
+`descriptor_vjp!` first differentiates ``W=GG^\top``, ``D=C^\top Z_C``
+and ``D_u=Z_B B^\top``. For zero mixed weight this gives
+
+```math
+\begin{aligned}
+ \Gamma_G &= 2\Gamma_W G,\\
+ \Gamma_C &= 2 Z_C\Gamma_D, & \Gamma_H &= -\Gamma_C Z_C^\top H,\\
+ \Gamma_B &= 2\Gamma_{D_u} Z_B, & \Gamma_R &= -Z_B^\top\Gamma_{D_u} Z_B .
+\end{aligned}
+```
+
+With `cross_terms=true`, the code also reverses the two shifts in
+[The cross weight](@ref) using the regulator contributions saved in
+`crossA` and `crossQ`. The last solves undo the descriptor transformation.
+For instance, ``M G=G_{\rm rhs}`` gives
+``M^\top\Gamma_{G_{\rm rhs}}=\Gamma_G`` and contributes
+``-\Gamma_{G_{\rm rhs}}G^\top`` to the weight on ``M``.
+
+Finally, `contract_jacobian!` multiplies the transposed sparse coefficient
+Jacobian by these weights. `scatter_gradient!` adds the result to the
+entries of `v` used by the midpoint. For an endpoint average, half goes
+to each free endpoint and the interval control receives its full derivative.
 
 ## Reduced midpoint control curvature
 
@@ -266,11 +350,11 @@ coefficient. With `hessian=:approx`, the reduced oracle adds the following
 block to the nominal control Hessian at each interval.
 
 ```math
-2 \sum_j (\partial_u G_j)^\top W (\partial_u G_j)
+2 \sum_j (\partial_u G_j)^\top \Gamma_W (\partial_u G_j)
   + \sum_r w_r \nabla^2_{uu} c_r .
 ```
 
-Here `G_j` is a column of the solved process diffusion and `W` is the
+Here `G_j` is a column of the solved process diffusion and `ΓW` is the
 adjoint of its process covariance. The first term comes from the quadratic
 map `G Gᵀ`. The second differentiates the coefficient maps themselves.
 The two terms share the same reverse pass. For explicit gains with first-order
@@ -291,14 +375,13 @@ changes of moment adjoints and mixed control and gain terms.
 
 ## Exact reduced Hessian products
 
-For SOOC and cost-to-go SOFFC, let `z` denote the nominal decisions,
-`c(z)` the collocation constraints, and `J(z)` the objective including
-the propagated moments. At fixed constraint multipliers `λ`, Krylov
-requests products in trial directions `v`,
+For SOOC and cost-to-go SOFFC, let `c(v)` denote the nominal collocation
+constraints. With their multipliers `y` fixed, the Krylov solver requests
+the Lagrangian Hessian applied to a direction `d`.
 
 ```math
-H_{\mathcal L}v =
-\nabla^2 J(z) v + \sum_i \lambda_i \nabla^2 c_i(z) v.
+H_{\mathcal L}d =
+\nabla^2 J(v) d + \sum_i y_i \nabla^2 c_i(v) d.
 ```
 
 The nominal callbacks supply the constraint term and the nominal part of
@@ -334,7 +417,7 @@ S, then runs both adjoints. These adjoints supply the new noise and cost
 corrections even for an objective-only evaluation.
 
 For each moment substep, `policy_weights!` compares the current and target
-corrections for V, W, Q, R and N. For each block it divides the largest
+corrections for `W`, `Y`, `Q`, `R` and `Nc`. For each block it divides the largest
 absolute entry of the difference by the larger of `1e-4` and the largest
 absolute target entry. When all five errors are below `1e-10` on a substep,
 `policy_pullback!` computes its gradient contribution and local control

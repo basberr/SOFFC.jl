@@ -62,8 +62,8 @@ function coefficient_expr(p, lifted)
     end
     blocks = (M,J,B,G,C,H,Q,R)
     if CT._cross_terms(p)
-        N = CT._auto_N(p,x,u,t,par)
-        blocks = (blocks...,free ? tf.*N : N)
+        Nc = CT._auto_N(p,x,u,t,par)
+        blocks = (blocks...,free ? tf.*Nc : Nc)
     end
     if CT._noise1(p)
         # Differentiate M G = G_rhs locally, with the solved G as an independent input.
@@ -150,11 +150,11 @@ function coefficients(p,lifted,use_cache,cache_dir)
     kernel_for(p,k),Qf
 end
 
-function terminal_pullback!(out,r,W)
+function terminal_pullback!(out,r,ΓQf)
     weight,nz = r.weight,r.terminal_nz
     weight.jac!(nz,r.terminal)
     for i in eachindex(nz)
-        out[weight.cols[i]] += nz[i]*W[weight.rows[i]]
+        out[weight.cols[i]] += nz[i]*ΓQf[weight.rows[i]]
     end
 end
 
@@ -227,20 +227,11 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
             initial = initial_cost!(w,e,k,v)
         end
     end
-    if gain_policy === :eliminated
-        policy = policy_storage(w,e,k)
-        a = build_oracle(e,k,nominal,base.meta,counts,w,initial,policy)
-        function recover(x)
-            val = a.evaluate(x)
-            isfinite(val.cost) || error("Riccati policy iteration failed at the final point")
-            (;val.cost,val.P,val.allP,val.allS,policy_snapshot(w,k)...)
-        end
-        return merge(a,(;evaluate=recover))
-    end
-    if CT._covariance(p)
+    if k.covariance && gain_policy === :explicit
         return covariance_oracle(e,k,nominal,base.meta,counts,w,L_guess,L_lb,L_ub)
     end
-    build_oracle(e,k,nominal,base.meta,counts,w,initial)
+    policy = gain_policy === :eliminated ? policy_storage(w,e,k) : nothing
+    build_oracle(e,k,nominal,base.meta,counts,w,initial,policy)
 end
 
 # Only line-search trials can backtrack. Grid selection needs valid moments.
@@ -259,10 +250,15 @@ function append_triangle!(O,ids)
     O
 end
 
-function control_pattern(nominal,e)
+function control_pattern(nominal,e,HL)
     O = (;I=copy(nominal.I),J=copy(nominal.J))
     for i in 1:e.M
         append_triangle!(O,ranges(e,i)[2])
+    end
+    offset = e.nvar
+    for H in HL
+        append_triangle!(O,offset+1:offset+size(H,1))
+        offset += size(H,1)
     end
     O
 end
@@ -275,56 +271,75 @@ function pack_curvature!(out,j,blocks)
     j
 end
 
-function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
-    last = copy(meta.x0)
-    cost = Ref(initial)
-    gradient_ready = Ref(false)
+# All stochastic models cache a rollout at one point. The reverse pass
+# also fills the local curvature blocks, so a Hessian request may need it
+# even when MadNLP has only asked for the objective at this point.
+function moment_callbacks(e,nominal,x0,forward!,pullback!; initial=nothing,HL=())
     Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
-    isnothing(policy) || (last[1] = NaN)
+    O = control_pattern(nominal.O,e,HL)
+    last = copy(x0)
+    cost = Ref(something(initial,Inf))
+    gradbuf = similar(x0)
+    gradient_ready = Ref(false)
     function invalidate!()
         last[1] = NaN
         gradient_ready[] = false
     end
+    isnothing(initial) && invalidate!()
     function update!(v)
         if last != v
             invalidate!()
-            cost[] = isnothing(policy) ? refresh!(w,e,k,v) : policy_solve!(policy,w,e,k,v,Hu)
+            cost[] = forward!(v,Hu)
             copyto!(last,v)
         end
         cost[]
-    end
-    # Return independent snapshots so later solver calls cannot mutate them.
-    function evaluate(v)
-        value = update!(v)
-        r = w.r
-        allP = copy.(r.allP)
-        k.openloop && return (;cost=value,P=allP[r.grid.edge],allP)
-        allS = copy.(r.allS)
-        (;cost=value,P=allP[r.grid.edge],S=allS[r.grid.edge],allP,allS)
     end
     obj(v) = nominal.obj(v)+update!(v)
     function grad!(out,v)
         isfinite(update!(v)) || return fill!(out,NaN)
         nominal.grad!(out,v)
         gradient_ready[] = false
-        isnothing(policy) ? workspace_gradient!(out,e,k,w,Hu) : policy_gradient!(out,e,w,policy)
+        pullback!(out,Hu)
         gradient_ready[] = true
         out
     end
-    O = control_pattern(nominal.O,e)
     function ensure_gradient!(v)
         isfinite(update!(v)) || return false
-        gradient_ready[] || grad!(similar(v),v)
+        gradient_ready[] || grad!(gradbuf,v)
         true
     end
     function objh!(out,v)
         ensure_gradient!(v) || return fill!(out,NaN)
         j = length(nominal.O.I)
         nominal.objh!(view(out,1:j),v)
-        pack_curvature!(out,j,Hu)
+        j = pack_curvature!(out,j,Hu)
+        pack_curvature!(out,j,HL)
         out
     end
     cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))
+    (;cb,update!,invalidate!,ensure_gradient!)
+end
+
+function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
+    forward!(v,Hu) = isnothing(policy) ? refresh!(w,e,k,v) : policy_solve!(policy,w,e,k,v,Hu)
+    pullback!(out,Hu) = isnothing(policy) ? workspace_gradient!(out,e,k,w,Hu) : policy_gradient!(out,e,w,policy)
+    # With multiplicative noise the initial Riccati pass still needs policy iteration.
+    cached = isnothing(policy) ? initial : nothing
+    (;cb,update!,invalidate!,ensure_gradient!) =
+        moment_callbacks(e,nominal,meta.x0,forward!,pullback!;initial=cached)
+
+    # Return independent snapshots so later solver calls cannot mutate them.
+    function evaluate(v)
+        cost = update!(v)
+        k.covariance && !isfinite(cost) && error("Riccati policy iteration failed at the final point")
+        r = w.r
+        allP = copy.(r.allP)
+        P = allP[r.grid.edge]
+        k.openloop && return (;cost,P,allP)
+        allS = copy.(r.allS)
+        k.covariance && return (;cost,P,allP,allS,policy_snapshot(w,k)...)
+        (;cost,P,S=allS[r.grid.edge],allP,allS)
+    end
     (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!,policy,ensure_gradient!)
 end
 

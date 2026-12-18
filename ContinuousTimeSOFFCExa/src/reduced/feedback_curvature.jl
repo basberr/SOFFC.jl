@@ -1,6 +1,6 @@
 struct RiccatiTangent
     flow::MomentFlow
-    J::Matrix{Float64}       # U⁻¹ E12
+    J::Matrix{Float64}       # U⁻¹ r(Θ)₁₂
     L::Matrix{Float64}       # adjoint pulled back through U
     dx::Matrix{Float64}
     source::Matrix{Float64}
@@ -11,8 +11,8 @@ RiccatiTangent(n,p) = RiccatiTangent(MomentFlow(n,p),ntuple(_->zeros(n,n),4)...,
 struct FeedbackStep
     fp::RiccatiTangent
     fs::RiccatiTangent
-    X::Matrix{Float64}
-    Y::Matrix{Float64}
+    X::Matrix{Float64}       # P̄
+    Y::Matrix{Float64}       # S̄
     D::Matrix{Float64}
     h::Float64
 end
@@ -23,7 +23,7 @@ function feedback_work(a,cols)
     k,n,m = a.k,a.e.nx,a.e.nu
     g,y,b = k.sizes[4][2],k.sizes[5][1],k.sizes[6][2]
     p = length(cols)
-    # Pairs for M, G, B, optional N, observations and observation noise.
+    # Pairs for M, G, B, optional Nc, observations and observation noise.
     rows = n*(n+g+m+(k.cross ? m : 0)+y+b)
     (;coeff=coefficient_work(a,cols),tall=ntuple(_->zeros(2n,n),8),
       filter=zeros(2n,2n,p),regulator=zeros(2n,2n,p),WT=zeros(2n,2n),
@@ -40,7 +40,7 @@ end
 # -A⁻¹(dA_i*dY_j + dA_j*dY_i). Collect one orientation, then symmetrize.
 function hamiltonian_tangents!(o,H,t,k,c,u)
     n,h = size(c.A,1),o.h
-    _,d,v,l,_ = t.adj
+    _, ΓD, ΓW, ΓDu, _ = t.adj
     _,ja,jb,jg = t.blocks
     A,B = u.pairs
     copyto!(u.R.factors,c.R)
@@ -49,7 +49,7 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
     rhsB,dBR,wB = u.control
     rhsC,dWC,wC = u.observation
     obs,wH = u.noise
-    dVh,dD,dL = u.dVh,u.dD,u.dL
+    dVh,dD,dDu = u.dVh,u.dD,u.dL
     if k.cross
         NR,rhsN,dNR,wN = u.cross
         rdiv!(copyto!(NR,c.N),R)
@@ -79,21 +79,21 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
         mul!(obs,c.WC',dH)
         copyto!(rhsB,dB)
         mul!(rhsB,c.BR,dR,-1.,1.)
-        mul!(dL,rhsB,c.BR')
-        mul!(dL,c.BR,dB',1.,1.)
+        mul!(dDu,rhsB,c.BR')
+        mul!(dDu,c.BR,dB',1.,1.)
         rdiv!(copyto!(dBR,rhsB),R)
-        mul!(wB,l,dBR)
+        mul!(wB,ΓDu,dBR)
         copyto!(dAc,dA)
         copyto!(dQc,dQ)
         off = (j-1)*size(A,1)
         if k.cross
-            dN = u.coeff.blocks[9]
-            copyto!(rhsN,dN)
+            dNc = u.coeff.blocks[9]
+            copyto!(rhsN,dNc)
             mul!(rhsN,NR,dR,-1.,1.)
             rdiv!(copyto!(dNR,rhsN),R)
             mul!(dAc,dB,NR',-1.,1.)
             mul!(dAc,c.BR,rhsN',-1.,1.)
-            mul!(dQc,dN,NR',-1.,1.)
+            mul!(dQc,dNc,NR',-1.,1.)
             mul!(dQc,NR,rhsN',-1.,1.)
             mul!(wB,t.crossA,dNR,-1.,1.)
             copyto!(A,off+1,rhsN,1,length(rhsN))
@@ -101,9 +101,9 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
             copyto!(B,off+1,wN,1,length(rhsN))
             off += length(rhsN)
         end
-        mul!(u.wG,v,dG)
-        mul!(wC,dWC,d)
-        mul!(wH,d,obs,-1.,0.)
+        mul!(u.wG,ΓW,dG)
+        mul!(wC,dWC,ΓD)
+        mul!(wH,ΓD,obs,-1.,0.)
         for (dir,weight) in ((M,mass),(dG,u.wG),(rhsB,wB),(rhsC,wC),(obs,wH))
             copyto!(A,off+1,dir,1,length(dir))
             copyto!(B,off+1,weight,1,length(dir))
@@ -117,10 +117,10 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
             fp[n+1:end,1:n] .= h.*(tmp.+tmp')
             fp[n+1:end,n+1:end] .= h.*dA
             fs[1:n,1:n] .= (-h).*dAc
-            fs[1:n,n+1:end] .= h.*dL
+            fs[1:n,n+1:end] .= h.*dDu
             fs[n+1:end,1:n] .= h.*dQc
             fs[n+1:end,n+1:end] .= h.*dAc'
-            # The running innovation term is h*tr(Y*X*D*X).
+            # Differentiate h tr(S̄ P̄ D P̄) at fixed P̄ and S̄.
             mul!(W,dD,o.X)
             mul!(tmp,W,o.Y)
             sp = reshape(o.fp.mixed[:,j],n,n)
@@ -132,67 +132,68 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
     H .+= u.H .+ u.H'
 end
 
-# With Z=[I;X], W=(E-I)Z and U=I+W_top, the two implicit equations are
-# (I-T/2+T²/12) W = T Z and Y U = X + W_bottom. Differentiate both using
-# their existing LU factors. K and UL weight their second variations.
-function graph_blocks!(b,H,flow,fac,X,Y,L,u,directions)
-    n = size(X,1)
-    E,T = flow.E,flow.T
-    V,W,K,TK,dW,Z,tmp,tmp2 = u.tall
-    U,UL,s,dY,work = u.small
-    R,S = u.tape
-    J,F = b.J,b.flow.F
-    i1,i2 = 1:n,n+1:2n
+# Differentiate (I − Θ/2 + Θ²/12) Δ = Θ Z₀ and Xout * U = Xin + Δ_bottom
+# with the existing LU factors. K and UΩ weight their second variations.
+function graph_blocks!(b, H, flow, fac, Xin, Xout, Ω, u, directions)
+    n = size(Xin, 1)
+    pade, Θ = flow.E, flow.T
+    Z, Δ, K, ΘtK, dΔ, Z0, tmp, tmp2 = u.tall
+    U, UΩ, s, dXout, work = u.small
+    R, S = u.tape
+    J, F = b.J, b.flow.F
+    i1, i2 = 1:n, n+1:2n
     @views begin
-        copyto!(b.L,L)
-        copyto!(U,E[i1,i1])
-        mul!(U,E[i1,i2],X,1.,1.)
-        mul!(UL,U,L)
-        copyto!(J,E[i1,i2])
-        ldiv!(fac,J)
-        fill!(F,0.)
-        fill!(Z,0.)
-        copyto!(Z[i2,:],X)
+        copyto!(b.L, Ω)
+        copyto!(U, pade[i1, i1])
+        mul!(U, pade[i1, i2], Xin, 1., 1.)
+        mul!(UΩ, U, Ω)
+        copyto!(J, pade[i1, i2])
+        ldiv!(fac, J)
+        fill!(F, 0.)
+        fill!(Z0, 0.)
+        copyto!(Z0[i2, :], Xin)
         for j in 1:n
-            F[j,j] = Z[j,j] = 1.
+            F[j, j] = Z0[j, j] = 1.
         end
-        ldiv!(fac',F)
-        mul!(W,E,Z)
-        W .-= Z
-        V .= Z .+ 0.5.*W
-        mul!(V,T,W,-1/12,1.)
-        mul!(K[i1,:],Y,UL,-1.,0.)
-        copyto!(K[i2,:],UL)
-        ldiv!(flow.den',K)
-        mul!(TK,T',K)
-        for j in axes(H,1)
-            dT = directions[:,:,j]
-            mul!(tmp,dT,W)
-            mul!(dW,dT,V)
-            mul!(dW,T,tmp,-1/12,1.)
-            ldiv!(flow.den,dW)
-            dU = dW[i1,:]
-            copyto!(dY,dW[i2,:])
-            mul!(dY,Y,dU,-1.,1.)
-            rdiv!(dY,fac)
-            b.flow.B[:,j] .= vec(dY)
-            copyto!(work,dU)
-            ldiv!(fac,work)
-            mul!(s,work,L)
-            C = reshape(b.flow.C[:,j],n,n)
+        ldiv!(fac', F)
+        mul!(Δ, pade, Z0)
+        Δ .-= Z0
+        Z .= Z0 .+ 0.5 .* Δ
+        mul!(Z, Θ, Δ, -1/12, 1.)
+        mul!(K[i1, :], Xout, UΩ, -1., 0.)
+        copyto!(K[i2, :], UΩ)
+        ldiv!(flow.den', K)
+        mul!(ΘtK, Θ', K)
+        for j in axes(H, 1)
+            dΘ = directions[:, :, j]
+            # B dΔ = dΘ Z − Θ dΘ Δ / 12 at fixed Xin, B = I − Θ/2 + Θ²/12.
+            mul!(tmp, dΘ, Δ)
+            mul!(dΔ, dΘ, Z)
+            mul!(dΔ, Θ, tmp, -1/12, 1.)
+            ldiv!(flow.den, dΔ)
+            # dXout U = dV − Xout dU.
+            dU = dΔ[i1, :]
+            copyto!(dXout, dΔ[i2, :])
+            mul!(dXout, Xout, dU, -1., 1.)
+            rdiv!(dXout, fac)
+            b.flow.B[:, j] .= vec(dXout)
+            copyto!(work, dU)
+            ldiv!(fac, work)
+            mul!(s, work, Ω)
+            C = reshape(b.flow.C[:, j], n, n)
             C .= .-s.-s'
-            tmp2 .= 0.5.*dW .- (1/12).*tmp
-            mul!(tmp2,T,dW,-1/12,1.)
-            mul!(u.WT,K,tmp2')
-            mul!(u.WT,TK,dW',-1/12,1.)
-            mul!(s,UL,dU',-1.,0.)
-            R[1:4n*n,j] .= vec(dT)
-            R[4n*n+1:end,j] .= vec(dY)
-            S[1:4n*n,j] .= vec(u.WT)
-            S[4n*n+1:end,j] .= vec(s)
+            tmp2 .= 0.5 .* dΔ .- (1/12) .* tmp
+            mul!(tmp2, Θ, dΔ, -1/12, 1.)
+            mul!(u.WT, K, tmp2')
+            mul!(u.WT, ΘtK, dΔ', -1/12, 1.)
+            mul!(s, UΩ, dU', -1., 0.)
+            R[1:4n*n, j] .= vec(dΘ)
+            R[4n*n+1:end, j] .= vec(dXout)
+            S[1:4n*n, j] .= vec(u.WT)
+            S[4n*n+1:end, j] .= vec(s)
         end
     end
-    mul!(u.H,R',S)
+    mul!(u.H, R', S)
     H .+= u.H .+ u.H'
 end
 
@@ -201,14 +202,16 @@ function feedback_step!(o,H,i,t,k,w,u)
     node = r.nodes[i]
     P,Pn = r.allP[i],r.allP[i+1]
     S,Sn = r.allS[i],r.allS[i+1]
-    o.X .= (P.+Pn)./2
-    o.Y .= (S.+Sn)./2
+    P̄, S̄ = o.X, o.Y
+    P̄ .= (P.+Pn)./2
+    S̄ .= (S.+Sn)./2
     copyto!(o.D,node.c.D)
     feedback_weights!(t,w,i:i)
     descriptor_vjp!(t,k,node.c)
     hamiltonian_tangents!(o,H,t,k,node.c,u)
-    graph_blocks!(o.fp,H,node.fp,r.U[i],P,Pn,w.lp[i],u,u.filter)
-    graph_blocks!(o.fs,H,node.fs,r.V[i],Sn,S,w.ls[i],u,u.regulator)
+    ΩP, ΩS = w.lp[i], w.ls[i]
+    graph_blocks!(o.fp,H,node.fp,r.U[i],P,Pn,ΩP,u,u.filter)
+    graph_blocks!(o.fs,H,node.fs,r.V[i],Sn,S,ΩS,u,u.regulator)
 end
 
 function tangent_step!(b,X,dz,W)
@@ -218,6 +221,7 @@ function tangent_step!(b,X,dz,W)
     mul!(vec(b.dx),f.B,dz,1.,1.)
 end
 
+# X is dXin and T carries dΛ. Differentiate Ω = U⁻¹ Λ U⁻ᵀ using b.L = Ω.
 function tangent_adjoint!(b,stage,X,T,tmp,W)
     f = b.flow
     T .+= b.source

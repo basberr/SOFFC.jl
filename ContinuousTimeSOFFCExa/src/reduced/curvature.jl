@@ -61,7 +61,8 @@ end
 
 # For scaled A=h*M⁻¹J and G=√h*M⁻¹G_rhs, block elimination of the Padé
 # denominator gives R=I-A/2+A²/12 and [F-I U]=R⁻¹[A G]. With V=AU/√12,
-# the open-loop step is F*X*F' + U*U' + V*V'. One n-by-n LU suffices.
+# the open-loop step is F X Fᵀ + U Uᵀ + V Vᵀ. Here U and V are local
+# diffusion factors. One n-by-n LU suffices.
 function open_step!(f,H,i,t,k,w,u)
     r = w.r
     c = r.nodes[i].c
@@ -70,17 +71,18 @@ function open_step!(f,H,i,t,k,w,u)
     rt,sc = sqrt(h),1/sqrt(12.)
     q = u.coeff
     openloop_weights!(t,w,i:i)
-    A,L,LF,FX,Wr,dR,tmp,da,Rgrad = u.mats
+    A,ΛP,ΛF,FX,Wr,dR,tmp,da,Rgrad = u.mats
     Z,K,dZ,dAG,Wag,WZ = u.wide
     V,Wv,dV,lv = u.narrow
     a1,a2 = u.tape
     A .= h.*c.A
+    # ΛP includes the half-cost at each adjacent step. w.lp stores ΩP.
     if i == length(r.nodes)
-        copyto!(L,r.allS[end])
+        copyto!(ΛP,r.allS[end])
     else
-        L .= w.lp[i+1] .+ (r.dt[i+1]/2).*r.nodes[i+1].c.Q
+        ΛP .= w.lp[i+1] .+ (r.dt[i+1]/2).*r.nodes[i+1].c.Q
     end
-    L .+= (h/2).*c.Q
+    ΛP .+= (h/2).*c.Q
     R = u.fac.factors
     mul!(R,A,A)
     R .= R./12 .- 0.5.*A
@@ -99,13 +101,13 @@ function open_step!(f,H,i,t,k,w,u)
     end
     mul!(V,A,U,sc,0.)
     mul!(FX,F,X)
-    mul!(LF,L,F)
+    mul!(ΛF,ΛP,F)
     # K and Wr are the adjoints of the right-hand side and denominator
     # of R*Z=[A G]. Wag weights the descriptor solve in the same units.
-    mul!(Wv,L,V,2.,0.)
+    mul!(Wv,ΛP,V,2.,0.)
     @views begin
-        mul!(K[:,1:n],L,FX,2.,0.)
-        mul!(K[:,n+1:end],L,U,2.,0.)
+        mul!(K[:,1:n],ΛP,FX,2.,0.)
+        mul!(K[:,n+1:end],ΛP,U,2.,0.)
         mul!(K[:,n+1:end],A',Wv,sc,1.)
         Wag[:,1:n] .= t.blocks[2]./h
         Wag[:,n+1:end] .= t.blocks[4]./rt
@@ -136,7 +138,7 @@ function open_step!(f,H,i,t,k,w,u)
         mul!(tmp,dV,V',1.,1.)
         B = reshape(view(f.B,:,j),n,n)
         B .= tmp .+ tmp'
-        mul!(tmp,dF',LF)
+        mul!(tmp,dF',ΛF)
         C = reshape(view(f.C,:,j),n,n)
         C .= tmp .+ tmp'
         # The trapezoid weight acts on both the incoming and outgoing P.
@@ -148,9 +150,9 @@ function open_step!(f,H,i,t,k,w,u)
         # The second variation pairs each tangent with its adjoint variation.
         # Pack them as columns for a single matrix product over all directions.
         mul!(tmp,dF,X)
-        mul!(view(WZ,:,1:n),L,tmp)
-        mul!(view(WZ,:,n+1:size(WZ,2)),L,dU)
-        mul!(lv,L,dV)
+        mul!(view(WZ,:,1:n),ΛP,tmp)
+        mul!(view(WZ,:,n+1:size(WZ,2)),ΛP,dU)
+        mul!(lv,ΛP,dV)
         mul!(WZ,dR',K,-1.,1.)
         mul!(Rgrad,Wr,dA',1/12,0.)
         mul!(Rgrad,Wv,dU',sc,1.)

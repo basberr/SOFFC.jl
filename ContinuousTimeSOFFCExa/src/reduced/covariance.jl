@@ -9,7 +9,7 @@ end
 # physical midpoint, including a half flow for odd subdivision counts.
 function riccati_gains(w,k;noise=k.noise)
     r = w.r
-    maps = noise ? cov_stage(first(r.nodes).c,k).maps : nothing
+    maps = noise ? noise_storage(first(r.nodes).c,k) : nothing
     noise && adjoints!(w)
     m,n = size(r.nodes[1].c.B')
     L = zeros(m,n,length(r.grid.edge)-1)
@@ -25,10 +25,10 @@ function riccati_gains(w,k;noise=k.noise)
             # Freeze the process-noise price at the additive-noise adjoint.
             # Factor Sigma out of the continuous gain stationarity equation.
             noise_maps!(maps,k,c,r.z[i],first(w.chunk))
-            W = w.lp[mid]
+            ΩP = w.lp[mid]
             R = copy(c.R)
             for (gx,gu) in zip(maps.gx,maps.gu)
-                t = gu'*W
+                t = gu'*ΩP
                 mul!(R,t,gu,1.,1.)
                 mul!(rhs,t,gx,1.,1.)
             end
@@ -57,14 +57,17 @@ function estimate_step!(est,F,B,h,zero_block)
     step!(est.Ynext,est.U,est.f,est.Y)
 end
 
-# Allocate the rollout and predictor tapes once. Each interval owns its
-# frozen coefficients. Only states, flows and factors vary by substep.
+# Only explicit gains need the closed-loop noise maps Gx - Gu*K.
+function noise_storage(c,k)
+    n,m = size(c.B)
+    channels = axes(c.G,2)
+    (;gx=[zeros(n,n) for _ in channels],gu=[zeros(n,m) for _ in channels],
+      hx=[similar(c.C) for _ in axes(c.H,2)],offset=8+Int(k.cross))
+end
+
 function cov_stage(c,k)
     n,m = size(c.B)
-    nw = size(c.G,2)
-    maps = k.noise ? (;gx=[zeros(n,n) for _ in 1:nw],
-        gu=[zeros(n,m) for _ in 1:nw],hx=[similar(c.C) for _ in axes(c.H,2)],
-        closed=[zeros(n,n) for _ in 1:nw],offset=8+Int(k.cross)) : nothing
+    maps = k.noise ? (;noise_storage(c,k)...,closed=[zeros(n,n) for _ in axes(c.G,2)]) : nothing
     (;F=zeros(n,n),QK=zeros(n,n),K=zeros(m,n),maps)
 end
 
@@ -99,6 +102,8 @@ function refresh_cov_stage!(stage,c,K,k,z,work)
     end
 end
 
+# X and Y hold the P and Σ used to evaluate the noise. The full step
+# reads the predictor here while P and est.Y keep the original inputs.
 function cov_storage(c,P,S,X,Y,h,Pnext,Ynext)
     n = size(P,1)
     est = (;U=lu_storage(n),f=flow_storage(n),Y=S,Ynext)
@@ -138,31 +143,32 @@ end
 function cov_step!(t,c,stage,ws)
     (;P,X,Y,h,wc,D,f,U,Z,est) = t
     maps = stage.maps
-    G2,H2 = ws.noise,ws.obs
-    T,B = ws.scratch
-    copyto!(G2,c.V)
+    W,sensorCov = ws.noise,ws.obs
+    T,innovation = ws.scratch
+    copyto!(W,c.V)
     copyto!(wc,c.WC)
     if !isnothing(maps)
         for (A,Bc) in zip(maps.gx,maps.closed)
-            mul!(G2,mul!(T,A,X),A',1.,1.)
-            mul!(G2,mul!(T,Bc,Y),Bc',1.,1.)
+            mul!(W,mul!(T,A,X),A',1.,1.)
+            mul!(W,mul!(T,Bc,Y),Bc',1.,1.)
         end
-        mul!(H2,c.H,c.H')
+        mul!(sensorCov,c.H,c.H')
         T .= X .+ Y
         for H in maps.hx
-            mul!(H2,mul!(ws.sensor,H,T),H',1.,1.)
+            mul!(sensorCov,mul!(ws.sensor,H,T),H',1.,1.)
         end
-        fac = cholesky!(Symmetric(H2);check=false)
+        fac = cholesky!(Symmetric(sensorCov);check=false)
         issuccess(fac) || return false
         ldiv!(fac,copyto!(wc,c.C))
     end
     sym!(mul!(D,c.C',wc))
-    refresh_flow!(f,h,c.A,D,G2)
+    refresh_flow!(f,h,c.A,D,W)
     step!(t.Pnext,U,f,P)
     valid_covariance!(T,t.Pnext) || return false
+    # The estimate step has drift A − B L and source P̄ D P̄, with Z = P̄.
     Z .= (P .+ t.Pnext)./2
-    mul!(B,mul!(T,Z,D),Z)
-    estimate_step!(est,stage.F,B,h,ws.zero)
+    mul!(innovation,mul!(T,Z,D),Z)
+    estimate_step!(est,stage.F,innovation,h,ws.zero)
     valid_covariance!(T,est.Ynext)
 end
 
@@ -180,31 +186,31 @@ function gain_block!(H,Y,R,alpha)
 end
 
 # Reverse one frozen step into separate state and noise-evaluation adjoints.
-function cov_reverse!(work,c,K,maps,step,barP,barS,dK,HK,ws,offset)
+function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
     (;P,X,Y,h,wc,D,f,U,Z,est) = step
     b = work.blocks
     A,B,G,C,H = b[2],b[3],b[4],b[5],b[6]
-    dP,dS,dX,dY = ntuple(i->ws.bars[offset+i],4)
-    dF,dB,dZ,dD,dG2,T,V = ws.scratch
-    congruence!(dS,est.U,barS)
-    graph_add!(work,fill!(dF,0.),fill!(T,0.),fill!(dB,0.),est.f,est.Y,dS,h)
+    dP,dΣ,dX,dY = ntuple(i->ws.bars[offset+i],4)
+    dF,dB,dZ,dD,ΓW,T,V = ws.scratch
+    congruence!(dΣ,est.U,ΛΣ)
+    graph_add!(work,fill!(dF,0.),fill!(T,0.),fill!(dB,0.),est.f,est.Y,dΣ,h)
     sym!(dB)
     A .+= dF
     mul!(B,dF,K',-1.,1.)
     mul!(dK,c.B',dF,-1.,1.)
     mul!(T,mul!(V,dB,Z),D)
     dZ .= (T .+ T')./2
-    T .= barP .+ dZ
+    T .= ΛP .+ dZ
     congruence!(dP,U,T)
     mul!(dD,mul!(T,Z,dB),Z)
-    graph_add!(work,A,dD,fill!(dG2,0.),f,P,dP,h)
-    sym!(dG2)
-    work.adj[3] .+= dG2
+    graph_add!(work,A,dD,fill!(ΓW,0.),f,P,dP,h)
+    sym!(ΓW)
+    work.adj[3] .+= ΓW
     sym!(dD)
     mul!(ws.sensor,wc,dD)
-    dH2 = mul!(ws.obs,ws.sensor,wc',-1.,0.)
-    mul!(H,dH2,c.H,2.,1.)
-    mul!(G,dG2,c.G,2.,1.)
+    ΓY = mul!(ws.obs,ws.sensor,wc',-1.,0.)
+    mul!(H,ΓY,c.H,2.,1.)
+    mul!(G,ΓW,c.G,2.,1.)
     C .+= 2 .* ws.sensor
     fill!(dX,0.)
     fill!(dY,0.)
@@ -214,21 +220,21 @@ function cov_reverse!(work,c,K,maps,step,barP,barS,dK,HK,ws,offset)
         fill!(ws.gain,0.)
         for j in 1:nw
             gx,gu,gc = maps.gx[j],maps.gu[j],maps.closed[j]
-            mul!(T,dG2,gx)
+            mul!(T,ΓW,gx)
             mul!(dX,gx',T,1.,1.)
             mul!(b[o+j],T,X,2.,1.)
-            mul!(T,dG2,gc)
+            mul!(T,ΓW,gc)
             mul!(dY,gc',T,1.,1.)
             mul!(V,T,Y,2.,0.)
             mul!(dK,gu',V,-1.,1.)
-            mul!(ws.gain,gu',mul!(ws.gain_tmp,dG2,gu),1.,1.)
+            mul!(ws.gain,gu',mul!(ws.gain_tmp,ΓW,gu),1.,1.)
             b[o+j] .+= V
             mul!(b[o+nw+j],V,K',-1.,1.)
         end
         gain_block!(HK,Y,ws.gain,2.)
         V .= X .+ Y
         for (j,hx) in enumerate(maps.hx)
-            mul!(ws.sensor,dH2,hx)
+            mul!(ws.sensor,ΓY,hx)
             mul!(T,hx',ws.sensor)
             dX .+= T
             dY .+= T
@@ -236,7 +242,7 @@ function cov_reverse!(work,c,K,maps,step,barP,barS,dK,HK,ws,offset)
         end
     end
     dP .+= dZ
-    (sym!(dP),dS,sym!(dX),sym!(dY))
+    (sym!(dP),dΣ,sym!(dX),sym!(dY))
 end
 
 # Contract the raw coefficient Jacobian only after reversing all mass solves.
@@ -275,19 +281,15 @@ end
 
 function cov_forward!(e,k,w,v,L,Σ,tape,ws)
     r = w.r
-    copyto!(r.terminal,1,v,first(first(ranges(e,e.M))),e.nx)
-    r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
+    refresh_terminal!(r,e,v)
     cost = 0.
     work = first(w.chunk)
     for i in 1:e.M
-        refresh_stage!(r.z[i],e,v,i)
-        a,b = r.grid.edge[i],r.grid.edge[i+1]
-        node = r.nodes[a]
-        refresh_node!(node,work,k,r.z[i],r.dt[a];regulator=false)
-        c = node.c
-        stage = tape[a].stage
+        steps = interval_steps(r,i)
+        c = refresh_interval!(r,e,k,v,i,work;regulator=false)
+        stage = tape[first(steps)].stage
         refresh_cov_stage!(stage,c,view(L,:,:,i),k,r.z[i],work)
-        for j in a:b-1
+        for j in steps
             (;pred,step) = tape[j].pair
             isnothing(pred) || cov_step!(pred,c,stage,ws) || return Inf
             cov_step!(step,c,stage,ws) || return Inf
@@ -300,13 +302,13 @@ end
 function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
     r = w.r
     ix = first(ranges(e,e.M))
-    p,s,pp,ss,Y = ntuple(i->ws.scratch[i+7],5)
+    ΛP, ΛΣ, halfWP, halfWΣ, Σ̄ = ntuple(i->ws.scratch[i+7],5)
     if !(r.weight isa AbstractMatrix)
-        p .= r.allP[end] .+ Σ[end]
-        terminal_pullback!(view(out,ix),r,p)
+        ΛP .= r.allP[end] .+ Σ[end]
+        terminal_pullback!(view(out,ix),r,ΛP)
     end
-    copyto!(p,r.allS[end])
-    copyto!(s,r.allS[end])
+    copyto!(ΛP,r.allS[end])
+    copyto!(ΛΣ,r.allS[end])
     work = first(w.chunk)
     dL = reshape(view(out,e.nvar+1:length(out)),e.nu,e.nx,e.M)
     for i in e.M:-1:1
@@ -316,40 +318,40 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
         dK = view(dL,:,:,i)
         fill!(dK,0.)
         fill!(HL[i],0.)
-        a,t = r.grid.edge[i],r.grid.edge[i+1]
-        c = r.nodes[a].c
-        for j in t-1:-1:a
+        steps = interval_steps(r,i)
+        c = r.nodes[first(steps)].c
+        for j in reverse(steps)
             (;stage,pair) = tape[j]
             (;K,QK,maps) = stage
             h = r.dt[j]
-            Z = pair.step.Z
-            Y .= (Σ[j] .+ Σ[j+1])./2
-            b[7] .+= h.*(Z .+ Y)
-            mul!(b[8],mul!(work.BT,K,Y),K',h,1.)
-            k.cross && mul!(b[9],Y,K',-2h,1.)
+            P̄ = pair.step.Z
+            Σ̄ .= (Σ[j] .+ Σ[j+1])./2
+            b[7] .+= h.*(P̄ .+ Σ̄)
+            mul!(b[8],mul!(work.BT,K,Σ̄),K',h,1.)
+            k.cross && mul!(b[9],Σ̄,K',-2h,1.)
             mul!(work.BT,c.R,K)
             work.BT .-= c.N'
-            mul!(dK,work.BT,Y,2h,1.)
-            pp .= (h/2).*c.Q
-            ss .= (h/2).*QK
-            p .+= pp
-            s .+= ss
+            mul!(dK,work.BT,Σ̄,2h,1.)
+            halfWP .= (h/2).*c.Q
+            halfWΣ .= (h/2).*QK
+            ΛP .+= halfWP
+            ΛΣ .+= halfWΣ
             # A perturbation of the gain moves the next estimate by
             # -h B dK xhat. Retain its quadratic downstream cost alongside
             # the running effort and the two noise-map contributions.
-            mul!(ws.gain,c.B',mul!(ws.gain_tmp,s,c.B),h,0.)
+            mul!(ws.gain,c.B',mul!(ws.gain_tmp,ΛΣ,c.B),h,0.)
             ws.gain .+= c.R
-            gain_block!(HL[i],Y,ws.gain,2h)
-            dp,ds,x,y = cov_reverse!(work,c,K,maps,pair.step,p,s,dK,HL[i],ws,0)
-            p .= dp .+ pp
-            s .= ds .+ ss
+            gain_block!(HL[i],Σ̄,ws.gain,2h)
+            dp,dΣ,x,y = cov_reverse!(work,c,K,maps,pair.step,ΛP,ΛΣ,dK,HL[i],ws,0)
+            ΛP .= dp .+ halfWP
+            ΛΣ .= dΣ .+ halfWΣ
             if !isnothing(pair.pred)
                 u,v,dx,dy = cov_reverse!(work,c,K,maps,pair.pred,x,y,dK,HL[i],ws,4)
-                p .+= u .+ dx
-                s .+= v .+ dy
+                ΛP .+= u .+ dx
+                ΛΣ .+= v .+ dy
             end
         end
-        cov_pullback!(w.grads[i],k,c,r.z[i],tape[a].stage.maps,work)
+        cov_pullback!(w.grads[i],k,c,r.z[i],tape[first(steps)].stage.maps,work)
         control_curvature!(Hu[i],work,k,c,r.z[i])
         H = HL[i]
         shift = max(1e-12,1e-7*maximum(abs,H))
@@ -375,64 +377,36 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         nominal.grad!(meanpart(out),meanpart(v))
         out
     end
-    nom = merge(nominal,(;grad! = Callback(nominal_grad!)))
+    nom = merge(nominal,(;
+        obj=Callback(v->nominal.obj(meanpart(v))),
+        grad! = Callback(nominal_grad!),
+        objh! = Callback((o,v)->nominal.objh!(o,meanpart(v))),
+        res! = Callback((o,v)->nominal.res!(o,meanpart(v))),
+        jac! = Callback((o,v)->nominal.jac!(o,meanpart(v))),
+        hess! = Callback((o,v,y)->nominal.hess!(o,meanpart(v),y))))
     r = w.r
     Σ = [zeros(n,n) for _ in r.allP]
     c = r.nodes[1].c
     ws = cov_workspace(c)
     stages = [cov_stage(c,k) for _ in 1:M]
     tape = [(;stage=stages[i],pair=cov_pair(c,stages[i],r.allP[j],Σ[j],r.dt[j],
-                    r.allP[j+1],Σ[j+1])) for i in 1:M for j in r.grid.edge[i]:r.grid.edge[i+1]-1]
-    gradbuf = similar(meta.x0)
-    last,prev = fill(NaN,length(meta.x0)),fill(NaN,length(meta.x0))
-    cost = Ref(0.)
-    function update!(v)
-        if last != v
-            last[1] = NaN
-            cost[] = try
-                cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
-            catch err
-                err isa Union{SingularException,PosDefException} || rethrow()
-                Inf
-            end
-            copyto!(last,v)
-        end
-        cost[]
-    end
-    function evaluate(v)
-        val = update!(v)
-        isfinite(val) || error("invalid covariance rollout at solution")
-        allP,allΣ = copy.(r.allP),copy.(Σ)
-        (;cost=val,P=allP[r.grid.edge],Σ=allΣ[r.grid.edge],L=copy(gains(v)),allP,allΣ)
-    end
-    Hu = [zeros(m,m) for _ in 1:M]
+                    r.allP[j+1],Σ[j+1])) for i in 1:M for j in interval_steps(r,i)]
     HL = [zeros(n*m,n*m) for _ in 1:M]
-    function grad!(out,v)
-        isfinite(update!(v)) || return fill!(out,NaN)
-        nominal_grad!(out,v)
-        prev[1] = NaN
-        cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
-        copyto!(prev,v)
-        out
+    function forward!(v,Hu)
+        try
+            cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
+        catch err
+            err isa Union{SingularException,PosDefException} || rethrow()
+            Inf
+        end
     end
-    O = control_pattern(nom.O,e)
-    for i in 1:M
-        off = e.nvar+(i-1)*m*n
-        append_triangle!(O,off+1:off+m*n)
+    pullback!(out,Hu) = cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
+    (;cb,update!,invalidate!) = moment_callbacks(e,nom,meta.x0,forward!,pullback!;HL)
+    function evaluate(v)
+        cost = update!(v)
+        isfinite(cost) || error("invalid covariance rollout at solution")
+        allP,allΣ = copy.(r.allP),copy.(Σ)
+        (;cost,P=allP[r.grid.edge],Σ=allΣ[r.grid.edge],L=copy(gains(v)),allP,allΣ)
     end
-    function objh!(out,v)
-        prev == v || grad!(gradbuf,v)
-        j = length(nom.O.I)
-        nom.objh!(view(out,1:j),meanpart(v))
-        j = pack_curvature!(out,j,Hu)
-        pack_curvature!(out,j,HL)
-        out
-    end
-    cb = merge(nom,(;obj=Callback(v->nom.obj(meanpart(v))+update!(v)),O,
-        grad! = Callback(grad!),objh! = Callback(objh!),
-        res! = Callback((o,v)->nom.res!(o,meanpart(v))),
-        jac! = Callback((o,v)->nom.jac!(o,meanpart(v))),
-        hess! = Callback((o,v,y)->nom.hess!(o,meanpart(v),y))))
-    invalidate!() = (last[1] = prev[1] = NaN)
     (;e,cb,meta,evaluate,nominal=nom,counts,w,k,invalidate!)
 end

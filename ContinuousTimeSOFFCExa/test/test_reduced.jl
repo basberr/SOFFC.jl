@@ -1,3 +1,14 @@
+using SparseArrays: sparse
+
+# The stencils can repeat a coordinate. Assemble an independent reference
+# with Julia's sparse constructor, which adds all contributions at that entry.
+function midpoint_jacobian(cb,x,ncon)
+    J = cb.J
+    sparse(J.I,J.J,cb.jac!(zeros(length(J.I)),x),ncon,length(x))
+end
+
+central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
+
 @testset "Reduced KKT" begin
     ct = ContinuousTimeSOFFCExa
     method = :reduced_kkt
@@ -80,18 +91,21 @@
         MadNLP.mul!(y,ips.kkt,x)
         @test MadNLP.full(y) ≈ reference
     end
-    @testset "Invalid cost-to-go trials" begin
+    @testset "Invalid moment trials in $formulation" for formulation in (:cost_to_go,:covariance)
         mp = ct.Midpoint
         data = ProblemData(;nx=1,nu=1,nw=1,ny=1,N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
         q = SOFFCProblem(data,(x,u,t)->[u[1]],(x,u,t)->fill(0.1,1,1),
             (x,t)->[x[1]],(x,t)->fill(1-x[1],1,1),
             (x,u,t)->x[1]^2+u[1]^2,(x,t)->x[1]^2;
-            mass_matrix=(x,t)->fill(1+x[1],1,1))
+            mass_matrix=(x,t)->fill(1+x[1],1,1),formulation)
         a = mp.problem(q)
-        v = zeros(a.e.nvar)
+        v = zeros(length(a.meta.x0))
         value = a.cb.obj(v)
         gradient = a.cb.grad!(similar(v),v)
+        curvature(x) = a.cb.objh!(zeros(length(a.cb.O.I)),x)
+        baseline = curvature(v)
         @test isfinite(value)
+        @test all(isfinite,baseline)
         for state in (-1.,1.) # singular mass, then zero measurement noise
             trial = copy(v)
             for i in 1:2
@@ -99,6 +113,8 @@
             end
             @test a.cb.obj(trial) == Inf
             @test all(isnan,a.cb.grad!(similar(v),trial))
+            @test all(isnan,curvature(trial))
+            @test curvature(v) ≈ baseline
             @test a.cb.obj(v) ≈ value
             @test a.cb.grad!(similar(v),v) ≈ gradient
         end
@@ -228,15 +244,10 @@
         v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
         δ = randn(rng,length(v))
         g = a.cb.grad!(similar(v),v)
-        @test dot(g,δ) ≈ (a.cb.obj(v+1e-5δ)-a.cb.obj(v-1e-5δ))/2e-5 rtol=2e-7
-        J = a.cb.J
-        values = a.cb.jac!(zeros(length(J.I)),v)
-        jδ = zeros(a.e.ncon)
-        for (i,j,t) in zip(J.I,J.J,values)
-            jδ[i] += t*δ[j]
-        end
-        res(x) = a.cb.res!(similar(jδ),x)
-        @test jδ ≈ (res(v+1e-5δ)-res(v-1e-5δ))/2e-5 rtol=1e-8
+        @test dot(g,δ) ≈ central_difference(a.cb.obj,v,δ) rtol=2e-7
+        J = midpoint_jacobian(a.cb,v,a.e.ncon)
+        res(x) = a.cb.res!(zeros(a.e.ncon),x)
+        @test J*δ ≈ central_difference(res,v,δ) rtol=1e-8
         s = solve(q;method)
         @test s.status == :SOLVE_SUCCEEDED
         @test s.engine.cache[].solver.kkt.linear_solver.base isa mp.ChainSolver
@@ -275,16 +286,12 @@
             # Call the Hessian first to exercise its lazy gradient refresh.
             O = a.cb.O
             vals = a.cb.objh!(zeros(length(O.I)),v)
-            H = zeros(2,2)
-            for (i,j,y) in zip(O.I,O.J,vals)
-                i in u && j in u || continue
-                H[i-u[1]+1,j-u[1]+1] += y
-            end
+            H = Symmetric(sparse(O.I,O.J,vals,length(v),length(v))[u,u],:L)
             grad(x) = a.cb.grad!(similar(x),x)[u]
             for j in 1:2
                 d = zeros(length(v))
-                d[u[j]] = 1e-5
-                @test Symmetric(H,:L)[:,j] ≈ (grad(v+d)-grad(v-d))/2e-5 rtol=2e-8
+                d[u[j]] = 1
+                @test H[:,j] ≈ central_difference(grad,v,d) rtol=2e-8
             end
         end
     end
@@ -325,10 +332,9 @@
                 a.cb.objh!(h,v)
                 @test h[length(a.nominal.O.I)+1] ≈ expected rtol=1e-9 atol=1e-11
             end
-            f = a.cb.obj
             for _ in 1:4
                 d = randn(rng,length(v))
-                @test dot(g,d) ≈ (f(v+1e-5*d)-f(v-1e-5*d))/2e-5 rtol=2e-7 atol=2e-8
+                @test dot(g,d) ≈ central_difference(a.cb.obj,v,d) rtol=2e-7 atol=2e-8
             end
             s = solve(prob;method)
             @test s.status == :SOLVE_SUCCEEDED
@@ -417,8 +423,7 @@
                     H0 = curv(x)
                     for _ in 1:3
                         d = randn(rng,length(x))
-                        diff = (b.cb.obj(x+1e-5d)-b.cb.obj(x-1e-5d))/2e-5
-                        @test dot(gradient,d) ≈ diff rtol=2e-7 atol=2e-8
+                        @test dot(gradient,d) ≈ central_difference(b.cb.obj,x,d) rtol=2e-7 atol=2e-8
                     end
                     @test curv(x) ≈ H0
                 end
@@ -578,26 +583,14 @@ end
     rng = MersenneTwister(44)
     v = a.meta.x0 + 0.02randn(rng,a.e.nvar)
     d,y = randn(rng,length(v)),randn(rng,a.e.ncon)
-    function laggrad(cb,x)
-        g = cb.grad!(similar(x),x)
-        J = cb.jac!(zeros(length(cb.J.I)),x)
-        for (i,j,z) in zip(cb.J.I,cb.J.J,J)
-            g[j] += z*y[i]
-        end
-        g
-    end
+    laggrad(cb,x) = cb.grad!(similar(x),x) + midpoint_jacobian(cb,x,length(y))' * y
     function sparse_product(cb)
-        Hd = zeros(length(v))
-        for (pat,vals) in ((cb.H,cb.hess!(zeros(length(cb.H.I)),v,y)),
-                           (cb.O,cb.objh!(zeros(length(cb.O.I)),v)))
-            for (i,j,z) in zip(pat.I,pat.J,vals)
-                Hd[i] += z*d[j]
-                i == j || (Hd[j] += z*d[i])
-            end
-        end
-        Hd
+        n = length(v)
+        H = sparse(cb.H.I,cb.H.J,cb.hess!(zeros(length(cb.H.I)),v,y),n,n)
+        O = sparse(cb.O.I,cb.O.J,cb.objh!(zeros(length(cb.O.I)),v),n,n)
+        Symmetric(H+O,:L) * d
     end
-    @test sparse_product(cb) ≈ (laggrad(cb,v+1e-5d)-laggrad(cb,v-1e-5d))/2e-5 rtol=1e-8
+    @test sparse_product(cb) ≈ central_difference(x->laggrad(cb,x),v,d) rtol=1e-8
 
     # Variable terminal weight, multiplicative control dependence and a free clock.
     G(x,u,t) = reshape([0.,0.2+0.03u[1]^2+t/10],2,1)
@@ -605,7 +598,7 @@ end
     p = SOOCProblem(data,f_plant,G,ell_plant,phi;mass_matrix=M_plant)
     b = mp.problem(p;substeps=fill(2,10))
     g = b.cb.grad!(similar(v),v)
-    @test dot(g,d) ≈ (b.cb.obj(v+1e-5d)-b.cb.obj(v-1e-5d))/2e-5 rtol=2e-7
+    @test dot(g,d) ≈ central_difference(b.cb.obj,v,d) rtol=2e-7
 
     @testset "Exact stochastic Hessian products" begin
         # Mix time, mass, state and control dependence in both Riccati flows.
@@ -620,7 +613,7 @@ end
             local_product = sparse_product(exact)
             @test nk.ready
             hv = mp.coupling!(local_product,nk,d)
-            @test hv ≈ (laggrad(exact,v+1e-5d)-laggrad(exact,v-1e-5d))/2e-5 rtol=1e-7
+            @test hv ≈ central_difference(x->laggrad(exact,x),v,d) rtol=1e-7
         end
         for model in (build_sooc(21),build_soffc(21))
             ref = solve(model;method,hessian=:approx)

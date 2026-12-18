@@ -2,11 +2,11 @@
 # control weight, observations or backward regulator are needed.
 openloop_running(c,P0,P1) = (dot(c.Q,P0)+dot(c.Q,P1))/2
 
-# The upper right block of E vanishes. The graph denominator is E11
+# The upper right block of r(Θ) vanishes. Its top left block is U
 # throughout a frozen interval, independent of the incoming covariance.
-function openloop_factor!(fac,E)
+function openloop_factor!(fac,pade)
     n = size(fac.factors,1)
-    copyto!(fac.factors,view(E,1:n,1:n))
+    copyto!(fac.factors,view(pade,1:n,1:n))
     factor!(fac)
 end
 
@@ -15,10 +15,10 @@ function openloop_cost!(w)
     P = r.allP
     cost = 0.
     for i in eachindex(r.U)
-        first = r.grid.edge[i]
-        node = r.nodes[first]
+        steps = interval_steps(r,i)
+        node = r.nodes[first(steps)]
         fac = openloop_factor!(r.U[i],node.fp.E)
-        for j in first:r.grid.edge[i+1]-1
+        for j in steps
             graph_step!(P[j+1],fac,node.fp.E,P[j])
             cost += r.dt[j]*openloop_running(node.c,P[j],P[j+1])
         end
@@ -43,13 +43,14 @@ end
 
 function openloop_adjoint!(w)
     r = w.r
-    a = copyto!(w.seq[1],r.allS[end])
+    ΩP = w.lp
+    ΛP = copyto!(w.seq[1],r.allS[end])
     for i in reverse(eachindex(r.U))
-        Q,h = r.nodes[r.grid.edge[i]].c.Q,r.grid.dt[i]/2
-        for j in r.grid.edge[i+1]-1:-1:r.grid.edge[i]
-            a .+= h.*Q
-            congruence!(w.lp[j],r.U[i],a)
-            a .= w.lp[j] .+ h.*Q
+        Q,halfstep = r.nodes[r.grid.edge[i]].c.Q,r.grid.dt[i]/2
+        for j in reverse(interval_steps(r,i))
+            ΛP .+= halfstep.*Q
+            congruence!(ΩP[j],r.U[i],ΛP)
+            ΛP .= ΩP[j] .+ halfstep.*Q
         end
     end
     # The only terminal-weight dependence is the trace against P(T).
@@ -60,21 +61,22 @@ function openloop_weights!(work,w,steps)
     r = w.r
     P = r.allP
     c = r.nodes[first(steps)].c
-    a,_,v,_,q = work.adj
-    fill!(a,0.)
-    fill!(v,0.)
-    fill!(q,0.)
+    ΩP = w.lp
+    ΓA, _, ΓW, _, ΓQ = work.adj
+    fill!(ΓA,0.)
+    fill!(ΓW,0.)
+    fill!(ΓQ,0.)
     for j in steps
         h = r.dt[j]
-        graph_add!(work,a,nothing,v,r.nodes[j].fp,P[j],w.lp[j],h)
-        q .+= (h/2).*(P[j].+P[j+1])
+        graph_add!(work,ΓA,nothing,ΓW,r.nodes[j].fp,P[j],ΩP[j],h)
+        ΓQ .+= (h/2).*(P[j].+P[j+1])
     end
     jm,ja,_,jg,_,_,jq = work.blocks
-    ldiv!(c.fac',copyto!(ja,a))
-    mul!(jg,sym!(v),c.G,2.,0.)
+    ldiv!(c.fac',copyto!(ja,ΓA))
+    mul!(jg,sym!(ΓW),c.G,2.,0.)
     ldiv!(c.fac',jg)
     mul!(jm,ja,c.A',-1.,0.)
     mul!(jm,jg,c.G',-1.,1.)
-    copyto!(jq,q)
+    copyto!(jq,ΓQ)
     nothing
 end

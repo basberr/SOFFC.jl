@@ -86,27 +86,10 @@ soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go
 soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
-## Implicit midpoint for Det, SOOC and SOFFC
-
-With the same `ocp` and `fun`, select the reduced Exa solver on a Float64 CPU.
-Det optimizes the nominal motion. SOOC also penalizes state uncertainty
-under open-loop control. SOFFC adds feedback from the state estimate.
-
-```julia
-using ContinuousTimeSOFFCExa
-
-backend = ExaBackend(method=:reduced_kkt)
-det = build_det(ocp, fun, backend)
-sooc = build_sooc(ocp, fun, backend)
-soffc = build_soffc(ocp, fun, backend)
-
-solve!(det; init=0.0)
-solve!(sooc; init=det.sol)
-solve!(soffc; init=sooc.sol)
-```
-
-Each problem can also be solved independently. See the [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
-for the Hessian, linear solver and output grids.
+For implicit midpoint on a Float64 CPU, load `ContinuousTimeSOFFCExa` and
+pass `ExaBackend(method=:reduced_kkt)` as the third argument to `build_det`,
+`build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
+shows how to transfer solutions, choose a Hessian and sample the output grids.
 
 # Installation 
 

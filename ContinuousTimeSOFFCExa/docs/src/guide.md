@@ -108,8 +108,8 @@ Starting from the `noise_order=0` optimum also works, and its mean is often clos
 `warm_start = true` keeps the barrier near zero from such a start; it claims the start
 is nearly optimal, so it can stall a start that is not.
 
-The structural restoration re-solves P, Σ and W on their own first-order rows, so it
-stays on by default.
+In full KKT, structural restoration re-solves the first-order rows for
+`P`, `Σ` and the inverse sensor covariance `W`. It stays on by default.
 
 `linear_solver=:sweeps` works with `noise_order=1`, whether `G` depends on
 `(x, u)` or `H` on `x`. The P rows now read Σ, and the solver absorbs this
@@ -169,68 +169,31 @@ P = psdstates_cov(s)
 L, Σ = feedback_gain_cov(s)
 ```
 
-The problem type selects the default Hessian. Omit `hessian` when sharing options
-across models. All three rows below support fixed and free final time.
+The table lists the default curvature model and the available signals.
+All three problem types support fixed and free final time in these formulations.
 
-| Problem | Moment computation | Hessian | Signals in `nominal_grid` and `sol.nlp` |
+| Problem | Default Hessian | Stored signals | Meaning of P |
 |---|---|---|---|
-| Det | None | `:exact` | `x, u` |
-| SOOC | Forward state covariance, one backward adjoint | `:exact` (default) or `:approx` | `x, u, P` |
-| SOFFC cost-to-go | Forward filter and backward regulator, then their adjoints | `:approx` (default) or experimental `:exact` | `x, u, P, S, Σ, L` |
+| Det | `:exact` | `x, u` | Absent |
+| SOOC | `:exact` | `x, u, P` | State covariance |
+| SOFFC cost-to-go | `:approx` | `x, u, P, S, Σ, L` | Estimation-error covariance |
 
-Unavailable signals are `nothing`. In SOOC, `P` is the state covariance.
-In SOFFC, `P` is the estimation-error covariance and the state covariance
-is `P + Σ`. Det and SOOC have the same decision variables and constraints.
-The [SOOC covariance recursion](@ref "Reduced midpoint transcription")
-accounts for the extra cost and gradient outside the nominal constraints.
+The solver optimizes a nominal trajectory with `data.N` state nodes and
+`data.N - 1` midpoint controls. A descriptor model can add drift variables.
+The solver computes the moments internally and uses
+[adjoints for the gradient](@ref "How the adjoints give the gradient").
+Leave `nlp_scaling=false`. Moment guesses and `autoscale` have no effect
+on eliminated variables.
 
-The nominal dynamics use implicit midpoint. There are N state nodes and
-N−1 controls at interval midpoints. A mass matrix may add derivative
-variables. No midpoint states or moment variables are added. Node and
-control bounds still apply. The model fixes the internal moment subdivisions
-at construction. In `:covariance`, faster closed-loop modes can trigger
-additional substeps. See the [subdivision rule](@ref "Reduced midpoint transcription").
-Rebuild the model to select a new grid after a large parameter change.
-A new solve with a previous solution as its guess can select a different
-subdivision grid. For comparisons of exactly the same discretized objective,
-pass the same `substeps` vector to both solves or use `resolve!` on the
-existing engine.
-
-#### Det and SOOC on a scalar system
-
-Consider a scalar integrator starting at mean zero with running cost
-`x² + u²` and terminal cost `2x²`. A constant diffusion of 0.5 leaves
-the optimal nominal control at zero. The initial variance is 0.1.
-
-```julia
-using ContinuousTimeSOFFCExa
-
-data = ProblemData(; nx=1, nu=1, nw=1, N=21, T=2.0,
-                   x0=[0.0], P0=fill(0.1, 1, 1))
-f(x,u,t) = [u[1]]
-G(x,u,t) = fill(0.5, 1, 1)
-ell(x,u,t) = x[1]^2 + u[1]^2
-phi(x,t) = 2x[1]^2
-
-method = :reduced_kkt
-d = solve(DetProblem(data, f, ell, phi); method)
-o = solve(SOOCProblem(data, f, G, ell, phi); method, guess=d)
-@assert d.status == o.status == :SOLVE_SUCCEEDED
-@assert abs(d.objective) < 1e-8
-@assert o.nlp.P(o.tf)[1,1] ≈ 0.6
-@assert o.objective ≈ 1.9
-```
-
-The variance is `P(t) = 0.1 + 0.25t`. Its integral over two seconds is
-0.7 and the terminal contribution is `2P(2) = 1.2`. This accounts for
-the entire difference between the two objectives. When the control
-changes the drift Jacobian or diffusion, uncertainty can also change the
-optimal nominal control.
+For free time, set `T`, `Tmin` and `Tmax` on `ProblemData`. A solution
+passed as `guess` also seeds the clock. Read `final_time(s)` and `times(s)`
+for the optimized duration and physical grid.
 
 #### Sampling at the nominal state nodes
 
-For the reduced SOFFC solution above, use `nominal_grid(s)` to compare signals at the same
-`N` physical times. This is useful for plotting or exporting a table.
+For plots and tables, `nominal_grid(s)` evaluates the controls and gains
+at the state nodes. The moments already include these nodes. Time is the
+last dimension, symmetric matrices are packed and absent signals are `nothing`.
 
 ```julia
 grid = nominal_grid(s)
@@ -239,18 +202,13 @@ grid = nominal_grid(s)
 @assert size(grid.u, 2) == length(grid.t)
 ```
 
-Time is the last array dimension of `grid.x`, `grid.u`, `grid.P`, `grid.S`,
-`grid.Σ` and `grid.L`. Symmetric matrices are packed. The state nodes are a
-subset of the moment nodes, so the moments need no interpolation. The
-controls and gains are evaluated at those nodes. The original `s.u` retains
-the `N-1` optimized midpoint samples used for warm starts.
+The original `s.u` retains the optimized midpoint samples for warm starts.
 
 #### Using the stored grids for simulation
 
-`s.nlp` stores the nominal grid and the moment subdivisions used during
-optimization, including signals recovered by the oracle. The user chooses
-`N`. Moment subdivision leaves the nominal state nodes and control midpoints
-unchanged. No additional feedback grid is built after the solve.
+Use `s.nlp` to evaluate a reduced solution at physical times from zero
+through `s.tf`. Symmetric matrices are packed in `.values` and returned
+as full matrices when evaluated.
 
 ```julia
 tx, X = s.nlp.x.t, s.nlp.x.values
@@ -264,183 +222,110 @@ state_covariance = s.nlp.P(t) + s.nlp.Σ(t)
 # Given an estimate xhat at t, apply u - gain * (xhat - x).
 ```
 
-| Signal | Samples and interpolation |
+| Signal | Sampling and interpolation |
 |---|---|
 | `s.nlp.x` | Linear between nominal state nodes |
 | `s.nlp.u` | Linear between nominal midpoints with bounded endpoint extrapolation |
 | `s.nlp.P`, `s.nlp.Σ` | Linear between moment nodes, including both endpoints |
-| `s.nlp.S` | Same grid as P for cost-to-go and eliminated feedback. Explicit covariance returns `nothing` for this signal and for `grid.S`. |
-| `s.nlp.L` | Linear between the one-sided endpoint gains on each Riccati substep, including existing eliminated midpoint samples. Explicit gains are held over each nominal interval. |
+| `s.nlp.S` | Same grid as P for cost-to-go and eliminated feedback. Absent for explicit gains. |
+| `s.nlp.L` | Linear between one-sided Riccati gains, including eliminated midpoint samples. Explicit gains are held over each interval. |
 
-Symmetric matrices are packed in `.values` and returned as full matrices
-when evaluated. Repeated times in `s.nlp.L.t` represent the two limits at
-a jump. At a shared boundary `s.nlp.L(t)` selects the right limit, and at
-final time it selects the left limit. Query any time from zero through
-`s.tf`, including for a free final time.
+Repeated gain times mark a jump. `s.nlp.L(t)` selects the right limit at
+a shared boundary and the left limit at final time. Both access methods
+preserve their own data after `resolve!`. Full KKT solutions have
+`s.nlp === nothing` and do not support `nominal_grid`.
 
-Both access methods work after `resolve!` without solver workspace or
-Riccati integration. Full KKT solutions have `s.nlp === nothing` and do
-not support `nominal_grid`.
+#### Choosing feedback for reduced covariance
 
-| Problem options | Variables besides the nominal trajectory | Propagation |
-|---|---|---|
-| `:cost_to_go`, order 0 | None | Forward P and backward S |
-| `:covariance`, order 0 | Feedback gains L | Forward P and Σ |
-| `:covariance`, order 1 | Feedback gains L | Coupled forward P and Σ |
-| `:covariance`, `gain_policy=:eliminated`, order 0 | None | Cost-to-go sweeps and recovery of Σ |
-| `:covariance`, `gain_policy=:eliminated`, order 1 | None | Coupled Riccati and adjoint sweeps until the noise and cost corrections converge |
-
-Reduced `:cost_to_go` accepts a free final time. Set the initial horizon
-`T` and bounds `Tmin`, `Tmax` on `ProblemData`, then use the same solve
-call. Read `final_time(s)` and `times(s)` for the optimized duration and
-physical grid. A previous solution supplied as `guess` seeds the clock too.
-Reduced `:covariance` requires a fixed horizon.
-
-Set `formulation`, `noise_order` and `cross_terms` on `SOFFCProblem` as usual.
-For example, to include multiplicative noise and optimize the gains, use
+Reduced `:covariance` requires a fixed horizon. Set `formulation`,
+`noise_order` and `cross_terms` on `SOFFCProblem`. Both gain policies
+support noise orders zero and one and require `hessian=:approx`.
 
 ```julia
 cov = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
                    mass_matrix=M, formulation=:covariance, noise_order=1)
-sc = solve(cov; method=:reduced_kkt, guess=s)
-L, Σ = feedback_gain_cov(sc)
+held = solve(cov; method=:reduced_kkt, guess=s)
+varying = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
 ```
 
-With the default `gain_policy=:explicit`, pass
-`L_guess` of size `(nu,nx,N-1)` or a covariance solution. Otherwise the
-starting gains come from a regulator Riccati sweep at physical midpoints.
-First-order noise also contributes an initial gain correction using the
-process covariance adjoint.
-`L_lb` and `L_ub` are matrices of size `(nu,nx)`. The estimate covariance
-starts at zero. The total state covariance is P + Σ. For reduced
-`:cost_to_go`, `feedback_gain_cov` now samples the stored gain interpolant
-at control midpoints and returns the estimate covariance recovered from
-the moment adjoints at the nominal nodes.
+| Gain policy | Use it for | Moment computation | Automatic linear solver |
+|---|---|---|---|
+| `:explicit` (default) | One held gain per interval, optionally bounded | Forward P and Σ, coupled at order one | `:mumps` |
+| `:eliminated` (experimental) | Unbounded feedback varying within each interval | Riccati sweeps and recovery of Σ, with an inner iteration at order one | `:blocktridiag` |
 
-For **unbounded** feedback, an experimental alternative eliminates the gains
-inside the oracle. Use a converged reduced cost-to-go solution as the guess.
+**Explicit gains.** Pass a covariance solution or `L_guess` of size
+`(nu,nx,N-1)`. Bounds `L_lb` and `L_ub` have size `(nu,nx)`. Without a gain
+guess, the solver samples a Riccati solution at the control midpoints.
+Order one adds a correction from the process covariance adjoint.
 
-```julia
-sc = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
-L, Σ = feedback_gain_cov(sc)
-gain = sc.nlp.L(sc.tf / 2)
-```
+**Eliminated gains.** Start from a converged cost-to-go solution.
+At order one, even an objective evaluation needs the
+[inner iteration](@ref "Eliminating unconstrained feedback").
+`varying.L` contains midpoint samples. Use `varying.nlp.L(t)` for simulation
+to preserve the variation used in the objective and covariance.
+For either policy, `feedback_gain_cov` returns the gains and the estimate
+covariance. The latter starts at zero.
 
-With `noise_order=1` (multiplicative noise), eliminating the gains requires
-an inner iteration even when the line search requests only the objective.
-The [moment adjoints](@ref "Eliminating unconstrained feedback") determine
-the corrections for the next pair of Riccati sweeps. With `noise_order=0`,
-one pair suffices. Explicit gains use forward covariance propagation at
-both orders.
-
-The oracle freezes the nominal coefficients over each interval and lets the
-feedback vary in time. `sc.L` contains one midpoint sample per interval.
-The objective and Σ describe the varying policy. For simulation use
-`sc.nlp.L(t)` to preserve the within-interval variation. Check terminal
-covariance as well as cost when feedback varies rapidly. To test finer
-moment resolution, solve again with `substeps=2 .* diff(sc.nlp.nodes)`.
-For a held gain, gain bounds or an explicit `L_guess`, use
-`gain_policy=:explicit`.
-
-When a converged reduced solution already satisfies the new nominal
-constraints to within `sqrt(tol)`, a covariance solve preserves that
-start with a small bound push and barrier. Explicit feedback uses MadNLP's regular
-line search with `max_soc=0`, `obj_max_inc=-1` and `delta=1e-4` to
-limit objective jumps as feasibility improves. These are starting
-and line search options. The KKT stopping tolerance stays unchanged.
-Explicit settings override the defaults. Use `warm_start=false` to
-disable this automatic treatment.
+When a transferred reduced solution satisfies the new nominal constraints
+within `sqrt(tol)`, the solver uses a small bound push and barrier.
+Explicit feedback also sets `max_soc=0`, `obj_max_inc=-1` and `delta=1e-4`
+to limit objective jumps. Explicit options take precedence. Set
+`warm_start=false` to disable this treatment. The KKT tolerance stays unchanged.
 
 #### Choosing the reduced Hessian
 
-SOOC and SOFFC compute the gradient by reversing the discrete moment
-integration. Perturbing a control can change the moments many intervals
-later. The two Hessian choices differ in how they account for this coupling.
+Both options use the same gradient. Det always uses the exact nominal
+Lagrangian Hessian. For stochastic problems the choice concerns how to
+account for curvature across intervals.
 
-- **`hessian=:approx`** combines the exact nominal Hessian with local
-  stochastic curvature and positive SR1 updates. Local terms include
-  derivatives of control-dependent diffusion and nonlinear control maps.
-  The SR1 history length `memory` defaults to 6. Set `memory=0` to keep
-  only the local and nominal terms.
-- **`hessian=:exact`** differentiates the moment and adjoint recursions
-  to compute Hessian–vector products across the horizon. For each Newton
-  step, projected conjugate gradients use the sparse local KKT factorization
-  as a preconditioner. The solver never assembles a dense trajectory Hessian.
-
-SOOC defaults to exact products. They can help when the dynamics are
-feasible but stationarity improves slowly. SOFFC defaults to the SR1
-approximation. Exact products are experimental for `:cost_to_go`.
-Both gain policies in `:covariance` require `:approx`.
+- **`:approx`** adds [local stochastic curvature](@ref "Reduced midpoint control curvature")
+  and positive SR1 updates to the nominal Hessian. The history holds six
+  updates by default. Use `memory=0` to retain only the nominal and local terms.
+- **`:exact`** differentiates the moment and adjoint recursions for
+  [Hessian–vector products](@ref "Exact reduced Hessian products").
+  Projected conjugate gradients use the sparse local KKT factorization
+  as a preconditioner. This option is experimental for cost-to-go SOFFC.
 
 ```julia
-s = solve(sooc; method=:reduced_kkt, hessian=:approx)
-sfb = solve(soffc; method=:reduced_kkt, hessian=:exact)  # cost-to-go
+open_approx = solve(sooc; method=:reduced_kkt, hessian=:approx)
+feedback_exact = solve(soffc; method=:reduced_kkt, hessian=:exact)  # cost-to-go
 ```
 
-Exact products cost more per iteration. Compare elapsed time as well as
-iteration counts. The Krylov solve can fall back to the local KKT step
-on nonpositive curvature or after 60 iterations. If an exact local
-derivative fails numerically, the solver uses the nominal Hessian and
-local stochastic curvature for that evaluation. MadNLP retains its
-barrier, line search and stopping criteria.
+Compare wall time and seconds per iteration alongside the iteration count.
+The Krylov solve can fall back to the local KKT step on nonpositive
+curvature or after 60 iterations. A numerical failure in the local
+derivative triggers nominal and local stochastic curvature for that evaluation.
 
 #### Moment integration and threading
 
-For cost-to-go and covariance with eliminated gains, the reduced solver
-can run the forward and backward Riccati sweeps concurrently, then do the
-same for their adjoints. Each sweep keeps its time order. Small problems
-and single-threaded sessions run each pair sequentially. For timing
-comparisons, try `julia -t4` and `LinearAlgebra.BLAS.set_num_threads(1)`
-to avoid nested BLAS parallelism. The solver leaves BLAS settings unchanged.
+The [subdivision rule](@ref "Substeps and free time") fixes the moment
+grid when the model is built. To compare the same objective, reuse the
+engine with `resolve!` or pass the same `substeps` vector to both solves.
+Rebuild after large parameter changes to reselect the grid. For a refinement
+check, solve with `substeps=2 .* diff(s.nlp.nodes)` and compare terminal
+covariance as well as cost.
 
-For the high-dimensional arm benchmarks, reduced covariance can fail
-to converge. The explicit oracle rejects trial steps with indefinite P or
-Σ beyond roundoff. For Riccati feedback, strong multiplicative noise can
-prevent the inner iteration from converging. When the stochastic objective
-changes substantially on transfer, try `warm_start=false` to let the initial
-iterate move away from its old active bounds. Check solver status and
-`psd_report(sol)` before using a solution.
+Use `linear_solver=:auto` for the reduced method. It selects `:blocktridiag`
+except for explicit gains. The solver exploits stage-local variables for
+fixed-time lifted dynamics and retains neighboring couplings for endpoint
+averaging and free time. Both factorizations can retry with a sparse
+solver on bad pivots or excessive backward error. To compare with `:mumps`,
+use the same grid and guess. `:sweeps` applies only to full KKT.
 
-The raw MadNLP multipliers belong to the nominal constraints.
-The moment adjoints are the multipliers of the eliminated discrete
-moment equations. The oracle computes them internally. `autoscale` and moment
-guesses have no effect on the eliminated variables. Keep `nlp_scaling=false`.
+For timing, try `julia -t4` with `LinearAlgebra.BLAS.set_num_threads(1)`
+to avoid nested parallelism. The solver leaves BLAS settings unchanged.
+See [Reduced CPU callbacks](@ref) for when the sweeps run concurrently.
 
-Leave `linear_solver=:auto` for the reduced method. It selects the base
-factorization from the nominal dynamics and the feedback variables.
+High-dimensional arm problems can fail to converge. Explicit gains reject
+trials with indefinite P or Σ beyond roundoff. Strong multiplicative noise
+can prevent the eliminated iteration from converging. Try `warm_start=false`
+when a transfer substantially changes the stochastic cost. Always check
+the solver status and `psd_report(s)`.
 
-| Reduced formulation | Base solver |
-|---|---|
-| Det, SOOC or cost-to-go, fixed or free final time | `:blocktridiag` |
-| Fixed-time covariance with eliminated gains | `:blocktridiag` |
-| Fixed-time covariance with explicit gains | `:mumps` |
-
-For fixed-time lifted dynamics, the midpoint state is
-`x_right - h*xdot/2`. This keeps nonlinear terms local to one stage.
-The specialized solver eliminates stage-local variables before factoring
-the chain of states and dynamics multipliers.
-
-Endpoint averaging and free final time use a more general block
-factorization. It keeps all couplings between neighboring stages and
-groups the initial clock with the first stage. Both block solvers fall
-back to a sparse factorization if a stage pivot fails or a solve has
-excessive backward error. With SR1, the general block factorization solves
-the update columns together and checks each column's backward error.
-Repeated solves reuse the small Woodbury factorization.
-
-For a compatible layout, compare `:auto` with `linear_solver=:mumps` on
-the same grid and initial guess. Dense stage costs depend on the block
-width, while sparse factorization costs depend on fill-in. State dimension
-alone does not determine which is faster. The `:sweeps` solver applies
-only to full KKT.
-
-`Engine`, `build_solver` and `solve` accept the same `method` keyword.
-Pass it consistently when supplying an engine. The returned solution
-supports `warm_state`, `update_params!`, `update_boundary!` and
-`resolve!(s.engine)`. Reuse a warm state only with the same method,
-formulation, gain policy, dimensions and grid. To transfer a nominal trajectory across
-methods, use `guess=s`. The reduced method currently requires Float64,
-host evaluation and a fixed horizon for covariance. Use the full method for devices.
+Use the same `method` with `Engine`, `build_solver` and `solve`.
+Reuse `warm_state` only with matching method, formulation, gain policy,
+dimensions and grid. Use `guess=s` to transfer a trajectory across methods.
+For parameter and boundary updates, see [Re-solving without rebuilding](@ref).
 
 ## Reading the answer
 

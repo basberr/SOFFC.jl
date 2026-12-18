@@ -35,7 +35,7 @@ end
 function policy_stage(c,k)
     n,m = size(c.B)
     ny = size(c.C,1)
-    maps = cov_stage(c,k).maps
+    maps = noise_storage(c,k)
     # Structural zeros can be skipped even in the derivative. Never infer
     # sparsity from zero values at a particular control.
     active(i) = searchsortedlast(k.idx,k.edges[i+1]) > searchsortedlast(k.idx,k.edges[i])
@@ -50,42 +50,39 @@ end
 
 function policy_setup!(policy,w,k,e,x)
     r = w.r
-    copyto!(r.terminal,1,x,first(first(ranges(e,e.M))),e.nx)
-    r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
+    refresh_terminal!(r,e,x)
     moment_chunks!(w) do t,work
         for i in t:length(w.chunk):e.M
-            a = r.grid.edge[i]
             s = policy.stages[i]
-            refresh_stage!(r.z[i],e,x,i)
-            refresh_node!(r.nodes[a],work,k,r.z[i],r.dt[a];regulator=false)
-            c = r.nodes[a].c
+            c = refresh_interval!(r,e,k,x,i,work;regulator=false)
             k.cross || fill!(c.N,0.)
             noise_maps!(s.maps,k,c,r.z[i],work)
-            V,W,Q,R,N = s.base
-            copyto!(V,c.V)
-            mul!(W,c.H,c.H')
+            W, Y, Q, R, Nc = s.base
+            copyto!(W,c.V)
+            mul!(Y,c.H,c.H')
             copyto!(Q,c.Q)
             copyto!(R,c.R)
-            copyto!(N,c.N)
+            copyto!(Nc,c.N)
         end
     end
 end
 
 function policy_update!(node,s,step,h,work)
     c = node.c
-    V,W,Q,R,N = s.base
-    dV,dW,dQ,dR,dN = step.delta
-    c.V .= V .+ dV
-    work.sensor .= W .+ dW
-    c.Q .= Q .+ dQ
-    c.R .= R .+ dR
-    c.N .= N .+ dN
+    W, Y, Q, R, Nc = s.base
+    ΔW, ΔY, ΔQ, ΔR, ΔNc = step.delta
+    c.V .= W .+ ΔW
+    work.sensor .= Y .+ ΔY
+    c.Q .= Q .+ ΔQ
+    c.R .= R .+ ΔR
+    c.N .= Nc .+ ΔNc
     ldiv!(cholesky!(Symmetric(work.sensor)),copyto!(c.WC,c.C))
     mul!(c.D,c.C',c.WC)
     F = cholesky!(Symmetric(copyto!(step.fac,c.R)))
     ldiv!(F,transpose!(work.BT,c.B))
     transpose!(c.BR,work.BT)
     mul!(c.L,c.BR,c.B')
+    # Complete the square with Z = R⁻¹ Ncᵀ stored in step.K.
     ldiv!(F,transpose!(step.K,c.N))
     mul!(copyto!(c.Ac,c.A),c.B,step.K,-1.,1.)
     mul!(copyto!(c.Qc,c.Q),c.N,step.K,-1.,1.)
@@ -105,86 +102,90 @@ function policy_flows!(policy,w)
     end
 end
 
-function policy_target!(s,step,c,work,h)
-    a,d,v,l,q = work.adj
-    V,W,Q,R,N = step.target
-    X,T,U,K = s.X,s.T,s.U,step.K
-    # q/h, X/h and r/h are the state, state-control and control
-    # covariance blocks. v/h and price/h value the two noise sources.
-    r = work.blocks[8]
-    mul!(r,mul!(work.BT,c.BR',l),c.BR,-1.,0.)
-    mul!(work.BT,c.B',work.crossA)
-    mul!(work.BT,c.N',work.crossQ,1.,1.)
-    ldiv!(Cholesky(step.fac,'U',0),work.BT)
-    mul!(X,work.crossQ,K',-1.,0.)
+# The noise correction and its derivative both need the two block columns
+# of [Gx Gu] * [ΓQ X; Xᵀ ΓR]. Skip structurally zero channels in both passes.
+function noise_moments!(s,j,hasx,hasu,q,r)
+    gx,gu = s.maps.gx[j],s.maps.gu[j]
+    if hasx
+        mul!(s.T,gx,q)
+        hasu && mul!(s.T,gu,s.X',1.,1.)
+    end
+    if hasu
+        mul!(s.U,gu,r)
+        hasx && mul!(s.U,gx,s.X,1.,1.)
+    end
+    gx,gu
+end
+
+function policy_target!(s, step, c, work, h)
+    _, ΓD, ΓW, ΓDu, ΓQ = work.adj
+    ΔW, ΔY, ΔQ, ΔR, ΔNc = step.target
+    X, T, U, K = s.X, s.T, s.U, step.K
+    # ΓQ/h, X/h and ΓR/h are the state, state-control and control
+    # covariance blocks. ΓW/h and ΓY/h value the two noise sources.
+    ΓR, ΓY = work.blocks[8], s.price
+    mul!(ΓR, mul!(work.BT, c.BR', ΓDu), c.BR, -1., 0.)
+    mul!(work.BT, c.B', work.crossA)
+    mul!(work.BT, c.N', work.crossQ, 1., 1.)
+    ldiv!(Cholesky(step.fac, 'U', 0), work.BT)
+    mul!(X, work.crossQ, K', -1., 0.)
     X .-= work.BT'
     X .*= 0.5
-    mul!(r,work.BT,K',1.,1.)
-    sym!(r)
-    mul!(s.price,mul!(work.blocks[5],c.WC,d),c.WC',-1.,0.)
-    foreach(D->fill!(D,0.),step.target)
-    for (j,hasx,hasu) in s.channels
-        gx,gu = s.maps.gx[j],s.maps.gu[j]
+    mul!(ΓR, work.BT, K', 1., 1.)
+    sym!(ΓR)
+    mul!(ΓY, mul!(work.blocks[5], c.WC, ΓD), c.WC', -1., 0.)
+    # With F = [Gx Gu], add F Cov Fᵀ to ΔW and Fᵀ ΓW F / h to the
+    # joint cost weight. Both updates divide by h in the final loop.
+    foreach(D->fill!(D, 0.), step.target)
+    for (j, hasx, hasu) in s.channels
+        gx, gu = noise_moments!(s, j, hasx, hasu, ΓQ, ΓR)
         if hasx
-            mul!(T,gx,q)
-            hasu && mul!(T,gu,X',1.,1.)
-            mul!(V,T,gx',1.,1.)
-            mul!(Q,gx',mul!(T,v,gx),1.,1.)
+            mul!(ΔW, T, gx', 1., 1.)
+            mul!(ΔQ, gx', mul!(T, ΓW, gx), 1., 1.)
         end
         if hasu
-            mul!(U,gu,r)
-            hasx && mul!(U,gx,X,1.,1.)
-            mul!(V,U,gu',1.,1.)
-            mul!(U,v,gu)
-            mul!(R,gu',U,1.,1.)
-            hasx && mul!(N,gx',U,1.,1.)
+            mul!(ΔW, U, gu', 1., 1.)
+            mul!(U, ΓW, gu)
+            mul!(ΔR, gu', U, 1., 1.)
+            hasx && mul!(ΔNc, gx', U, 1., 1.)
         end
     end
     for j in s.sensors
         hx = s.maps.hx[j]
-        mul!(W,mul!(s.sensor,hx,q),hx',1.,1.)
-        mul!(Q,hx',mul!(s.sensor,s.price,hx),1.,1.)
+        mul!(ΔY, mul!(s.sensor, hx, ΓQ), hx', 1., 1.)
+        mul!(ΔQ, hx', mul!(s.sensor, ΓY, hx), 1., 1.)
     end
     for D in step.target
         D ./= h
-        D === N || sym!(D)
+        D === ΔNc || sym!(D)
     end
     # Subtract the pairing counted in both the noise and weight shifts.
-    dot(v,step.delta[1])+dot(s.price,step.delta[2])
+    dot(ΓW, step.delta[1])+dot(ΓY, step.delta[2])
 end
 
-function policy_pullback!(out,Hu,s,step,k,c,z,work,h)
-    a,d,v,l,q = work.adj
-    b = work.blocks
-    T,U,X = s.T,s.U,s.X
-    copyto!(b[2],a)
-    mul!(b[3],l,c.BR,2.,0.)
-    mul!(b[3],work.crossA,step.K',-1.,1.)
-    mul!(b[4],v,c.G,2.,0.)
-    mul!(b[5],c.WC,d,2.,0.)
-    mul!(b[6],s.price,c.H,2.,0.)
-    copyto!(b[7],q)
-    k.cross && (b[9] .= 2 .* X)
+function policy_pullback!(out, Hu, s, step, k, c, z, work, h)
+    ΓA, ΓD, ΓW, ΓDu, ΓQ = work.adj
+    b, ΓY = work.blocks, s.price
+    copyto!(b[2], ΓA)
+    mul!(b[3], ΓDu, c.BR, 2., 0.)
+    mul!(b[3], work.crossA, step.K', -1., 1.)
+    mul!(b[4], ΓW, c.G, 2., 0.)
+    mul!(b[5], c.WC, ΓD, 2., 0.)
+    mul!(b[6], ΓY, c.H, 2., 0.)
+    copyto!(b[7], ΓQ)
+    k.cross && (b[9] .= 2 .* s.X)
     o = s.maps.offset
     nw = length(s.maps.gx)
-    for (j,hasx,hasu) in s.channels
-        gx,gu = s.maps.gx[j],s.maps.gu[j]
-        if hasx
-            mul!(T,gx,q)
-            hasu && mul!(T,gu,X',1.,1.)
-            mul!(b[o+j],v,T,2/h,0.)
-        end
-        if hasu
-            mul!(U,gu,b[8])
-            hasx && mul!(U,gx,X,1.,1.)
-            mul!(b[o+nw+j],v,U,2/h,0.)
-        end
+    for (j, hasx, hasu) in s.channels
+        noise_moments!(s, j, hasx, hasu, ΓQ, b[8])
+        hasx && mul!(b[o+j], ΓW, s.T, 2/h, 0.)
+        hasu && mul!(b[o+nw+j], ΓW, s.U, 2/h, 0.)
     end
     for j in s.sensors
-        mul!(b[o+2nw+j],s.price,mul!(s.sensor,s.maps.hx[j],q),2/h,0.)
+        mul!(b[o+2nw+j], ΓY, mul!(s.sensor, s.maps.hx[j], ΓQ), 2/h, 0.)
     end
-    cov_pullback!(out,k,c,z,s.maps,work,s.channels)
-    control_curvature!(Hu,work,k,c,z)
+    cov_pullback!(out, k, c, z, s.maps, work, s.channels)
+    control_curvature!(Hu, work, k, c, z)
 end
 
 function policy_solve!(policy,w,e,k,v,Hu)
@@ -216,7 +217,7 @@ function policy_weights!(policy,w,k,Hu,tol)
             s = policy.stages[i]
             fill!(w.grads[i],0.)
             fill!(Hu[i],0.)
-            for j in r.grid.edge[i]:r.grid.edge[i+1]-1
+            for j in interval_steps(r,i)
                 step = policy.steps[j]
                 c,h = r.nodes[j].c,r.dt[j]
                 fill!(work.raw,0.)
@@ -250,12 +251,12 @@ function policy_iterate!(policy,w,e,k,v,Hu)
         policy_flows!(policy,w) || return Inf
         value = propagate!(w)
         isfinite(value) || return Inf
-        b = adjoints!(w)
+        ΛS = adjoints!(w)
         err = policy_weights!(policy,w,k,Hu,tol)
         policy.stats[] = (iter,err)
         isfinite(err) || return Inf
         if err < tol
-            policy.terminal .= b .+ r.P[end]
+            policy.terminal .= ΛS .+ r.P[end]
             return value-sum(policy.correction)
         end
         for step in policy.steps, (D,E) in zip(step.delta,step.target)

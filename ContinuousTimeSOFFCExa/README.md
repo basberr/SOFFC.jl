@@ -14,7 +14,7 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
   - `SOOCProblem`: Stochastic Optimal Open-Loop Control (covariance propagation via Lyapunov dynamics).
   - `SOFFCProblem` uses a nominal control and feedback on a Kalman-filtered estimate. The feedback gain comes from a regulator Riccati equation or is optimized directly in the covariance formulation.
 - **Block structure.** The default full KKT method has a block-diagonal Lagrangian Hessian by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
-- **Reduced KKT method.** On the CPU, `method=:reduced_kkt` uses implicit midpoint for Det, SOOC and SOFFC. Det has an exact Hessian. Both stochastic models integrate moments inside the objective and use discrete adjoints. SOOC defaults to `hessian=:exact` with Newton–Krylov products. SOFFC defaults to `hessian=:approx` with SR1 updates. Exact products are experimental for cost-to-go SOFFC. See the [user guide](docs/src/guide.md#full-and-reduced-kkt-systems).
+- **Reduced KKT method.** On the CPU, `method=:reduced_kkt` uses implicit midpoint for Det, SOOC and SOFFC. Stochastic problems integrate the moments inside the objective and use [discrete adjoints for the gradient](docs/src/formulation.md#how-the-adjoints-give-the-gradient).
 - **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. [Linear solver options](docs/src/backends.md)
 - **Scaling and terminal weights.** The standard Float64 CPU solve for SOOC and SOFFC selects sweeps and scales the moments automatically. Terminal cost weights can depend on the state.
 - **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
@@ -80,11 +80,16 @@ P_final = sooc.nlp.P(sooc.tf)  # open-loop state covariance
 gain = soffc.nlp.L(soffc.tf / 2)
 ```
 
-Det and SOOC use `:blocktridiag` by default for fixed and free final time.
-See the [worked example](docs/src/guide.md#det-and-sooc-on-a-scalar-system)
-for a covariance and objective that can be checked by hand.
+These solves use `:blocktridiag` for fixed and free final time. Det and SOOC
+default to exact curvature and SOFFC to SR1. See the [solver guide](docs/src/guide.md#full-and-reduced-kkt-systems)
+for feedback options, Hessian choices and sampling the results.
 
 ## Documentation
+
+To follow the reduced gradient in the source, start with the
+[Padé step and adjoints](docs/src/formulation.md#how-the-cost-is-evaluated).
+The [kernel notation table](docs/src/internals.md#reading-the-reduced-kernels)
+maps each matrix to its Julia name and workspace field.
 
 From this directory, build the documentation on Julia 1.12 or later with [Documenter.jl](https://documenter.juliadocs.org).
 
