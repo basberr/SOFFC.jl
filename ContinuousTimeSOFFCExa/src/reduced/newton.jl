@@ -108,7 +108,7 @@ function moment_blocks!(nk,a,x,cache)
                 end
                 u.coeff.adjoint .+= t.raw
             end
-            coefficient_hessian!(b.D,nk.cols,k,u.coeff,z)
+            add_contracted!(b.D, k.contract, z, u.coeff.adjoint, u.coeff.values)
             sym!(b.D)
         end
     end

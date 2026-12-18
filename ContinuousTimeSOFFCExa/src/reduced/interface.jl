@@ -59,7 +59,7 @@ end
 
 function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
-        cache_dir=DEFAULT_CACHE_DIR,use_cache=true)
+        cache_dir=DEFAULT_CACHE_DIR,use_cache=true,exact=false)
     g = isnothing(guess) ? (;) : _guess_from(e.nominal,guess)
     x_guess === nothing && (x_guess = get(g,:x_guess,nothing))
     u_guess === nothing && (u_guess = get(g,:u_guess,nothing))
@@ -68,7 +68,7 @@ function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_gues
     end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
     Midpoint.problem(e.prob; nominal_engine=e.nominal, gain_policy=e.gain_policy, x_guess,u_guess,L_guess,tf_guess,
-        L_lb,L_ub,substeps,use_cache,cache_dir,P0=e.P0)
+        L_lb,L_ub,substeps,use_cache,cache_dir,exact,P0=e.P0)
 end
 
 # Only build_solver installs the cross-interval products or SR1 updates.
@@ -97,7 +97,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,warm=nothing,warm_start=nothing,
         mu_init=nothing,tol=1e-8,autoscale=false,nlp_scaling=false,
-        discretization=:implicit_midpoint,kwargs...)
+        discretization=:implicit_midpoint,hessian=nothing,kwargs...)
     discretization === :implicit_midpoint || throw(ArgumentError("reduced KKT requires :implicit_midpoint"))
     nlp_scaling && throw(ArgumentError("reduced KKT requires nlp_scaling=false"))
     for (name,g) in (("P_guess",P_guess),("S_guess",S_guess),("Σ_guess",Σ_guess))
@@ -115,7 +115,10 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     end
     # autoscale applies to explicit moments only. Accept it for shared option sets.
     tf_guess = isnothing(warm) || e.nominal.oclk == 0 ? nothing : warm.x[e.nominal.oclk+1]
-    a = _reduced_model(e;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub,substeps,use_cache,cache_dir)
+    # Only the Newton solver needs the full contracted coefficient Hessian.
+    hessian = something(hessian, e.prob isa SOFFCProblem ? :approx : :exact)
+    exact = hessian === :exact && !_covariance(e.prob)
+    a = _reduced_model(e;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub,substeps,use_cache,cache_dir,exact)
     isnothing(warm) || copyto!(a.meta.x0,warm.x)
     tol = something(tol,1e-8)
     # Preserve a feasible midpoint trajectory on transfer. For a nearly
@@ -131,7 +134,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     end
     merge!(opts,Dict{Symbol,Any}(kwargs))
     isnothing(warm) || (opts[:dual_initialized]=true)
-    ca = Midpoint.solver_model(a;tol,opts...)
+    ca = Midpoint.solver_model(a;tol,hessian,opts...)
     e.cache[] = ca
     ca.solver
 end

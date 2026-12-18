@@ -390,13 +390,29 @@ moment gradient. The calculation splits into two parts.
 
 1. Once per Hessian evaluation, differentiate each step with its incoming
    moments and outgoing adjoints held fixed. The resulting local blocks
-   enter the sparse KKT matrix. Substeps share the interval coefficients,
-   so the solver sums their adjoints before applying ForwardDiff to the
-   generated sparse Jacobian. The matrix solves use Float64 tangents.
+   enter the sparse KKT matrix. The matrix solves use Float64 tangents.
 2. For each Krylov direction, propagate the incoming moment perturbations
    through the linearized steps, then differentiate the adjoint sweeps.
    This supplies the coupling omitted by holding the incoming data fixed.
    MadNLP uses the same product for iterative refinement.
+
+For the first part, let `z` contain the active midpoint variables and
+`cᵣ(z)` a raw descriptor coefficient. All substeps in an interval share
+these coefficients. Sum their adjoints into `Γ` before evaluating the
+coefficient contribution to the local block.
+
+```math
+H_{\rm coeff}=\nabla_z^2\left(\sum_r \Gamma_r c_r(z)\right)
+             =\sum_r \Gamma_r\nabla_z^2 c_r(z).
+```
+
+Here `Γ` is held fixed. The variation of the adjoints is accounted for
+separately. At trace time, `contracted_hessian` uses Symbolics to combine
+the weighted terms by lower-triangular entry. At evaluation time,
+`add_contracted!` evaluates that triangle once and adds both halves to
+the symmetric block. The same calculation applies to a variable terminal
+weight with `ΓQf` at the endpoint. The exact and approximate solvers
+cache separate traces so SR1 skips this extra symbolic work.
 
 SOOC propagates a covariance perturbation forward and its adjoint
 perturbation backward. Cost-to-go SOFFC also differentiates the backward

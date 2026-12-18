@@ -33,6 +33,7 @@ function workspace(e,k,P0,weight,counts)
     r = (;allP,allS,P=allP[grid.edge],S=k.openloop ? nothing : allS[grid.edge],
         U=[lu_storage(n) for _ in 1:(k.openloop ? e.M : N)],V=[lu_storage(n) for _ in 1:ns],
         nodes,z,dt=grid.dt[parent],grid,
+        terminal_hess=zeros(weight isa AbstractMatrix || isnothing(weight.contract) ? 0 : length(weight.contract.rows)),
         terminal_nz=zeros(weight isa AbstractMatrix ? 0 : length(weight.rows)),
         terminal=[zeros(n);e.prob.data.T;par],weight)
     # Parallel chunks own disjoint scratch, even when tasks migrate.

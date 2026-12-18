@@ -1,15 +1,9 @@
-# Only the generated sparse coefficient Jacobians see dual numbers.
-# All matrix factorizations and products stay in Float64.
-const FD = CT.ForwardDiff
-const Direction = FD.Dual{Nothing,Float64,1}
-
 function coefficient_work(a,cols)
     k = a.k
     raw = zeros(k.edges[end])
     blocks = [reshape(view(raw,k.edges[t]+1:k.edges[t+1]),k.sizes[t]) for t in eachindex(k.sizes)]
     ids = [findall(==(c),k.cols) for c in cols]
-    (;raw,blocks,ids,rows=k.idx[k.rows],out=Vector{Direction}(undef,length(k.rows)),
-      z=Vector{Direction}(undef,length(first(a.w.r.z))),adjoint=similar(raw))
+    (;raw,blocks,ids,rows=k.idx[k.rows],adjoint=similar(raw),values=zeros(length(k.contract.rows)))
 end
 
 function coefficient_direction!(u,t,j)
@@ -20,35 +14,26 @@ function coefficient_direction!(u,t,j)
     u.blocks
 end
 
-# Contract the second derivative of each raw coefficient with its adjoint.
-function coefficient_hessian!(H,cols,k,u,z)
-    u.z .= FD.Dual{Nothing}.(z,0.)
-    for (j,col) in enumerate(cols)
-        u.z[col] = FD.Dual{Nothing}(z[col],1.)
-        k.jac!(u.out,u.z)
-        for l in eachindex(cols), m in u.ids[l]
-            H[l,j] += FD.partials(u.out[m])[1]*u.adjoint[u.rows[m]]
-        end
-        u.z[col] = FD.Dual{Nothing}(z[col],0.)
+# Add ∑ᵣ Γᵣ ∇²cᵣ(z) from the generated lower triangle.
+function add_contracted!(H, contract, z, Γ, values)
+    isempty(values) && return
+    contract.eval!(values, z, Γ)
+    for t in eachindex(values)
+        i, j = contract.rows[t], contract.cols[t]
+        H[i,j] += values[t]
+        i == j || (H[j,i] += values[t])
     end
 end
 
-function terminal_block!(b,J,r,weight)
-    z = FD.Dual{Nothing}.(r.terminal,0.)
-    nz = similar(z,length(r.terminal_nz))
+function terminal_block!(b,J,r,ΓQf)
+    weight, nz = r.weight, r.terminal_nz
+    weight.jac!(nz,r.terminal)
     fill!(J,0.)
-    fill!(b.D,0.)
-    for j in eachindex(b.dg)
-        z[j] = FD.Dual{Nothing}(r.terminal[j],1.)
-        r.weight.jac!(nz,z)
-        for l in eachindex(nz)
-            row,c = r.weight.rows[l],r.weight.cols[l]
-            j == 1 && (J[row,c] += FD.value(nz[l]))
-            b.D[c,j] += FD.partials(nz[l])[1]*weight[row]
-        end
-        z[j] = FD.Dual{Nothing}(r.terminal[j],0.)
+    for l in eachindex(nz)
+        J[weight.rows[l],weight.cols[l]] += nz[l]
     end
-    sym!(b.D)
+    fill!(b.D,0.)
+    add_contracted!(b.D, weight.contract, r.terminal, vec(ΓQf), r.terminal_hess)
 end
 
 function open_work(a,cols)

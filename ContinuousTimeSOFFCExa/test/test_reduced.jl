@@ -41,16 +41,20 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
     p = build_soffc(21)
     @testset "Midpoint traces predating SOOC" begin
         mp = ct.Midpoint
-        key = merge(ct.compute_cache_key(p),(;midpoint=mp.trace_version,lifted=true))
+        key = merge(ct.compute_cache_key(p),(;midpoint=mp.trace_version,lifted=true,exact=false))
         old = Base.structdiff(mp.coefficient_expr(p,true),(;openloop=nothing))
         mktempdir() do cache_dir
             ct.save_cached_node_ast(p,(old,mp.terminal_expr(p));key,cache_dir)
             delete!(mp.traces,key)
-            disk = mp.problem(p;cache_dir)
-            session = mp.problem(p;cache_dir)
+            disk = mp.problem(p;cache_dir,exact=false)
+            session = mp.problem(p;cache_dir,exact=false)
             @test !disk.k.openloop && !session.k.openloop
             @test disk.k.values! === session.k.values!
             @test isfinite(session.cb.obj(session.meta.x0))
+            @test isnothing(session.k.contract)
+            exact = mp.problem(p;cache_dir,exact=true)
+            @test !isnothing(exact.k.contract)
+            @test isnothing(mp.problem(p;cache_dir,exact=false).k.contract)
             @test mp.problem(build_sooc(21);use_cache=false).k.openloop
         end
     end
@@ -610,6 +614,20 @@ end
         for model in (SOOCProblem(data,drift,G,cost,phi;mass_matrix=M_plant),fb)
             problem = mp.problem(model;substeps=[1+isodd(i) for i in 1:10])
             exact,_,nk = mp.newton_callbacks(problem)
+            # Hold the weights fixed and differentiate the scalar contraction
+            # independently, including mixed state, control and clock entries.
+            k = problem.k
+            z = problem.w.r.z[1] .+ 0.02randn(rng,length(problem.w.r.z[1]))
+            Γ = randn(rng,k.edges[end])
+            frozen = function (x)
+                raw = zeros(eltype(x),length(Γ))
+                k.values!(view(raw,k.idx),x)
+                dot(Γ,raw)
+            end
+            H = zeros(length(nk.cols),length(nk.cols))
+            mp.add_contracted!(H,k.contract,z,Γ,zeros(length(k.contract.rows)))
+            @test H ≈ ct.ForwardDiff.hessian(frozen,z)[nk.cols,nk.cols] rtol=1e-11
+            @test issymmetric(H)
             local_product = sparse_product(exact)
             @test nk.ready
             hv = mp.coupling!(local_product,nk,d)

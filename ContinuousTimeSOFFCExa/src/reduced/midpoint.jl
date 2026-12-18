@@ -18,9 +18,18 @@ include("secant.jl")
 include("linear_controls.jl")
 include("replay.jl")
 
+# Hold Γ fixed. The variation of Γ belongs to the tangent and adjoint
+# sweeps. Accumulate ∇²(Γᵀc) row by row to avoid tracing a large sum.
+function contracted_hessian(c, vars, z)
+    Γ = Sy.variables(:Γ, 1:length(c))
+    rows, cols, values = CT._rowwise_hessian(c, vars, Γ)
+    expr = isempty(values) ? nothing : CT._emit_expr(:iip, values, z, Γ)
+    (;rows, cols, expr)
+end
+
 # Generate only the nonzeros of the raw descriptor coefficients and their
 # Jacobian. Differentiate the small matrix solves separately, in reverse.
-function coefficient_expr(p, lifted)
+function coefficient_expr(p, lifted, exact=false)
     d = p.data
     n, m = d.nx, d.nu
     free = CT._free_time(d)
@@ -91,7 +100,9 @@ function coefficient_expr(p, lifted)
     keep = findall(t -> t[2] >= t[3],entries)
     curvature = entries[keep]
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
-    (; sizes,edges,idx,rows,cols,nv,curvature,hess,cross=CT._cross_terms(p),noise=CT._noise1(p),
+    # Use the same compressed coordinate order as NewtonKrylov.
+    contract = exact ? contracted_hessian(raw, vars[sort!(unique(cols))], z) : nothing
+    (; sizes,edges,idx,rows,cols,nv,curvature,hess,contract,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
@@ -102,7 +113,7 @@ function ranges(e,i)
 end
 # The terminal weight affects both the terminal trace and the entire
 # backward Riccati sweep. Use the actual endpoint, never the midpoint.
-function terminal_expr(p)
+function terminal_expr(p, exact=false)
     fixed = CT._qf_const(p)
     fixed === nothing || return fixed
     d = p.data
@@ -113,7 +124,8 @@ function terminal_expr(p)
     Q = CT._qf_sym(p,x,tf,CT._with_tf(d,par,tf))
     vars = CT._free_time(d) ? z[1:d.nx+1] : x
     rows,cols,j = findnz(Sy.sparsejacobian(vec(Q),vars))
-    (;rows,cols,val=CT._emit_expr(:iip,vec(Q),z),jac=CT._emit_expr(:iip,j,z))
+    contract = exact ? contracted_hessian(vec(Q), vars, z) : nothing
+    (;rows,cols,contract,val=CT._emit_expr(:iip,vec(Q),z),jac=CT._emit_expr(:iip,j,z))
 end
 
 # Keep each generated function's identity out of the Riccati workspace
@@ -122,27 +134,30 @@ struct CoefficientKernel
     f::Function
 end
 (k::CoefficientKernel)(out,z) = (k.f(out,z); nothing)
+(k::CoefficientKernel)(out,z,Γ) = (k.f(out,z,Γ); nothing)
 kernel(expr) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf))
 
 materialize(a::AbstractMatrix) = a
 function materialize(a)
-    data = Base.structdiff(a,(;val=nothing,jac=nothing,hess=nothing))
-    merge(data,(;values! = kernel(a.val), jac! = kernel(a.jac),
+    data = Base.structdiff(a,(;val=nothing,jac=nothing,hess=nothing,contract=nothing))
+    c = a.contract
+    contract = isnothing(c) ? nothing : (;c.rows, c.cols, eval! = kernel(c.expr))
+    merge(data,(;contract, values! = kernel(a.val), jac! = kernel(a.jac),
                  hess! = kernel(get(a,:hess,nothing))))
 end
 # Formulation flags belong to the live problem, including on cache hits.
 kernel_for(p,k) = merge(k,(;openloop=p isa CT.SOOCProblem,covariance=CT._covariance(p)))
-trace_coefficients(p, lifted) = kernel_for(p,materialize(coefficient_expr(p,lifted)))
-terminal_weight(p) = materialize(terminal_expr(p))
+trace_coefficients(p, lifted, exact=false) = kernel_for(p,materialize(coefficient_expr(p,lifted,exact)))
+terminal_weight(p, exact=false) = materialize(terminal_expr(p,exact))
 const traces = Dict{Any,Any}()
 const trace_version = CT._code_fingerprint(@__FILE__)
-function coefficients(p,lifted,use_cache,cache_dir)
-    use_cache || return (trace_coefficients(p,lifted),terminal_weight(p))
-    key = merge(CT.compute_cache_key(p),(;midpoint=trace_version,lifted))
+function coefficients(p,lifted,use_cache,cache_dir,exact)
+    use_cache || return (trace_coefficients(p,lifted,exact),terminal_weight(p,exact))
+    key = merge(CT.compute_cache_key(p),(;midpoint=trace_version,lifted,exact))
     k,Qf = get!(traces,key) do
         ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
         if isnothing(ast)
-            ast = (coefficient_expr(p,lifted),terminal_expr(p))
+            ast = (coefficient_expr(p,lifted,exact),terminal_expr(p,exact))
             CT.save_cached_node_ast(p,ast;key,cache_dir)
         end
         map(materialize,ast)
@@ -172,7 +187,7 @@ Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
-        L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,guess...)
+        L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,exact=!CT._covariance(p),guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     gain_policy = check_gain_policy(p, gain_policy)
     if gain_policy === :eliminated
@@ -215,7 +230,7 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     if p isa CT.DetProblem
         return (;e,cb=nominal,nominal,meta=base.meta,counts=ones(Int,e.M),w=nothing)
     end
-    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir)
+    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir,exact)
     counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
     w = workspace(e,k,P0,Qf,counts)
     initial = initial_cost!(w,e,k,v)
