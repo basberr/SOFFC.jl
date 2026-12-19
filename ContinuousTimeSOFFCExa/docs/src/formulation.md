@@ -7,8 +7,8 @@ control `u` and propagate the estimation-error covariance `P`. The full KKT syst
 
 | Constructor keyword | Feedback gain | Second matrix |
 |---|---|---|
-| `formulation=:cost_to_go` (default) | Recover the unconstrained LQG gain from the regulator Riccati equation. | Cost-to-go matrix `S`, propagated backward. |
-| `formulation=:covariance` | Optimize a held gain with optional bounds, or eliminate unbounded feedback with reduced KKT. | Estimate covariance `Σ`, propagated forward. The modeled state covariance is `P + Σ`. |
+| `formulation=:cost_to_go` (default at `noise_order=0`) | Recover the unconstrained LQG gain from the regulator Riccati equation. | Cost-to-go matrix `S`, propagated backward. |
+| `formulation=:covariance` (optional at order zero, required at order one) | Full KKT optimizes a held gain. Reduced KKT eliminates unconstrained feedback by default and supports held gains with `gain_policy=:explicit`. | Estimate covariance `Σ`, propagated forward. The modeled state covariance is `P + Σ`. |
 
 See the [user guide](@ref "Feedback formulation") for solver calls and output shapes.
 
@@ -46,7 +46,7 @@ The derivative follows the actual expression used at each trial point.
 
 ### How the cost is evaluated
 
-Start with the default SOFFC formulation, `:cost_to_go`, one step per
+Start with the order-zero SOFFC formulation `:cost_to_go`, one step per
 interval and no mixed cost weight. Freeze the coefficients at each
 nominal midpoint. Given ``v``, propagate the filter forward from the
 initial covariance and the regulator backward from the terminal weight.

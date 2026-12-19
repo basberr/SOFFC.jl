@@ -101,8 +101,9 @@ sd = solve(DetProblem(data, f_rhs, l, phi))
 sol = solve(prob; guess=sd)       # the start's gains computed for sd's mean
 ```
 
-The start keeps the guess's mean, and its gains are computed for that mean under the
-noise-1 model (`gain_start = :auto`, which is `:recursion` here). The computation
+In this full KKT solve, the start keeps the guess's mean and computes gains
+for it under the first-order noise model (`gain_start=:auto` selects
+`:recursion` here). The computation
 alternates forward moments and backward multipliers until the gains are stationary,
 usually in a few passes. The Riccati gains of the noise along the
 mean are too large under multiplicative noise, and at large σ their moments may not
@@ -118,7 +119,7 @@ is nearly optimal, so it can stall a start that is not.
 In full KKT, structural restoration re-solves the first-order rows for
 `P`, `Σ` and the inverse sensor covariance `W`. It stays on by default.
 
-`linear_solver=:sweeps` works with `noise_order=1`, whether `G` depends on
+The full KKT solver `linear_solver=:sweeps` works with `noise_order=1`, whether `G` depends on
 `(x, u)` or `H` on `x`. The P rows now read Σ, and the solver absorbs this
 per stage with a low-rank correction. When `H` depends on the state, the
 lifted `W̃ = E[HHᵀ]⁻¹` reads `P + Σ`; the solver then treats `W̃` as a third
@@ -135,17 +136,27 @@ negative, so the solver is kept out of that region.
 sol = solve(prob; kwargs...)
 ```
 
-The keywords split three ways and are all optional.
+Choose the noise model when constructing `SOFFCProblem`. Choose the
+transcription when calling `solve`. If you supply an `engine`, build it
+with the same method and gain policy.
 
-**Model** — `code`, `engine`, `verbose`, `check_psd`, `backend`, `eval_on`,
-`codegen`, `use_cache`, `cache_dir`.
+| Choice | Where to set it | Default and alternatives |
+|---|---|---|
+| Noise and feedback | `SOFFCProblem` | `noise_order=0` defaults to `:cost_to_go`. Order one selects `:covariance` and rejects `:cost_to_go`. |
+| Time discretization | `solve` or `Engine` | `method=:full_kkt` uses implicit Euler. `:reduced_kkt` uses implicit midpoint. |
+| Reduced covariance gains | `solve` or `Engine` | `gain_policy=:eliminated` for varying feedback, `:explicit` for held or bounded gains. |
+| Reduced moment integration | `solve` | `substeps=:auto` or a vector of `data.N - 1` positive integers. |
+| Reduced curvature | `solve` | `hessian=:exact` for Det and by default for SOOC. SOFFC defaults to `:approx`. |
 
-**Initial point** — `guess`, or individual `x_guess`, `u_guess`, `P_guess`,
-`S_guess`, `Σ_guess`, `L_guess` (which override `guess`), plus `L_lb`, `L_ub`
-for gain bounds under `formulation = :covariance`.
+Use `guess` for a trajectory or `warm` for a saved primal-dual state.
+Individual `x_guess` and `u_guess` override the corresponding trajectory
+samples. Full KKT also uses moment guesses. Only explicit covariance gains
+accept `L_guess`, `L_lb` and `L_ub`. Both methods accept `linear_solver`,
+`max_iter`, `tol` and `print_level`.
 
-**Solver** — `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
-`warm_start`, `mu_init`, and anything else, forwarded to MadNLP untouched.
+For model construction and validation, see [Backends](@ref) and the
+[`solve`](@ref) reference for `code`, `backend`, `eval_on`, `codegen`,
+`use_cache`, `cache_dir`, `verbose`, `check_psd` and `check_weights`.
 
 ### Full and reduced KKT systems
 
@@ -191,6 +202,13 @@ The solver computes the moments internally and uses
 [adjoints for the gradient](@ref "How the adjoints give the gradient").
 Leave `nlp_scaling=false`. Moment guesses and `autoscale` have no effect
 on eliminated variables.
+
+For example, with 34 states, each symmetric moment matrix has 595
+independent entries. Storing both `P` and `S` as variables would add
+1,190 entries per stage. Over 130 intervals that is 154,700 entries.
+Reduced cost-to-go keeps the same outer problem dimensions as Det.
+The Riccati and adjoint sweeps still take time and memory, and their
+cost grows with the number of moment substeps.
 
 For free time, set `T`, `Tmin` and `Tmax` on `ProblemData`. A solution
 passed as `guess` also seeds the clock. Read `final_time(s)` and `times(s)`
@@ -609,11 +627,11 @@ The same problem then takes no iteration and a neighbouring one a few; for a sta
 from the new problem the barrier restarts at MadNLP's own `mu_init`. The
 horizon `N` must be the same, and the state's scales replace `autoscale`.
 
-`update_boundary!(e; x0 = ..., P0 = ...)` moves the initial condition with nothing
-rebuilt and nothing re-traced: `x0` and `P0` enter the residual as data, not as
-generated code. The start values built into the model are not touched, so they
-become a warm start for the *old* condition; pass a fresh guess if the two
-conditions are far apart.
+`update_boundary!(e; x0 = ..., P0 = ...)` changes the initial condition
+without retracing the model. The starting trajectory still corresponds
+to the previous condition. Supply a fresh guess if the two conditions
+are far apart. Reduced KKT rechecks automatic moment subdivisions
+on the next `resolve!`.
 
 ## Reusing a trace or an engine
 

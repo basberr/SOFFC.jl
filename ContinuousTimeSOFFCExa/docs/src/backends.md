@@ -9,8 +9,9 @@ kernels run.
 - any `KernelAbstractions.Backend` — `CPU()`, `CUDABackend()`, `MetalBackend()`:
   the KA kernels in `oracle.jl`.
 
-Reduced KKT runs on the CPU in Float64. Det and SOOC both select
-`:blocktridiag` with `linear_solver=:auto`, including for a free final time.
+Reduced KKT runs on the CPU in Float64. With `linear_solver=:auto`,
+reduced covariance with explicit gains uses `:mumps`. All other reduced
+problems select `:blocktridiag`, including those with free final time.
 Use `linear_solver=:mumps` to compare sparse factorization on the same
 midpoint problem. The moment integrator distributes work across intervals
 with `Threads.@threads`. SOFFC can also run independent Riccati sweeps

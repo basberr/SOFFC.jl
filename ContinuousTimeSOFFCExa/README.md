@@ -14,9 +14,9 @@ Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` u
   - `SOOCProblem`: Stochastic Optimal Open-Loop Control (covariance propagation via Lyapunov dynamics).
   - `SOFFCProblem` uses a nominal control and feedback on a Kalman-filtered estimate. The feedback gain comes from a regulator Riccati equation or is optimized directly in the covariance formulation.
 - **Block structure.** The default full KKT method has a block-diagonal Lagrangian Hessian by stage. KernelAbstractions provides device kernels, and MadNLPGPU provides the cuDSS linear solver. The test suite runs on the CPU.
-- **Reduced KKT method.** On the CPU, `method=:reduced_kkt` uses implicit midpoint for Det, SOOC and SOFFC. Stochastic problems integrate the moments inside the objective and use [discrete adjoints for the gradient](docs/src/formulation.md#how-the-adjoints-give-the-gradient).
-- **Structured linear solvers.** On the CPU, `linear_solver = :sweeps` eliminates the moment variables by Lyapunov sweeps and uses projected conjugate gradients for the reduced system. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. Use `linear_solver = :blocktridiag` directly on a deterministic problem. [Linear solver options](docs/src/backends.md)
-- **Scaling and terminal weights.** The standard Float64 CPU solve for SOOC and SOFFC selects sweeps and scales the moments automatically. Terminal cost weights can depend on the state.
+- **Reduced KKT method.** On a Float64 CPU, `method=:reduced_kkt` uses implicit midpoint for Det, SOOC and SOFFC. Stochastic problems integrate the moments inside the objective and use [discrete adjoints for the gradient](docs/src/formulation.md#how-the-adjoints-give-the-gradient). Without explicit feedback variables, the outer KKT system has the same dimensions as for Det.
+- **Structured linear solvers.** For full KKT on the CPU, `linear_solver=:sweeps` eliminates moment increments by Lyapunov sweeps and uses projected conjugate gradients. Its default inner solver is `:blocktridiag`, with a sparse fallback to licensed HSL MA97 when available or MUMPS otherwise. [Linear solver options](docs/src/backends.md)
+- **Scaling and terminal weights.** The standard full KKT Float64 CPU solve for SOOC and SOFFC selects sweeps and scales the moments automatically. Terminal cost weights can depend on the state.
 - **Parametric Warm-starts & Free Horizons**: Re-solve with updated parameters without re-tracing, and optimize over free final time $T_f$.
 
 ## Installation
@@ -81,8 +81,13 @@ gain = soffc.nlp.L(soffc.tf / 2)
 ```
 
 These solves use `:blocktridiag` for fixed and free final time. Det and SOOC
-default to exact curvature and SOFFC to SR1. See the [solver guide](docs/src/guide.md#full-and-reduced-kkt-systems)
-for feedback options, Hessian choices and sampling the results.
+default to exact curvature and SOFFC to SR1. For SOFFC, `noise_order=0`
+defaults to `:cost_to_go`. Setting `noise_order=1` selects `:covariance`.
+Reduced covariance requires a fixed horizon and eliminates time-varying
+feedback by default. Choose `gain_policy=:explicit` for one held gain per
+interval or for gain bounds. This selects MUMPS with `linear_solver=:auto`.
+See the [solver guide](docs/src/guide.md#full-and-reduced-kkt-systems)
+for moment grids, Hessian choices and sampling the results.
 
 ## Documentation
 

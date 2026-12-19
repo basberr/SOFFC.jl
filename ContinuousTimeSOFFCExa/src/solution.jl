@@ -35,10 +35,14 @@ What `solve` returns, already un-flattened out of the node blocks:
     x   nx x N          states, NODE-indexed; column 1 is `x0`
     u   nu x (N-1)      controls, STAGE-indexed: midpoint samples for reduced KKT
     P   np x N          packed covariance (estimation error for SOFFC), initially P0
-    S   np x N          vech of the cost-to-go, NODE-indexed (S_t ~ S(t_t), O(h));
-                        column N is the terminal weight
-    Σ   np x N      packed estimate covariance for formulation=:covariance
-    L   nu x nx x (N-1) feedback gains for formulation=:covariance
+    S   np x N          packed cost-to-go for :cost_to_go, ending at Qf
+    Σ   np x N          packed estimate covariance for :covariance
+    L   nu x nx x (N-1) control gains for :covariance
+
+For reduced covariance with eliminated gains, `sol.L` contains midpoint
+samples. Use `sol.nlp.L(t)` for the varying gain and `sol.nlp.S(t)` for
+the regulator matrix. For reduced cost-to-go, read the recovered signals
+from `sol.nlp.L(t)` and `sol.nlp.Σ(t)`.
 
 `P` and `S` are empty (0 x 0) for the kinds that do not carry them. `tf` is the
 horizon flown (solved for when free). `sol.stats` holds the raw MadNLP result and

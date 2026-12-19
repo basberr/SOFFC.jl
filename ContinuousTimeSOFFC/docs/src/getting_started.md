@@ -546,8 +546,11 @@ lifted in the NLP as a symmetric `nu×nu` (resp. `ny×ny`) block per node, store
 vech in `Ri` (resp. `HHi`) and tied by `R·Ri + Ri·R = 2I` (resp. `HHᵀ·HHi + HHi·HHᵀ = 2I`).
 This is automatic.
 
-With `ExaBackend(formulation=:covariance)`, the default `:explicit` policy
-optimizes the control feedback gains `L` as NLP variables. The Kalman gain `K` is determined by the filter equations.
+With `ExaBackend(formulation=:covariance)`, full KKT optimizes the
+feedback gains `L` as NLP variables. Reduced KKT recovers time-varying
+gains internally by default. Choose `gain_policy=:explicit` for one gain
+per interval or for gain bounds. Both methods compute the Kalman gain
+`K` from the filter equations.
 
 ### Time discretization (`discretization`)
 

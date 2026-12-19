@@ -75,13 +75,15 @@ backends, as the ExaModels path traces the user functions itself.
 | `formulation` | SOFFC only. `:cost_to_go` (default at order zero) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. For unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
 | `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
-| `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
+| `kwargs` | Additional Exa and MadNLP options. For reduced SOFFC, `(; hessian=:approx, substeps=counts)` fixes the moment grid with one positive integer per nominal interval. Omit `substeps` for automatic selection. |
 
 With full KKT, `solve!` lets Exa scale moments automatically when it selects
 sweeps. Pass `autoscale=true` when selecting `:sweeps` explicitly. Reduced KKT
 eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
 It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
-including free-time cost-to-go problems. Reduced covariance needs fixed time.
+including free-time cost-to-go problems. Reduced covariance needs fixed time
+and `hessian=:approx`. For reduced KKT leave `device=nothing` and use
+Float64. The wrapper disables NLP scaling for this method.
 
 Both methods exclude `chol`, `chance_bounds` and `xref_mean = true`. Free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds

@@ -56,6 +56,12 @@ SOFFC defaults to `hessian=:approx`, combining local curvature with
 positive SR1 updates. SOOC also accepts `:approx` and cost-to-go SOFFC
 accepts `:exact` experimentally. Reduced covariance requires `:approx`.
 
+For reduced SOOC and SOFFC, `substeps=:auto` chooses a moment grid at
+the start of the solve. Pass one positive integer per nominal interval
+as a vector to fix it. Changing these counts leaves the nominal state
+and control grids unchanged. Reduced KKT requires `nlp_scaling=false`
+and ignores `autoscale`.
+
 The keyword arguments are all optional:
 
   * MODEL     `code`, `engine`, `verbose`, `check_psd`, `check_weights`,
@@ -66,7 +72,7 @@ The keyword arguments are all optional:
               `S_guess`, `Σ_guess`, `L_guess` override `guess`; `L_lb`, `L_ub`
               bound `L` under `formulation = :covariance`.
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
-              `warm_start`, `mu_init`, and anything else, forwarded to MadNLP.
+              `warm_start`, `mu_init` and additional MadNLP options.
 
 For `:full_kkt`, the default `linear_solver=:auto` selects `:sweeps` with
 moment scaling on standard Float64 CPU SOOC and SOFFC models. Deterministic
@@ -74,7 +80,7 @@ problems, alternate KKT layouts and `nlp_scaling=true` use MUMPS on CPU.
 Explicit solver selection preserves the engine's scales unless requested otherwise.
 `engine` must be built for `prob` (up to `update_boundary!`/`update_params!`).
 `warm_start = true` claims the guess is essentially optimal; see `_warm_opts`.
-For a covariance problem on the same fixed grid, a converged cost-to-go guess can
+For full KKT covariance on the same fixed grid, a converged cost-to-go guess can
 also supply the mean and bound multipliers. The covariance multipliers come from
 the target's moment adjoint. This works with either noise order.
 `warm = ws` (a [`WarmState`](@ref), from `warm_state(sol)`, possibly saved to disk)
