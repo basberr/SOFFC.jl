@@ -34,14 +34,18 @@ Det uses the nominal dynamics and costs. See [the objective](@ref "The objective
 
 ## Feedback formulation
 
-The default `formulation=:cost_to_go` obtains the unconstrained feedback gain
-from a backward Riccati equation. Use `formulation=:covariance` to optimize
-the feedback matrix directly. The default full KKT method uses implicit Euler for both. With the convention
+At noise order zero, `formulation=:cost_to_go` is the default and obtains
+the feedback gain from a backward Riccati equation. Order one requires and
+selects `formulation=:covariance`. Full KKT optimizes covariance gains directly
+and uses implicit Euler for both formulations. Reduced covariance defaults
+to [time-varying feedback](@ref "Choosing feedback for reduced covariance").
+
+With the convention
 `u_applied = u - L * (xhat - m)` (as in `ContinuousTimeSOFFC`), the estimation error has covariance `P`,
 the estimate has covariance `Σ`, and the physical state has covariance
 `P + Σ`. The covariance objective charges for state uncertainty through
 `tr(Q*(P+Σ))` and for feedback effort through `tr(R*L*Σ*L')`. The diagonal
-of `P` is bounded below by zero. `Σ` has no bounds, because its implicit Euler
+of `P` is bounded below by zero in full KKT. `Σ` has no bounds, because its implicit Euler
 rows keep it positive semidefinite wherever they hold. The objective is
 infinite where a stage's closed loop leaves the implicit Euler domain, so the
 solver never steps there. The start must lie inside it, as the completed
@@ -62,10 +66,13 @@ Lk = fb.L[:, :, k]                   # stage k
 Σ is the covariance of the estimate about the mean; the state covariance is
 P + Σ.  `feedback_gain_cov` also reconstructs these quantities for a cost-to-go
 solution. Supply that solution as `guess` to initialize a covariance solve.
-For gain limits, pass `L_lb` and/or `L_ub` to `solve`, each a matrix of size
-`(nu, nx)` applied at every stage. A covariance solve also accepts
-`L_guess` of size `(nu, nx, N-1)` and packed `Σ_guess` of size
-`(nx*(nx+1)÷2, N)`. Here the second packed block in the scaling API
+Full KKT and reduced `gain_policy=:explicit` accept `L_guess` of size
+`(nu, nx, N-1)` and gain bounds `L_lb` and `L_ub` of size `(nu, nx)` applied
+at every stage. Reduced `:eliminated` computes the gain internally and rejects
+these three keywords.
+
+Full KKT also accepts packed `Σ_guess` of size `(nx*(nx+1)÷2, N)`.
+Here the second packed block in the scaling API
 (`scales_S`) scales the estimate covariance. With `autoscale=true`, the
 solver writes `Σ = D * Σ_scaled * D` and uses `L_scaled = L * D` for the
 gain. It chooses the diagonal scale once when building the model. Gain
@@ -75,7 +82,7 @@ unbounded by default.
 Where `Σ` is weak, the free gains are barely determined: the stationarity condition
 is `(R L + B'Y) Σ = 0`, which leaves `L` free in the directions `Σ` does not excite,
 and the interior-point method can converge slowly there. The cost-to-go formulation,
-whose gain is the Riccati gain, does not have this degeneracy; it is the default.
+which recovers the Riccati gain, avoids this degeneracy and is the default at noise order zero.
 
 ### Multiplicative noise in the feedback
 
@@ -248,20 +255,23 @@ request `formulation=:covariance` explicitly. At order one it is automatic.
 
 ```julia
 cov = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=M, noise_order=1)
-held = solve(cov; method=:reduced_kkt, guess=s)
-varying = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
+varying = solve(cov; method=:reduced_kkt, guess=s)
+held = solve(cov; method=:reduced_kkt, gain_policy=:explicit, guess=s)
 ```
 
 | Gain policy | Use it for | Moment computation | Automatic linear solver |
 |---|---|---|---|
-| `:explicit` (default) | One held gain per interval, optionally bounded | Forward P and Σ, coupled at order one | `:mumps` |
-| `:eliminated` (experimental) | Unbounded feedback varying within each interval | Riccati sweeps and recovery of Σ, with an inner iteration at order one | `:blocktridiag` |
+| `:eliminated` (default) | Unconstrained feedback varying within each interval | Riccati sweeps and recovery of Σ, with an inner iteration at order one | `:blocktridiag` |
+| `:explicit` | One held gain per interval, optionally bounded | Forward P and Σ, coupled at order one | `:mumps` |
 
 Choose the policy based on how you will apply feedback. If the controller
 holds one gain for a whole interval, keep `:explicit` even without bounds.
 If the gain can vary within an interval and has no bounds, `:eliminated`
 removes `nu * nx * (N-1)` variables from the outer optimization. Full KKT
 keeps explicit gains in the covariance formulation.
+
+An existing engine retains its gain policy. When supplying gain bounds or
+a gain guess, create the reduced engine with `gain_policy=:explicit`.
 
 **Explicit gains.** Pass a covariance solution or `L_guess` of size
 `(nu,nx,N-1)`. Bounds `L_lb` and `L_ub` have size `(nu,nx)`. Without a gain

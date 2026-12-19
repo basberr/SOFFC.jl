@@ -244,7 +244,7 @@ requires fixed time.
 
 ### Eliminating unconstrained feedback
 
-The experimental `gain_policy=:eliminated` option computes feedback inside
+The reduced covariance default `gain_policy=:eliminated` computes feedback inside
 the oracle. The current implementation minimizes over the gain at each
 time. It freezes the nominal coefficients over a control interval, but
 the cost-to-go matrix S(t) evolves backward from the terminal condition.

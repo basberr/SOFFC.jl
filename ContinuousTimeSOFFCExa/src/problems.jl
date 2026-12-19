@@ -240,8 +240,9 @@ Stochastic Optimal Feedforward-Feedback Control (SOFFC): a feedforward mean
 control plus feedback on the estimate of a Kalman filter, `u = ū - L (x̂ - x̄)`.
 Order zero defaults to `formulation=:cost_to_go`, which uses a regulator Riccati
 equation. Order one selects `formulation=:covariance`, which propagates the
-estimate covariance Σ. By default L is a free variable. Reduced KKT can also
-recover unconstrained, time-varying feedback with `gain_policy=:eliminated`.
+estimate covariance Σ. Full KKT optimizes L explicitly. Reduced covariance
+defaults to `gain_policy=:eliminated` for unconstrained, time-varying feedback.
+Use `gain_policy=:explicit` for held or bounded gains with reduced covariance.
 
 `noise_order = 1` (covariance formulation only) expands the noise maps to first
 order around the mean, `G(x, u) ≈ G + Σ_i (∂G/∂x_i) δx_i + Σ_j (∂G/∂u_j) δu_j` with

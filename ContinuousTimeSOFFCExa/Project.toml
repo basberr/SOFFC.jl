@@ -1,7 +1,7 @@
 name = "ContinuousTimeSOFFCExa"
 uuid = "11527b10-105b-4847-a7b6-4624101f4735"
 authors = ["Bastien Berret"]
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 ExaModels = "1037b233-b668-4ce9-9b63-f9f681f55dd2"

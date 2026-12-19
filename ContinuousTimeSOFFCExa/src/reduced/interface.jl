@@ -32,7 +32,7 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
     _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     policy = Midpoint.check_gain_policy(p,
-        something(gain_policy, engine isa ReducedEngine ? engine.gain_policy : :explicit))
+        something(gain_policy, Midpoint.default_gain_policy(p,engine)))
     isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&
         codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
         "reduced KKT uses the Float64 CPU oracle with automatic code generation"))

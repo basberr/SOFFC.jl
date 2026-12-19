@@ -54,7 +54,7 @@ JuMPBackend(b::JuMPBackend; kw...) =
         discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
 
 """
-    ExaBackend(; method=:full_kkt, gain_policy=:explicit, linear_solver=:auto,
+    ExaBackend(; method=:full_kkt, gain_policy, linear_solver=:auto,
                device=nothing, eval_on=:auto, eltype=nothing,
                noise_order=0, formulation=(noise_order == 1 ? :covariance : :cost_to_go),
                cross_terms=false, kwargs=(;))
@@ -67,7 +67,7 @@ backends, as the ExaModels path traces the user functions itself.
 | Field | Description |
 |-------|-------------|
 | `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
-| `gain_policy` | Reduced covariance uses `:explicit` for one gain per interval or `:eliminated` for unbounded Riccati feedback. |
+| `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
 | `linear_solver` | The default `:auto` delegates to ContinuousTimeSOFFCExa. Standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
@@ -94,7 +94,9 @@ tolerance.
 
 `ExaBackend(b; kw...)` copies `b` with some fields changed. Changing the
 noise order selects the new order's default formulation unless you supply
-one explicitly. Order one requires `:covariance`.
+one explicitly. Order one requires `:covariance`. Entering or leaving reduced
+covariance selects the corresponding default gain policy. Within reduced
+covariance a copy keeps the selected policy unless you override it.
 """
 struct ExaBackend <: AbstractBackend
     linear_solver::Symbol
@@ -117,23 +119,30 @@ struct ExaBackend <: AbstractBackend
     end
 end
 _exa_formulation(noise_order) = noise_order == 1 ? :covariance : :cost_to_go
-ExaBackend(; method=:full_kkt, gain_policy=:explicit, linear_solver=:auto,
-    device=nothing, eval_on=:auto, eltype=nothing, noise_order=0,
-    formulation=_exa_formulation(noise_order), cross_terms=false, kwargs=(;)) =
+_exa_default_policy(method, formulation, kwargs) =
+    get(kwargs, :method, method) === :reduced_kkt && formulation === :covariance ? :eliminated : :explicit
+ExaBackend(; method=:full_kkt, linear_solver=:auto, device=nothing, eval_on=:auto,
+    eltype=nothing, noise_order=0, formulation=_exa_formulation(noise_order),
+    cross_terms=false, kwargs=(;),
+    gain_policy=_exa_default_policy(method, formulation, kwargs)) =
     ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
         kwargs, method, gain_policy)
 ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs) =
-    ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
-        kwargs, :full_kkt, :explicit)
+    ExaBackend(; linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
-ExaBackend(b::ExaBackend; noise_order=b.noise_order,
-    formulation=(noise_order == b.noise_order ? b.formulation : _exa_formulation(noise_order)), kw...) =
+function ExaBackend(b::ExaBackend; method=b.method, noise_order=b.noise_order, kwargs=b.kwargs,
+    formulation=(noise_order == b.noise_order ? b.formulation : _exa_formulation(noise_order)), kw...)
+    # Preserve the selected policy within reduced covariance. Recompute the
+    # default when entering or leaving it, including through a noise-order change.
+    previous = _exa_default_policy(b.method, b.formulation, b.kwargs)
+    default = _exa_default_policy(method, formulation, kwargs)
+    policy = previous == default ? b.gain_policy : default
     ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
-        formulation, noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs,
-        method=b.method, gain_policy=b.gain_policy, kw...)
+        formulation, noise_order, cross_terms=b.cross_terms, kwargs, method, gain_policy=policy, kw...)
+end
 
 # Error of a solve with a backend whose package extension is not loaded (the
 # `_solve_*!` fallbacks, solvers.jl)

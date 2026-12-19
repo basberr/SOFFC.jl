@@ -349,7 +349,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                            N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
         for (formulation,noise_order) in ((:cost_to_go,0),(:covariance,0),(:covariance,1))
             prob = SOFFCProblem(data,f,G,g,nothing,l,phi;formulation,noise_order)
-            a = mp.problem(prob;substeps=fill(2,4))
+            a = mp.problem(prob;substeps=fill(2,4),gain_policy=:explicit)
             v = a.meta.x0 .+ 0.18
             u = mp.ranges(a.e,2)[2]
             @test length(a.k.curvature) >= 3
@@ -377,7 +377,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             if formulation === :covariance
                 @test_throws ArgumentError solve(prob;method,hessian=:exact)
             end
-            a = ct.Midpoint.problem(prob;substeps=fill(2,10))
+            a = ct.Midpoint.problem(prob;substeps=fill(2,10),gain_policy=:explicit)
             v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))
             g = a.cb.grad!(similar(v),v)
             if noise_order == 1
@@ -406,19 +406,19 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                 d = randn(rng,length(v))
                 @test dot(g,d) ≈ central_difference(a.cb.obj,v,d) rtol=2e-7 atol=2e-8
             end
-            s = solve(prob;method)
+            s = solve(prob;method,gain_policy=:explicit)
             @test s.status == :SOLVE_SUCCEEDED
             @test psd_report(s).ok && weights_report(s).ok
             if formulation === :covariance
                 @test is_mumps(s.engine.cache[].solver.kkt.linear_solver.base)
-                @test_throws ArgumentError solve(prob;method,linear_solver=:blocktridiag)
-                transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L)
+                @test_throws ArgumentError solve(prob;method,gain_policy=:explicit,linear_solver=:blocktridiag)
+                transferred = ct.Midpoint.problem(prob;x_guess=s.x,u_guess=s.u,L_guess=s.L,gain_policy=:explicit)
                 @test norm(transferred.cb.res!(zeros(a.e.ncon),transferred.meta.x0),Inf) < 1e-6
                 @test transferred.evaluate(transferred.meta.x0).L == s.L
                 # Auto subdivision is selected from the starting policy.
                 # Compare the same discrete objective on both solves.
                 counts = s.engine.cache[].a.counts
-                restart = solve(prob;method,guess=s,substeps=counts)
+                restart = solve(prob;method,gain_policy=:explicit,guess=s,substeps=counts)
                 @test restart.status == :SOLVE_SUCCEEDED
                 @test restart.objective ≈ s.objective rtol=1e-7
                 @test size(s.L)==(1,2,10)
@@ -435,7 +435,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                 @test feedback_gain_cov(s).L == s.L
                 @test length(s.stats.solution)==70
                 @testset "Eliminated feedback, noise order $noise_order" begin
-                    engine = Engine(prob;method,gain_policy=:eliminated)
+                    engine = Engine(prob;method)
                     @test engine.gain_policy === :eliminated
                     @test ct.Midpoint.check_gain_policy(prob,:riccati) === :eliminated
                     @test_throws ArgumentError Engine(prob;method,gain_policy=:unknown)
@@ -466,7 +466,8 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                     @test (tr.L(0.04),tr.S(0.04),tr.Σ(0.04)) == old
                     @test nominal_grid(r).L == grid.L
                     uneven = repeat([2,3],5)
-                    mix = solve(prob;method,gain_policy=:eliminated,guess=r,substeps=uneven)
+                    mix = solve(prob;method,guess=r,substeps=uneven)
+                    @test mix.engine.gain_policy === :eliminated
                     @test mix.status == :SOLVE_SUCCEEDED
                     mt = mix.nlp
                     @test mt.P.t[mt.nodes] == mt.x.t
@@ -476,7 +477,8 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                     @test solve(prob;method,gain_policy=:eliminated,warm=warm_state(r),
                         substeps=counts).objective ≈ r.objective rtol=1e-7
                     # Several moment substeps share each nominal input.
-                    b = ct.Midpoint.problem(prob;substeps=fill(3,10),gain_policy=:eliminated)
+                    b = ct.Midpoint.problem(prob;substeps=fill(3,10))
+                    @test length(b.meta.x0) == engine.nominal.nvar
                     x = v[1:engine.nvar]
                     gradient = b.cb.grad!(similar(x),x)
                     if noise_order == 1
@@ -546,22 +548,23 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         function gain_initial(noise_order)
             q = SOFFCProblem(scalar(20,:covariance,0).data,f,
                 (x,u,t)->fill(0.35+u[1],1,1),g,H,l,phi;formulation=:covariance,noise_order)
-            a = ct.Midpoint.problem(q;substeps=ones(Int,20))
+            a = ct.Midpoint.problem(q;substeps=ones(Int,20),gain_policy=:explicit)
             a.evaluate(a.meta.x0).L
         end
         @test all(0 .< gain_initial(1) .< gain_initial(0))
         function rollout(M)
             p = scalar(M,:covariance,1)
-            a = ct.Midpoint.problem(p;L_guess=fill(0.4,1,1,M),substeps=ones(Int,M))
+            a = ct.Midpoint.problem(p;L_guess=fill(0.4,1,1,M),substeps=ones(Int,M),gain_policy=:explicit)
             r = a.evaluate(a.meta.x0)
             [r.cost,r.P[end][1],r.Σ[end][1]]
         end
         x,y,z = rollout.((20,40,80))
         @test all(3.6 .< abs.((x-y)./(y-z)) .< 4.4)
         p = scalar(20,:covariance,0)
-        stiff = ct.Midpoint.problem(p;L_guess=fill(60.,1,1,20))
+        @test_throws ArgumentError solve(p;method,L_ub=fill(0.3,1,1))
+        stiff = ct.Midpoint.problem(p;L_guess=fill(60.,1,1,20),gain_policy=:explicit)
         @test all(>=(4),stiff.counts)
-        s = solve(p;method,L_lb=fill(0.,1,1),L_ub=fill(0.3,1,1))
+        s = solve(p;method,L_lb=fill(0.,1,1),L_ub=fill(0.3,1,1),gain_policy=:explicit)
         @test s.status == :SOLVE_SUCCEEDED
         @test all(-1e-8 .<= s.L .<= 0.3+1e-8)
         @test maximum(s.L) > 0.29
@@ -569,7 +572,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             a = scalar(M,:cost_to_go,0)
             b = scalar(M,:covariance,0)
             base = ct.Midpoint.problem(a;substeps=ones(Int,M))
-            cov = ct.Midpoint.problem(b;substeps=ones(Int,M))
+            cov = ct.Midpoint.problem(b;substeps=ones(Int,M),gain_policy=:explicit)
             abs(base.cb.obj(base.meta.x0)-cov.cb.obj(cov.meta.x0))
         end
         @test gap(80) < gap(40)/3.5
@@ -580,7 +583,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             substeps = ones(Int,M)
             a = ct.Midpoint.problem(q;substeps,gain_policy=:eliminated)
             r = a.evaluate(a.meta.x0)
-            b = ct.Midpoint.problem(q;substeps,L_guess=r.L)
+            b = ct.Midpoint.problem(q;substeps,L_guess=r.L,gain_policy=:explicit)
             fixed = b.evaluate(b.meta.x0)
             if order == 0
                 base = ct.Midpoint.problem(scalar(M,:cost_to_go,0);substeps)

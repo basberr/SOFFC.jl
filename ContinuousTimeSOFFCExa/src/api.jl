@@ -43,10 +43,11 @@ CPU models, `method=:reduced_kkt` uses implicit midpoint. Det uses the exact
 Lagrangian Hessian. SOOC propagates the open-loop covariance and reverses
 it for the gradient. Det, SOOC and SOFFC `:cost_to_go` support fixed and
 free final time. Reduced `:covariance` supports
-noise orders zero and one on fixed horizons. By default `gain_policy=:explicit`
-optimizes one gain per interval. Experimental `gain_policy=:eliminated` eliminates
-unbounded gains via Riccati sweeps. It returns midpoint samples of a varying
-gain. Holding those samples constant can change the cost significantly.
+noise orders zero and one on fixed horizons. Its default `gain_policy=:eliminated`
+recovers unconstrained feedback via Riccati sweeps. It returns midpoint samples
+of a varying gain. Holding those samples constant can change the cost significantly.
+Choose `gain_policy=:explicit` to optimize one held gain per interval or to
+supply `L_guess`, `L_lb` or `L_ub`.
 For reduced KKT, `linear_solver=:auto` uses `:mumps` for explicit feedback
 gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
 Reduced Det and SOOC default to `hessian=:exact`. SOOC uses exact

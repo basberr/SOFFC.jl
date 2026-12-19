@@ -120,8 +120,15 @@ function check_reduced()
     solve!(s;iterative=true,opts...)
     @test is_solved(s) && s.engine.engine === engine
     @test nlp.L(0.3) == old
-    for policy in (:explicit,:eliminated)
-        bc = ExaBackend(b;noise_order=1,gain_policy=policy)
+    reduced_cov = ExaBackend(b;noise_order=1)
+    @test reduced_cov.gain_policy === :eliminated
+    @test ExaBackend(method=:reduced_kkt,formulation=:covariance).gain_policy === :eliminated
+    @test ExaBackend(reduced_cov;method=:full_kkt).gain_policy === :explicit
+    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :explicit
+    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :eliminated
+    held = ExaBackend(reduced_cov;gain_policy=:explicit)
+    @test ExaBackend(held;linear_solver=:mumps).gain_policy === :explicit
+    for (policy,bc) in ((:explicit,held),(:eliminated,reduced_cov))
         @test bc.formulation === :covariance
         c = build_soffc(o,f,bc;problem_name=s.problem_name)
         set_par!(c;η=0.21)

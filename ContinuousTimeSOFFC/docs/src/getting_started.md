@@ -464,7 +464,7 @@ P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
 ctg = build_soffc(ocp, fun, backend)
 solve!(ctg; init=sooc.sol, tol=1e-8)
 
-feedback = ExaBackend(backend; noise_order=1, gain_policy=:eliminated)
+feedback = ExaBackend(backend; noise_order=1)
 cov = build_soffc(ocp, fun, feedback)
 solve!(cov; init=ctg.sol, tol=1e-8)
 ```
@@ -488,10 +488,10 @@ Exact products can reduce the iteration count while increasing the work
 per iteration. They are experimental for cost-to-go SOFFC.
 
 The reduced SOFFC covariance formulation requires fixed final time
-and supports noise order zero or one. Choose `:explicit`
-(the default) for one held gain per interval, including bounded gains.
-This selects `:mumps`. Use `:eliminated` for experimental unbounded Riccati
-feedback with `:blocktridiag`. Extra
+and supports noise order zero or one. By default, `gain_policy=:eliminated`
+recovers unconstrained, time-varying feedback with `:blocktridiag`.
+Choose `gain_policy=:explicit` to hold one gain per interval, supply a gain
+guess or impose gain bounds. This selects `:mumps` automatically. Extra
 solver options such as `substeps` go in `ExaBackend(kwargs=(; substeps=counts))`,
 where `counts` contains one positive integer per nominal interval.
 

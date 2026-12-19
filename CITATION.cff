@@ -5,8 +5,7 @@ type: software
 authors:
   - family-names: Berret
     given-names: Bastien
-version: 0.1.0
-date-released: "2026-12-01"
+version: 0.2.0
 license: MIT
 repository-code: "https://github.com/basberr/SOFFC.jl"
 keywords:

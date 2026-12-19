@@ -169,6 +169,11 @@ function terminal_pullback!(out,r,ΓQf)
     end
 end
 
+function default_gain_policy(p, engine)
+    engine isa CT.ReducedEngine && return engine.gain_policy
+    CT._covariance(p) ? :eliminated : :explicit
+end
+
 function check_gain_policy(p, policy)
     policy === :riccati && (policy = :eliminated) # earlier research scripts
     policy in (:explicit, :eliminated) ||
@@ -183,7 +188,9 @@ Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, reduced_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
-        L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,exact=!CT._covariance(p),guess...)
+        L_lb=nothing,L_ub=nothing,tf_guess=nothing,
+        gain_policy=default_gain_policy(p,reduced_engine),
+        exact=!CT._covariance(p),guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     gain_policy = check_gain_policy(p, gain_policy)
     if gain_policy === :eliminated
