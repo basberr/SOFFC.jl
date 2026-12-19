@@ -46,7 +46,7 @@ function _scaling_covariance(e::Engine, p0, x_guess, u_guess)
     U .= min.(max.(U, d.u_lb), d.u_ub)
     p = _npar(d) == 0 ? d.params : params(e)
     P, _, _ = _complete_moments(prob, X, U, fill(nominal_step(d), e.M), p,
-        unpack_P(p0, e.nx), d.T; regulator=false)
+        unpack_P(p0, e.nx), d.T; regulator=false, stage=_stage_code(prob, e.code.trace_key))
     all(isfinite, P) ? P : nothing
 end
 

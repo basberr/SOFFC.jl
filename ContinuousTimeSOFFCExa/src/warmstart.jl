@@ -283,7 +283,7 @@ structural restoration (restoration.jl) share.
 function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0, tN;
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false,
     Qs::Union{Nothing,Vector{Matrix{Float64}}}=nothing, lin=nothing, regulator=_hasW(prob),
-    cross::Bool=regulator && _cross_terms(prob))
+    cross::Bool=regulator && _cross_terms(prob), stage=_stage_code(prob))
     d = prob.data
     nx, np, N = d.nx, _np(d.nx), d.N
     M = N - 1
@@ -317,20 +317,21 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
     ARs = cross ? Vector{Matrix{Float64}}(undef, M) : As
     lin === nothing && Threads.@threads :dynamic for t in 1:M
         xt, ut = X[:, t+1], U[:, t]
-        _, A, B, Gm, C0, W0, R0 = _init_node(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t]))
-        As[t] = A
-        GGs[t] = Gm * transpose(Gm)
-        CWs[t] = hasW ? transpose(C0) * W0 * C0 : zz
+        node = _init_node(prob, xt, ut, t * dts[t],
+            _stage_params(prob.data, p, dts[t]), stage)
+        As[t] = node.A
+        GGs[t] = node.G * transpose(node.G)
+        CWs[t] = hasW ? transpose(node.C) * node.W * node.C : zz
         if regulator
-            Qgiven || (Qv[t] = _weight_Q(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t])))
-            BRs[t] = B * R0 * transpose(B)
+            Qgiven || (Qv[t] = node.Q)
+            BRs[t] = node.B * node.Ri * transpose(node.B)
             if cross
-                Nt = _weight_N(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t]))
+                Nt = node.N
                 if iszero(Nt)
-                    ARs[t] = A
+                    ARs[t] = node.A
                 else
-                    RNt = R0 * transpose(Nt)
-                    ARs[t] = A - B * RNt
+                    RNt = node.Ri * transpose(Nt)
+                    ARs[t] = node.A - node.B * RNt
                     Qv[t] = Qv[t] - Nt * RNt
                 end
             end
@@ -369,7 +370,7 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
     if regulator
         # The terminal weight at the trajectory's own x_N, which is what the tail asks.
         WS = _RicWork(nx)
-        St = Matrix{Float64}(_qf_at(prob, X[:, N], tN, p))
+        St = _qf_at(prob, X[:, N], tN, p, stage.weights)
         S[:, N] = pack_vech(St)
         for t in M:-1:1
             A, BRB, Qm, dt = ARs[t], BRs[t], Qv[t], dts[t]
@@ -400,7 +401,7 @@ mean rows impose, `x_{t+1} - dt*f(x_{t+1}, u_t) - x_t = 0`, one small Newton
 solve (Jacobian `I - dt*A`) per step.  `dt` is a number, or one step per stage.
 """
 function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
-    p=prob.data.params, x0=prob.data.x0)
+    p=prob.data.params, x0=prob.data.x0, lift=_lift_code(prob))
     d = prob.data
     nx, N = d.nx, d.N
     X = Matrix{Float64}(undef, nx, N)
@@ -411,7 +412,7 @@ function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
         u, xp = U[:, t], X[:, t]
         z, ok = copy(xp), false
         for _ in 1:maxit
-            _, xd, A = _lift_mean(prob, z, u, t * h, _stage_params(d, p, h))
+            _, xd, A = _lift_mean(prob, z, u, t * h, _stage_params(d, p, h), lift)
             r = z .- h .* xd .- xp
             if norm(r, Inf) <= rtol * max(1.0, norm(z, Inf))
                 ok = true
@@ -456,22 +457,22 @@ complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
 # (`Solution.L`, `feedback_gain_cov`, `L_guess`) is its negative.
 # lyap(D, V) solves D*Σ + Σ*D' + V = 0.
 function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=_cross_terms(prob),
-    propagate_covariance::Bool=true)
+    propagate_covariance::Bool=true, stage=_stage_code(prob))
     nx, nu, M = prob.data.nx, prob.data.nu, length(dts)
     gain = L === nothing ? zeros(nu, nx, M) : L
     Σ = propagate_covariance ? zeros(_np(nx), M + 1) : zeros(0, 0)
     prev = zeros(nx, nx)
     for k in 1:M
         h = dts[k]
-        _, A, B, _, C, W, Ri = _init_node(prob, X[:, k+1], U[:, k],
-            k * h, _stage_params(prob.data, p, h))
+        node = _init_node(prob, X[:, k+1], U[:, k],
+            k * h, _stage_params(prob.data, p, h), stage)
+        (; A, B, C, W, Ri) = node
         Lk = view(gain, :, :, k)
         if L === nothing
             # the Riccati gain -R^-1 (B'S + N'), N the cross weight
             Lk .= -Ri * B' * unpack_P(S[:, k], nx)
             if cross
-                Nk = _weight_N(prob, X[:, k+1], U[:, k], k * h, _stage_params(prob.data, p, h))
-                iszero(Nk) || (Lk .-= Ri * transpose(Nk))
+                iszero(node.N) || (Lk .-= Ri * transpose(node.N))
             end
         end
         if propagate_covariance

@@ -272,29 +272,26 @@ function _weights_scan(e, X::AbstractMatrix, U::AbstractMatrix, tf::Real;
         cross=(ok=true, max=0.0, worst=Inf, at=0))
     p = _with_tf(d, _npar(d) == 0 ? d.params : parameter_values, tf)
     h = tf / (d.N - 1)
-    nx = d.nx
     small(A) = rtol * max(1.0, maximum(abs, A))       # a node's own tolerance
     Rw, Qw, cw, jw = (Inf, 0), (Inf, 0), (0.0, 0), (Inf, 0)
     Rok = Qok = crossok = true
+    code = e isa Engine ? _weight_code(prob, e.code.trace_key) : _weight_code(prob)
     for t in 2:d.N                       # the nodes where the running cost acts
         x, time = _weight_node(e, X, t, h)
-        xu = vcat(float.(x), float.(U[:, t-1]))
-        H = 0.5 .* ForwardDiff.hessian(
-            z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], time, p), xu)
-        Qm, Rm, Nm = H[1:nx, 1:nx], H[nx+1:end, nx+1:end], H[1:nx, nx+1:end]
+        Qm, Rm, Nm = _running_weights(code, x, U[:, t-1], time, p)
         q, r = eigmin(Symmetric(Qm)), eigmin(Symmetric(Rm))
         c = _cross_terms(prob) ? opnorm(Nm) : 0.0
         Qok &= q >= -small(Qm)
         Rok &= r > small(Rm)             # DEFINITE: the Riccati inverts R
         # the joint weight: Q - N R^-1 N' >= 0 (where R > 0)
         j = c == 0 ? q : r > 0 ? eigmin(Symmetric(Qm - Nm * (Rm \ transpose(Nm)))) : -Inf
-        crossok &= j >= -small(H)
+        crossok &= j >= -max(small(Qm), small(Rm), small(Nm))
         q < Qw[1] && (Qw = (q, t))
         r < Rw[1] && (Rw = (r, t))
         c > cw[1] && (cw = (c, t))
         j < jw[1] && (jw = (j, t))
     end
-    Qf = _qf_eval(prob, collect(float.(X[:, end])), tf, p)
+    Qf = _qf_eval(prob, collect(float.(X[:, end])), tf, p, code)
     qf = eigmin(Symmetric(Qf))
     Qfok = qf >= -small(Qf)
     # R and the cross weight only matter to feedback (SOFFC).

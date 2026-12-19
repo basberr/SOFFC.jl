@@ -194,6 +194,27 @@ compiled before it existed. One `invokelatest` at the outermost call is enough, 
 `Engine` + `build_model` + `MadNLP.solve!` by hand can, which is why the harnesses
 carry `Base.invokelatest` explicitly.
 
+### Physical coefficients on the host
+
+Initial guesses, structural restoration and `weights_report` need coefficients
+in physical units. The solver can scale time, eliminate rows of the mass matrix
+or combine weights in a residual. To recover the individual coefficients,
+`pointwise.jl` compiles the corresponding Symbolics formulas as host functions.
+The session cache reuses them across nodes and solves. The stage time, final
+time and parameter values are inputs, so changing them needs no new kernels.
+
+For example, the drift satisfies `M xdot = f_rhs`. To get its state Jacobian
+`A`, first solve for `xdot`. Then hold that value fixed while differentiating
+`f_rhs - M xdot` with respect to the state and solve for `A` with the same
+matrix `M`. This includes the derivative of a state-dependent mass matrix.
+
+Full-KKT restoration can read many coefficients from the assembled residual
+and Jacobian. It uses the host functions at the boundaries, to check a sampled
+stage and to rebuild the trajectory when needed. The weight report evaluates
+the running weights at right endpoints for full KKT and midpoints for reduced
+KKT. Both use the terminal state for the final weight. ForwardDiff supplies an
+independent derivative check in `check_derivatives` and the regression tests.
+
 ## Caching
 
 Two tiers.

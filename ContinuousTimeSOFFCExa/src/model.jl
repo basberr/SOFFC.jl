@@ -23,39 +23,10 @@ const _ka_extension_loaded = Ref(false)
     0.0
 end
 
-"""
-    _weight_Q(prob, x, u, t, p) -> Q
-    _weight_R(prob, x, u, t, p) -> R
-
-Half the Hessian of `l` at one point -- `_auto_QR` evaluated numerically.
-"""
-_weight_Q(prob, x, u, t=0.0, p=prob.data.params) =
-    (uf = collect(float.(u));
-    p = _pnum(prob.data, p);
-    0.5 .* ForwardDiff.hessian(
-        z -> _u2(prob, prob.l, z, uf, t, p), collect(float.(x))))
-
-"""
-    _weight_N(prob, x, u, t, p) -> N
-
-The cross weight `N = 1/2 d2l/dxdu` (`nx x nu`) at one point, numerically: the
-off-diagonal block of the Hessian in `(x, u)`.  (Not a Jacobian of the x-gradient in
-`u`: where that gradient does not depend on `u`, ForwardDiff returns its result
-array uninitialised.)
-"""
-function _weight_N(prob, x, u, t=0.0, p=prob.data.params)
-    nx = length(x)
-    p = _pnum(prob.data, p)
-    H = ForwardDiff.hessian(z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], t, p),
-        vcat(collect(float.(x)), collect(float.(u))))
-    0.5 .* H[1:nx, nx+1:end]
-end
-
+_weight_Q(prob, x, u, t=0.0, p=prob.data.params, code=_weight_code(prob)) =
+    first(_running_weights(code, x, u, t, _pnum(prob.data, p)))
 _weight_R(prob, x, u, t=0.0, p=prob.data.params) =
-    (xf = collect(float.(x));
-    p = _pnum(prob.data, p);
-    0.5 .* ForwardDiff.hessian(
-        z -> _u2(prob, prob.l, xf, z, t, p), collect(float.(u))))
+    _running_weights(_weight_code(prob), x, u, t, _pnum(prob.data, p))[2]
 
 function _mass_drift(prob, x, u, t, p)
     nx = prob.data.nx
@@ -71,18 +42,16 @@ end
 The mean channel's lifting identities, solved numerically at one point:
 `M xdot = f_rhs` and `M A = df_rhs/dx - T` with `T[:, j] = (dM/dx_j) xdot`.
 """
-function _lift_mean(prob::AbstractOptimalControlProblem, x, u, t, p)
-    nx = prob.data.nx
+function _lift_mean(prob::AbstractOptimalControlProblem, x, u, t, p, code=_lift_code(prob))
     p = _pnum(prob.data, p)
     Mm, xdot = _mass_drift(prob, x, u, t, p)
-    Jr = ForwardDiff.jacobian(z -> collect(_u2(prob, prob.f_rhs, z, u, t, p)), x)
-    T = prob.mass_matrix === nothing ? zeros(nx, nx) :
-        ForwardDiff.jacobian(z -> Matrix(_u1(prob, prob.mass_matrix, z, t, p)) * xdot, x)
-    (Mm, xdot, Mm \ (Jr .- T))
+    J = zeros(length(x), length(x))
+    code.drift!(J, x, u, t, _point_args(p), xdot)
+    (Mm, xdot, Mm \ J)
 end
 
 """
-    _init_node(prob, x, u [, t, p]) -> (xdot, A, B, G, C, W, Ri, JG)
+    _init_node(prob, x, u [, t, p]) -> (xdot, A, B, G, C, W, Ri, JG, Q, N)
 
 The lifted quantities solved numerically at one point, so the lifted variables
 start consistent with the stored `(x, u)` instead of violating their rows by O(1).
@@ -90,81 +59,78 @@ start consistent with the stored `(x, u)` instead of violating their rows by O(1
 `(dG/dx, dG/du)` of `G = M^-1 G_rhs`, as `nx x (nx + nu) x nw`; else `nothing`.
 """
 function _init_node(prob::AbstractOptimalControlProblem, x, u,
-    t=0.0, p=prob.data.params)
+    t=0.0, p=prob.data.params, code=_stage_code(prob))
     d = prob.data
     p = _pnum(d, p)
     nx, nu, ny = d.nx, d.nu, d.ny
-    Mm, xdot, A = _lift_mean(prob, x, u, t, p)
-    B = Mm \ ForwardDiff.jacobian(z -> collect(_u2(prob, prob.f_rhs, x, z, t, p)), u)
+    par = _point_args(p)
+    Mm, xdot, A = _lift_mean(prob, x, u, t, p, code.lift)
+    B = zeros(nx, nu)
+    code.lift.input!(B, x, u, t, par)
+    B = Mm \ B
     G = _hasP(prob) ?
         Mm \ Matrix(float.(_u2(prob, prob.G_rhs, x, u, t, p))) : zeros(nx, d.nw)
     JG = nothing
-    if _noise1(prob) && prob.mass_matrix !== nothing
-        Gr(z, w) = Matrix(_u2(prob, prob.G_rhs, z, w, t, p))
-        JG = zeros(nx, nx + nu, d.nw)
-        for k in 1:d.nw
-            Dx = ForwardDiff.jacobian(z -> Gr(z, u)[:, k], x)
-            Du = ForwardDiff.jacobian(w -> Gr(x, w)[:, k], u)
-            Tk = ForwardDiff.jacobian(z -> Matrix(_u1(prob, prob.mass_matrix, z, t, p)) * G[:, k], x)
-            JG[:, 1:nx, k] = Mm \ (Dx .- Tk)
-            JG[:, nx+1:nx+nu, k] = Mm \ Du
-        end
+    if !isnothing(code.lift.noise!)
+        rhs = zeros(nx, (nx+nu)*d.nw)
+        code.lift.noise!(vec(rhs), x, u, t, par, vec(G))
+        JG = reshape(Mm \ rhs, nx, nx+nu, d.nw)
     end
-    C0, W0, R0 = zeros(ny, nx), zeros(ny, ny), zeros(nu, nu)
+    C, W, Ri = zeros(ny, nx), zeros(ny, ny), zeros(nu, nu)
+    Q = N = nothing
     if _hasW(prob)
-        C0 = ForwardDiff.jacobian(z -> collect(_u1(prob, prob.g, z, t, p)), x)
+        code.lift.observation!(C, x, t, par)
         Hm = prob.H === nothing ? Matrix{Float64}(I, ny, ny) :
              Matrix(float.(_u1(prob, prob.H, x, t, p)))
         HH = Hm * transpose(Hm)
         prob.H === nothing || _check_HHt_pd(HH, ny, t, p)
-        Rw = _weight_R(prob, x, u, t, p)
-        W0 = inv(HH + _eps_shift(HH) * I)
-        R0 = inv(Rw + _eps_shift(Rw) * I)
+        Q, Rw, N = _running_weights(code.weights, x, u, t, p)
+        W = inv(HH + _eps_shift(HH) * I)
+        Ri = inv(Rw + _eps_shift(Rw) * I)
     end
-    (xdot, A, B, G, C0, W0, R0, JG)
+    (; xdot, A, B, G, C, W, Ri, JG, Q, N)
 end
 
-# Deterministic stages only need the drift. Avoid building A and B by AD
+# Deterministic stages only need the drift. Avoid building A and B
 # at every node of the initial trajectory.
-function _init_lifts!(v, o, c, prob::DetProblem, x, u, t, p)
+function _init_lifts!(v, o, c, prob::DetProblem, x, u, t, p, code=nothing)
     c.nxd == 0 && return v
     _, xdot = _mass_drift(prob, x, u, t, _pnum(prob.data, p))
     copyto!(v, o + c.oxd + 1, xdot, 1, c.nxd)
     v
 end
 
-_init_lifts!(v, o, c, prob, x, u, t, p) =
-    _write_lifted!(v, o, c, _init_node(prob, x, u, t, p))
+_init_lifts!(v, o, c, prob, x, u, t, p, code=_stage_code(prob)) =
+    _write_lifted!(v, o, c, _init_node(prob, x, u, t, p, code))
 
 """
-    _write_lifted!(v, o, c, (xdot, A, B, G, C, W, Ri))
+    _write_lifted!(v, o, c, node)
 
 Write the lifted quantities of `_init_node` into the node block at offset `o`,
 in the layout `c` declares.
 """
 function _write_lifted!(v, o, c, lifted)
-    xd0, A0, B0, G0, C0, W0, R0 = lifted
+    (; xdot, A, B, G, C, W, Ri, JG) = lifted
     if c.njg > 0
-        JG = lifted[8]
         nl = length(c.liftrows)
         for (q, (k, j)) in enumerate(c.jgcols), (kk, i) in enumerate(c.liftrows)
             v[o+c.ojg+(q-1)*nl+kk] = JG[i, j, k]
         end
     end
     for k in 1:c.nxd
-        v[o+c.oxd+k] = xd0[k]
+        v[o+c.oxd+k] = xdot[k]
     end
-    for (off, cols, X) in ((c.oa, c.colsA, A0), (c.ob, c.colsB, B0), (c.og, c.colsG, G0))
+    for (off, cols, X) in ((c.oa, c.colsA, A), (c.ob, c.colsB, B), (c.og, c.colsG, G))
         for (kk, i) in enumerate(c.liftrows), (m, j) in enumerate(cols)
             v[o+off+(kk-1)*length(cols)+m] = X[i, j]
         end
     end
     for (k2, ij) in enumerate(c.icC)
-        v[o+c.oc+k2] = C0[ij[1], ij[2]]
+        v[o+c.oc+k2] = C[ij[1], ij[2]]
     end
     # Lifted inverses are carried as vech (they are symmetric).
-    c.nw2 > 0 && (v[o+c.ow+1:o+c.ow+c.nw2] = pack_vech(W0))
-    c.nr2 > 0 && (v[o+c.oR+1:o+c.oR+c.nr2] = pack_vech(R0))
+    c.nw2 > 0 && (v[o+c.ow+1:o+c.ow+c.nw2] = pack_vech(W))
+    c.nr2 > 0 && (v[o+c.oR+1:o+c.oR+c.nr2] = pack_vech(Ri))
     v
 end
 
@@ -405,6 +371,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     uv = fill(Inf, e.nvar)
     sv = zeros(e.nvar)
     xN = zeros(nx)
+    stage = hasP ? _stage_code(prob, e.code.trace_key) : nothing
     for t in 1:M
         o = (t - 1) * e.nnode
         # The terminal box applies to block M (which holds x_N) only.
@@ -457,7 +424,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
             start = L_guess === nothing ? 0.0 : vec(.-view(L_guess, :, :, t) .* gain_scale)
             sv[gains] .= clamp.(start, view(lv, gains), view(uv, gains))
         end
-        _init_lifts!(sv, o, c, prob, xs, us, t * nominal_step(d), params(e))
+        _init_lifts!(sv, o, c, prob, xs, us, t * nominal_step(d), params(e), stage)
         if c.ntf > 0
             lv[o+c.otf+1] = d.Tmin
             uv[o+c.otf+1] = d.Tmax
@@ -476,7 +443,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     # unless the guess carries an N-th column of S.
     if c.tail !== nothing
         ot = M * e.nnode
-        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, d.T, params(e)))
+        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, d.T, params(e), stage.weights))
         for k in 1:np
             sv[ot+k] = sN[k] / scS[k]
             lv[ot+k] = Blb[k] / scS[k]

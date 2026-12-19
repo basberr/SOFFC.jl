@@ -29,6 +29,7 @@ include("nodecode.jl")       # NodeLayout, NodeCode, TailCode, symbolic predicat
 include("weights.jl")        # Q, R and Qpsi, derived from the cost
 include("caching.jl")        # disk and session caches of the trace
 include("build.jl")          # the symbolic trace
+include("pointwise.jl")       # physical coefficients for starts, projections and reports
 include("engine.jl")         # the NLP layout and the boundary data
 include("scaling.jl")        # optional O(1) scaling of P and S
 include("oracle.jl")         # residual, Jacobian, Hessian and objective oracles

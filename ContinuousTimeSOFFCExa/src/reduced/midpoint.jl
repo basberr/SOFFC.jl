@@ -46,8 +46,7 @@ function coefficient_expr(p, lifted, exact=false)
     M = isnothing(p.mass_matrix) ? Matrix{Float64}(I,n,n) :
         Matrix(CT._u1(p,p.mass_matrix,x,t,par))
     # M can be constant even if prescaling removed all the lifted rows.
-    r = lifted ? f - M*z[n+m+1:n+m+n] : f
-    J = Matrix(Sy.sparsejacobian(r,x))
+    J = CT._drift_jacobian(f,M,x,lifted ? z[n+m+1:n+m+n] : nothing)
     G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
     openloop = p isa CT.SOOCProblem
     if openloop

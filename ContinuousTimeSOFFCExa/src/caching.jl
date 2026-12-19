@@ -53,7 +53,7 @@ end
 # is part of the cache key, so editing the generator invalidates old traces.
 # Files that only consume the AST are left out.
 const _GENERATOR_FILES = ("build.jl", "utils.jl", "weights.jl", "problems.jl",
-                          "nodecode.jl", "caching.jl")
+                          "nodecode.jl", "pointwise.jl", "caching.jl")
 
 # Drop line numbers and docstrings, so only code changes change the fingerprint.
 # Hashed through `string` because `hash` of an Expr can reach a GlobalRef, whose
@@ -259,6 +259,9 @@ Remove cached ASTs, and the matching compiled code held for this session; only
 those of `problem_name` when it is given.
 """
 function clear_cache!(problem_name::Union{Nothing,String}=nothing; cache_dir::String=DEFAULT_CACHE_DIR)
+    lock(_POINT_LOCK) do
+        filter!(kv -> problem_name !== nothing && first(kv).problem_name != problem_name, _POINT_CODE)
+    end
     for k in collect(keys(Midpoint.traces))
         (problem_name === nothing || k.problem_name == problem_name) && delete!(Midpoint.traces, k)
     end

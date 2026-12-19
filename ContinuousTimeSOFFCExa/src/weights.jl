@@ -93,15 +93,17 @@ end
 
 `_qf_sym` evaluated numerically at one state (start values, `complete_guess`).
 """
-_qf_at(prob, x, t=prob.data.T, p=prob.data.params) =
-    _qf_eval(prob, collect(float.(x)), t, _with_tf(prob.data, p, t))
+_qf_at(prob, x, t=prob.data.T, p=prob.data.params, code=nothing) =
+    _qf_eval(prob, collect(float.(x)), t, _with_tf(prob.data, p, t), code)
 
 "`_qf_sym` evaluated numerically, with the map arguments `t`, `p` used as given."
-function _qf_eval(prob, xf, t, p)
+function _qf_eval(prob, xf, t, p, code=nothing)
     Qf = prob.data.Qf
-    Qf isa Function && return Matrix{Float64}(float.(_u1(prob, Qf, xf, t, p)))
-    isempty(Qf) || return copy(Qf)
-    0.5 .* ForwardDiff.hessian(z -> _u1(prob, prob.phi, z, t, p), xf)
+    Qf isa AbstractMatrix && !isempty(Qf) && return copy(Qf)
+    out = zeros(length(xf), length(xf))
+    isnothing(code) && (code = _weight_code(prob))
+    code.terminal!(out, xf, t, _point_args(p))
+    out
 end
 
 """
@@ -136,8 +138,14 @@ function _u1(prob, w::_GNWeight, x, t, p)
 end
 _jac_any(r, x::AbstractVector{Num}, rest...) =
     Matrix(Symbolics.jacobian(collect(r(x, rest...)), x))
-_jac_any(r, x, rest...) =
-    ForwardDiff.jacobian(z -> collect(r(z, rest...)), collect(float.(x)))
+# Direct numeric calls to gn_weight outside a solve have no problem trace.
+function _jac_any(r, x, rest...)
+    z = Symbolics.variables(:x, 1:length(x))
+    J = _jac_any(r, z, rest...)
+    out = zeros(size(J))
+    _point_function(J, z)(out, x)
+    out
+end
 
 """
     _terminal_S(prob) -> Matrix{Float64}

@@ -84,10 +84,9 @@ end
 # ---- the state weight Q of every stage, from the generated residual ---------------
 # The S row of stage b is (S_b - dt (A'S_b + S_b A - S_b BRB S_b + Q)) / s_S - S_{b+1} / s_S,
 # so with every S set to zero its residual is -dt vech(Q) / s_S: one evaluation of the
-# compiled residual gives the Q of all stages, the very one the rows use.  Natively
-# Q is half the Hessian of the user's `l` in x, nested ForwardDiff at every stage, most
-# of the cost of a projection's linearisation.  The last stage (its neighbour S_N can be a constant) is taken
-# natively, and one random stage is checked against the native value at every call:
+# compiled residual gives the Q of the interior stages. Use the generated
+# physical weights at the last stage (its neighbour S_N may be constant)
+# and check one random stage against the same physical weights at every call:
 # an engine whose rows do not have that form (a mismatch) keeps the native path.
 # (keyed by the engine's `cache` Ref: an Engine is immutable, which a WeakKeyDict refuses)
 const _STAGE_Q = WeakKeyDict{Any,Any}()       # engine.cache => (layout, ok::Ref{Bool}, rng)
@@ -115,10 +114,11 @@ function _stage_Q(e::Engine, v, X, U, dts, p, scS, L::SweepLayout, ok::Base.RefV
         @inbounds for k in 1:npx; q[k] = s * r[o+k] * scS[k]; end
         Qs[b] = unpack_P(q, nx)
     end
-    Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M], _stage_params(prob.data, p, dts[M]))
+    weights = _weight_code(prob, e.code.trace_key)
+    Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M], _stage_params(prob.data, p, dts[M]), weights)
     if M > 1
         b = rand(rng, 1:M-1)
-        Qn = _weight_Q(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))
+        Qn = _weight_Q(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]), weights)
         if !(all(isfinite, Qs[b]) && isapprox(Qs[b], Qn; rtol=1e-7, atol=1e-9 * max(1.0, norm(Qn))))
             ok[] = false
             return nothing
@@ -135,8 +135,7 @@ end
 #   G G', Q  the P and S rows with every P and S set to zero are -dt vech(G G') / s_P
 #            and -dt vech(Q) / s_S (one compiled residual evaluation; `_stage_Q`)
 #   C'WC, R^-1   constant in (x, u): taken natively once per parameter set and step
-# so the user's maps are not called (natively, ForwardDiff on them is most of what a
-# projection costs).
+# so the projection reuses the oracle's evaluations across the horizon.
 # The first stage's G G' (its neighbour P_0 is a constant) and the last stage's Q are
 # native, and one random stage is checked against the native linearisation at every
 # call: a mismatch keeps the native path for that engine.
@@ -192,16 +191,16 @@ function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS)
         lc.ok = false
         return nothing
     end
+    stage = _stage_code(prob, e.code.trace_key)
+    at(t) = _init_node(prob, X[:, t+1], U[:, t], t * dts[t],
+        _stage_params(prob.data, p, dts[t]), stage)
     if key != lc.key
         CWs = Vector{Matrix{Float64}}(undef, M)
         Ris = Vector{Matrix{Float64}}(undef, M)
-        # (names of its own: C0, W0, R0 are also assigned below, at function scope, which
-        # would make these the function's locals, one captured variable raced on by all
-        # threads -- a stage then got another stage's C'WC and R^-1)
         Threads.@threads :dynamic for t in 1:M
-            _, _, _, _, Ct, Wt, Rt = _init_node(prob, X[:, t+1], U[:, t], t * dts[t], _stage_params(prob.data, p, dts[t]))
-            CWs[t] = hasW ? transpose(Ct) * Wt * Ct : zeros(nx, nx)
-            Ris[t] = Rt
+            node = at(t)
+            CWs[t] = hasW ? transpose(node.C) * node.W * node.C : zeros(nx, nx)
+            Ris[t] = node.Ri
         end
         lc.CWs, lc.Ris, lc.key = CWs, Ris, key
     end
@@ -250,17 +249,19 @@ function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS)
             end
         end
     end
-    # native at the two ends, and at one random stage as a check of everything
-    _, _, _, G1, _, _, _ = _init_node(prob, X[:, 2], U[:, 1], dts[1], _stage_params(prob.data, p, dts[1]))
+    # Evaluate the physical coefficients at the boundaries and check one sample.
+    G1 = at(1).G
     GGs[1] = G1 * transpose(G1)
-    hasW && (Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M], _stage_params(prob.data, p, dts[M])))
+    hasW && (Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M],
+        _stage_params(prob.data, p, dts[M]), stage.weights))
     b = M > 2 ? rand(lc.rng, 2:M-1) : 1
-    _, An, Bn, Gn, C0, W0, R0 = _init_node(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))
+    sample = at(b)
     close(a, c) = all(isfinite, a) && isapprox(a, c; rtol=1e-6, atol=1e-8 * max(1.0, norm(c)))
-    good = close(As[b], An) && close(GGs[b], Gn * transpose(Gn))
+    good = close(As[b], sample.A) && close(GGs[b], sample.G * transpose(sample.G))
     if good && hasW
-        good = close(BRs[b], Bn * R0 * transpose(Bn)) && close(lc.CWs[b], transpose(C0) * W0 * C0) &&
-               (b == M || close(Qs[b], _weight_Q(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))))
+        good = close(BRs[b], sample.B * sample.Ri * transpose(sample.B)) &&
+               close(lc.CWs[b], transpose(sample.C) * sample.W * sample.C) &&
+               (b == M || close(Qs[b], sample.Q))
     end
     if !good
         lc.ok = false
@@ -302,9 +303,10 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
     tN = c.ntf > 0 ? M * dts[M] : d.T
     # the live parameter values; `nothing` when none are declared (what the maps take)
     p = _npar(d) == 0 ? d.params : params(e)
+    stage = _stage_code(prob, c.trace_key)
     nroll = 0
     if roll
-        X, nroll = _mean_roll(prob, U, dts; p=p, x0=e.x0c)
+        X, nroll = _mean_roll(prob, U, dts; p=p, x0=e.x0c, lift=stage.lift)
     end
     scP, scS = scales_P(e), scales_S(e)
     P0 = unpack_P(e.p0c .* scP, e.nx)
@@ -315,13 +317,14 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
     lin = roll || cross || _covariance(prob) ? nothing : _stage_lin(e, v, X, U, dts, p, scP, scS)
     Qs = (lin !== nothing || roll || cross || !e.hasW || _covariance(prob)) ? nothing : _stage_Q(e, v, X, U, dts, p, scS)
     P, S, nfell = _complete_moments(prob, X, U, dts, p, P0, tN; Qs=Qs, lin=lin,
-        regulator=e.hasW && !_covariance(prob), cross=cross)
+        regulator=e.hasW && !_covariance(prob), cross=cross, stage=stage)
     w = Vector{Float64}(Array(v))
     covariance = _covariance(prob)
     if covariance
         stages = reshape(view(w, 1:M*nnode), nnode, M)
         gains = reshape(view(stages, c.ou+e.nu+1:c.oxd, :), e.nu, e.nx, M)
-        S = _feedback_roll(prob, X, U, P, S, dts, p; L=gains ./ _gain_column_scales(scS, e.nx)).Σ
+        S = _feedback_roll(prob, X, U, P, S, dts, p;
+            L=gains ./ _gain_column_scales(scS, e.nx), stage=stage).Σ
     end
     for t in 1:M
         o = (t - 1) * nnode
@@ -329,7 +332,8 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
             for k in 1:e.nx
                 w[o+c.ox+k] = X[k, t+1]
             end
-            _write_lifted!(w, o, c, _init_node(prob, X[:, t+1], U[:, t], t * dts[t], _stage_params(prob.data, p, dts[t])))
+            _init_lifts!(w, o, c, prob, X[:, t+1], U[:, t], t * dts[t],
+                _stage_params(d, p, dts[t]), stage)
         end
         for k in 1:np
             w[o+c.oP+k] = P[k, t+1] / scP[k]
