@@ -10,6 +10,15 @@
     # Row 1 (`qdot = v`) is state-independent identity and must be FREE; row 2
     # (`m(x) vdot = ...`) is state-dependent and must be the one lifted row.
     @test code.liftrows == [2]
+    @test code.fixed_Qf == Diagonal([20.0, 2.0])
+
+    # The only state dependence in the second row is in M. Its column
+    # must survive the sparsity analysis of ∂x(f_rhs − M xdot).
+    force(x, u, t) = [x[2], u[1]]
+    inertial = SOOCProblem(plant_data(11), force, G_plant, ell_plant, phi_plant;
+        mass_matrix=M_plant)
+    @test build_node_code(inertial).colsA == [1]
+    @test check_derivatives(inertial).ok
 
     for (lbl, build) in (("det", build_det), ("sooc", build_sooc), ("soffc", build_soffc))
         c = build_node_code(build(11); use_cache=false)

@@ -42,23 +42,22 @@ function coefficient_expr(p, lifted, exact=false)
         t *= tf
         par = CT._with_tf(d,par,tf)
     end
-    f = collect(CT._u2(p,p.f_rhs,x,u,t,par))
-    M = isnothing(p.mass_matrix) ? Matrix{Float64}(I,n,n) :
-        Matrix(CT._u1(p,p.mass_matrix,x,t,par))
+    f, mass = CT._drift_maps(p,x,u,t,par)
+    M = isnothing(mass) ? Matrix{Float64}(I,n,n) : mass
     # M can be constant even if prescaling removed all the lifted rows.
-    J = CT._drift_jacobian(f,M,x,lifted ? z[n+m+1:n+m+n] : nothing)
+    Jx, Ju = CT._drift_jacobians(f,mass,x,u,lifted ? z[n+m+1:n+m+n] : nothing)
+    J = Matrix(Jx)
     G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
     openloop = p isa CT.SOOCProblem
+    l = CT._u2(p,p.l,x,u,t,par)
+    Q,R,N = CT._cost_weights(l,x,u;control=!openloop,cross=CT._cross_terms(p))
     if openloop
-        # Keep the descriptor block offsets shared without tracing any
-        # controller or observation coefficients.
+        # Keep the block offsets without tracing controller or sensor coefficients.
         B = C = H = R = zeros(0,0)
-        Q = Sy.hessian(CT._u2(p,p.l,x,u,t,par),x) ./ 2
     else
-        B = Matrix(Sy.sparsejacobian(f,u))
-        C = Matrix(Sy.sparsejacobian(collect(CT._u1(p,p.g,x,t,par)),x))
-        H = isnothing(p.H) ? Matrix{Float64}(I,d.ny,d.ny) : Matrix(CT._u1(p,p.H,x,t,par))
-        Q,R = CT._auto_QR(p,x,u,t,par)
+        B = Matrix(Ju)
+        C = CT._observation_jacobian(p,x,t,par)
+        H = CT._observation_noise(p,x,t,par)
     end
     # In normalized time, drift and running weights scale by tf and
     # noise amplitudes by sqrt(tf). The clock column is differentiated too.
@@ -69,16 +68,12 @@ function coefficient_expr(p, lifted, exact=false)
         end
     end
     blocks = (M,J,B,G,C,H,Q,R)
-    if CT._cross_terms(p)
-        Nc = CT._auto_N(p,x,u,t,par)
-        blocks = (blocks...,free ? tf.*Nc : Nc)
-    end
+    isnothing(N) || (blocks = (blocks...,free ? tf.*N : N))
     if CT._noise1(p)
         # Differentiate M G = G_rhs locally, with the solved G as an independent input.
         # The reverse pass sends the resulting G weight through the same mass solve.
         gs = Sy.variables(:gs,1:length(G))
-        gr = G-M*reshape(gs,size(G))
-        gx,gu = CT._noise_jacobians(gr,x,u)
+        gx,gu = CT._noise_jacobians(G,x,u,mass,reshape(gs,size(G)))
         hx,_ = CT._noise_jacobians(H,x,Sy.Num[])
         blocks = (blocks...,gx...,gu...,hx...)
         z = vcat(z,gs)
@@ -150,9 +145,9 @@ trace_coefficients(p, lifted, exact=false) = kernel_for(p,materialize(coefficien
 terminal_weight(p, exact=false) = materialize(terminal_expr(p,exact))
 const traces = Dict{Any,Any}()
 const trace_version = CT._code_fingerprint(@__FILE__)
-function coefficients(p,lifted,use_cache,cache_dir,exact)
+function coefficients(p,lifted,use_cache,cache_dir,exact,trace)
     use_cache || return (trace_coefficients(p,lifted,exact),terminal_weight(p,exact))
-    key = merge(CT.compute_cache_key(p),(;midpoint=trace_version,lifted,exact))
+    key = merge(CT.compute_cache_key(p,trace),(;midpoint=trace_version,lifted,exact))
     k,Qf = get!(traces,key) do
         ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
         if isnothing(ast)
@@ -185,7 +180,7 @@ end
 Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=true,
-        cache_dir=CT.DEFAULT_CACHE_DIR, nominal_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
+        cache_dir=CT.DEFAULT_CACHE_DIR, reduced_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,gain_policy=:explicit,exact=!CT._covariance(p),guess...)
     CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     gain_policy = check_gain_policy(p, gain_policy)
@@ -195,7 +190,9 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     end
     !CT._covariance(p) && any(!isnothing,(L_guess,L_lb,L_ub)) &&
         throw(ArgumentError("gain inputs require formulation=:covariance"))
-    e = isnothing(nominal_engine) ? CT._reduced_engine(p;use_cache,cache_dir).nominal : nominal_engine
+    engine = isnothing(reduced_engine) ? CT._reduced_engine(p;gain_policy,use_cache,cache_dir) :
+             CT._check_reduced_engine(p,reduced_engine,gain_policy)
+    e = engine.nominal
     if CT._covariance(p)
         isnothing(L_guess) || size(L_guess)==(e.nu,e.nx,e.M) ||
             throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
@@ -203,33 +200,14 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
             isnothing(b) || size(b)==(e.nu,e.nx) || throw(DimensionMismatch("gain bounds must be nu × nx"))
         end
     end
-    base = CT.build_model(e;guess...)
+    tf = e.oclk == 0 || isnothing(tf_guess) ? p.data.T : clamp(tf_guess,p.data.Tmin,p.data.Tmax)
+    meta = CT._initial_values(e, tf; guess...)
     nominal = Midpoint.oracle(e)
-    v = base.meta.x0
-    if e.oclk != 0 && !isnothing(tf_guess)
-        tf = clamp(tf_guess,p.data.Tmin,p.data.Tmax)
-        for i in 0:e.M
-            v[clock(e,i)] = tf
-        end
-    end
-    # build_model initializes the descriptor lift at the Euler endpoint.
-    # A converged midpoint trajectory must remain feasible on transfer.
-    if e.code.nxd > 0
-        tf = e.oclk == 0 ? p.data.T : v[clock(e,0)]
-        par = CT._with_tf(p.data,CT.params(e),tf)
-        left = e.x0c
-        for i in 1:e.M
-            ix,iu,id = ranges(e,i)
-            right = v[ix]
-            _,xd = CT._mass_drift(p,(left+right)/2,v[iu],(i-0.5)*tf/e.M,par)
-            v[id] .= xd
-            left = right
-        end
-    end
+    v = meta.x0
     if p isa CT.DetProblem
-        return (;e,cb=nominal,nominal,meta=base.meta,counts=ones(Int,e.M),w=nothing)
+        return (;e,cb=nominal,nominal,meta,counts=ones(Int,e.M),w=nothing)
     end
-    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir,exact)
+    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir,exact,engine.trace_key)
     counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
     w = workspace(e,k,P0,Qf,counts)
     initial = initial_cost!(w,e,k,v)
@@ -242,10 +220,10 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
         end
     end
     if k.covariance && gain_policy === :explicit
-        return covariance_oracle(e,k,nominal,base.meta,counts,w,L_guess,L_lb,L_ub)
+        return covariance_oracle(e,k,nominal,meta,counts,w,L_guess,L_lb,L_ub)
     end
     policy = gain_policy === :eliminated ? policy_storage(w,e,k) : nothing
-    build_oracle(e,k,nominal,base.meta,counts,w,initial,policy)
+    build_oracle(e,k,nominal,meta,counts,w,initial,policy)
 end
 
 # Only line-search trials can backtrack. Grid selection needs valid moments.

@@ -420,7 +420,14 @@ end
     @test cov.cost ≈ cold.cost rtol = 1e-7
 
     # noise_order = 1 with additive noise and a constant H: the first-order terms vanish
-    n1 = run(ExaBackend(formulation=:covariance, noise_order=1))
+    first_order = ExaBackend(noise_order=1)
+    @test backend.formulation === :cost_to_go
+    @test first_order.formulation === :covariance
+    @test ExaBackend(first_order; noise_order=0) == backend
+    cov0 = ExaBackend(first_order; noise_order=0, formulation=:covariance)
+    @test cov0 == ExaBackend(formulation=:covariance)
+    @test ExaBackend(cov0; cross_terms=true).formulation === :covariance
+    n1 = run(first_order)
     @test is_solved(n1)
     @test n1.cost ≈ ctg.cost rtol = 1e-6
     @test relerr(gains(n1, :K), gains(ctg, :K)) < 1e-5
@@ -435,6 +442,6 @@ end
     ratio(s) = [s.lqg.K[j][1] * Hx(s.sol.x[1, j], P.η)^2 / s.lqg.P[j][1] for j in eachindex(s.lqg.K)]
     @test all(r -> isapprox(r, 1; rtol=1e-8), ratio(n0x))    # K = P / H² under noise_order = 0
     @test all(<=(1 + 1e-12), ratio(n1x)) && minimum(ratio(n1x)) < 1 - 1e-6
-    # a cost-to-go problem has no free gains to expand the noise around
-    @test_throws ArgumentError solve!(build_soffc(ocp, fun, ExaBackend(noise_order=1); problem_name); SO...)
+    @test_throws ArgumentError ExaBackend(noise_order=1, formulation=:cost_to_go)
+    @test_throws ArgumentError ExaBackend(backend; noise_order=1, formulation=:cost_to_go)
 end

@@ -151,7 +151,7 @@ function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothin
         block_scale(p0, P_guess, "P_guess")
     end
     sS_val = if e.hasW && do_S
-        boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e.prob, e.x0c, params(e)))
+        boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e))
         block_scale(boundary, Σ_guess === nothing ? S_guess : Σ_guess, "second moment guess")
     end
     set_scales!(e; sP=sP_val, sS=sS_val)

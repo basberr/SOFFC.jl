@@ -53,7 +53,7 @@ end
 # is part of the cache key, so editing the generator invalidates old traces.
 # Files that only consume the AST are left out.
 const _GENERATOR_FILES = ("build.jl", "utils.jl", "weights.jl", "problems.jl",
-                          "nodecode.jl", "pointwise.jl", "caching.jl")
+                          "nodecode.jl", "coefficients.jl", "caching.jl")
 
 # Drop line numbers and docstrings, so only code changes change the fingerprint.
 # Hashed through `string` because `hash` of an Expr can reach a GlobalRef, whose

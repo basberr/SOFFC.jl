@@ -30,8 +30,9 @@ struct _WeightCode
 end
 
 function _weight_code(prob, x, u, t, p, par)
-    Q, R = _auto_QR(prob, x, u, t, p)
-    N = _cross_terms(prob) ? _auto_N(prob, x, u, t, p) : zeros(Num, length(x), length(u))
+    l = _u2(prob, prob.l, x, u, t, p)
+    Q, R, N = _cost_weights(l, x, u; cross=_cross_terms(prob))
+    isnothing(N) && (N = zeros(Num, length(x), length(u)))
     H = [Q N; transpose(N) R]
     _WeightCode(_point_function(H, x, u, t, par), _point_function(_qf_sym(prob, x, t, p), x, t, par))
 end
@@ -45,13 +46,6 @@ function _running_weights(code, x, u, t, p)
     H[1:nx, 1:nx], H[nx+1:end, nx+1:end], H[1:nx, nx+1:end]
 end
 
-# J = ∂(f_rhs − M xdot)/∂x with xdot held fixed. This is also the
-# numerator in the reduced midpoint drift linearisation.
-function _drift_jacobian(f, M, x, xdot)
-    r = isnothing(xdot) ? f : f - M*xdot
-    Matrix(Symbolics.sparsejacobian(r, x))
-end
-
 struct _LiftCode
     drift!::Function
     input!::Function
@@ -61,23 +55,18 @@ end
 
 function _lift_code(prob, x, u, t, p, par)
     d = prob.data
-    f = collect(_u2(prob, prob.f_rhs, x, u, t, p))
-    M = isnothing(prob.mass_matrix) ? nothing : Matrix(_u1(prob, prob.mass_matrix, x, t, p))
+    f, M = _drift_maps(prob, x, u, t, p)
     xd = Symbolics.variables(:xd, 1:d.nx)
-    J = _drift_jacobian(f, M, x, isnothing(M) ? nothing : xd)
-    B = Matrix(Symbolics.sparsejacobian(f, u))
-    C! = if _hasW(prob)
-        C = Matrix(Symbolics.sparsejacobian(collect(_u1(prob, prob.g, x, t, p)), x))
-        _point_function(C, x, t, par)
-    end
+    J, B = _drift_jacobians(f, M, x, u, isnothing(M) ? nothing : xd)
+    C! = _hasW(prob) ? _point_function(_observation_jacobian(prob, x, t, p), x, t, par) : nothing
     noise! = if _noise1(prob) && !isnothing(M) && d.nw > 0
         # M dG = dG_rhs − dM G. G is the already solved diffusion.
         G = Symbolics.variables(:G, 1:d.nx*d.nw)
-        r = _u2(prob, prob.G_rhs, x, u, t, p) - M*reshape(G, d.nx, d.nw)
-        gx, gu = _noise_jacobians(r, x, u)
+        rhs = _u2(prob, prob.G_rhs, x, u, t, p)
+        gx, gu = _noise_jacobians(rhs, x, u, M, reshape(G, d.nx, d.nw))
         _point_function(vcat((vec(hcat(a, b)) for (a, b) in zip(gx, gu))...), x, u, t, par, G)
     end
-    _LiftCode(_point_function(J, x, u, t, par, xd), _point_function(B, x, u, t, par), C!, noise!)
+    _LiftCode(_point_function(Matrix(J), x, u, t, par, xd), _point_function(Matrix(B), x, u, t, par), C!, noise!)
 end
 
 _lift_code(prob, trace=compute_trace_key(prob)) = _point_code(_lift_code, prob, trace)::_LiftCode

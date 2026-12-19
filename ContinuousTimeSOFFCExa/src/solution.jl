@@ -160,7 +160,8 @@ function _solution_feedback(s::Solution; propagate_covariance::Bool)
     prob isa SOFFCProblem || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))
     _covariance(prob) && return (L=s.L, Σ=s.Σ)
     M = size(s.u, 2)
-    f = _feedback_roll(prob, s.x, s.u, s.P, s.S, fill(s.tf/M, M), s.params; propagate_covariance)
+    f = _feedback_roll(prob, s.x, s.u, s.P, s.S, fill(s.tf/M, M), s.params;
+        propagate_covariance, stage=_stage_code(prob, _coefficient_key(s.engine)))
     (L=.-f.L, Σ=f.Σ)   # _feedback_roll works in the NLP's sign (+L)
 end
 
@@ -262,6 +263,7 @@ function weights_report(s::Solution; rtol::Float64=1e-8)
     _weights_scan(e, s.x, s.u, s.tf; rtol=rtol, parameter_values=s.params)
 end
 
+_coefficient_key(e::Engine) = e.code.trace_key
 _weight_node(::Engine, X, t, h) = (X[:, t], (t-1)*h)
 
 function _weights_scan(e, X::AbstractMatrix, U::AbstractMatrix, tf::Real;
@@ -275,7 +277,7 @@ function _weights_scan(e, X::AbstractMatrix, U::AbstractMatrix, tf::Real;
     small(A) = rtol * max(1.0, maximum(abs, A))       # a node's own tolerance
     Rw, Qw, cw, jw = (Inf, 0), (Inf, 0), (0.0, 0), (Inf, 0)
     Rok = Qok = crossok = true
-    code = e isa Engine ? _weight_code(prob, e.code.trace_key) : _weight_code(prob)
+    code = _weight_code(prob, _coefficient_key(e))
     for t in 2:d.N                       # the nodes where the running cost acts
         x, time = _weight_node(e, X, t, h)
         Qm, Rm, Nm = _running_weights(code, x, U[:, t-1], time, p)

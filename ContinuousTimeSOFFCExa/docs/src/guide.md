@@ -82,14 +82,14 @@ whose gain is the Riccati gain, does not have this degeneracy; it is the default
 With `noise_order=0` (the default), `G` and `H` are evaluated along the mean.
 The feedback therefore does not see the noise it causes, for example
 signal-dependent noise `σ u` driven by the corrections `−L δx̂`, or a sensor
-whose noise grows with the state. With `noise_order=1` (covariance formulation
-only), `G(x, u)` and `H(x)` are expanded to first order around the mean. The
+whose noise grows with the state. Setting `noise_order=1` selects
+`formulation=:covariance` automatically. The solver expands `G(x, u)` and
+`H(x)` to first order around the mean. The
 second moments then include these terms, and the optimal gains account for them
 (see the [first-order noise formulation](@ref multiplicative-noise)).
 
 ```julia
-prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
-    formulation=:covariance, noise_order=1)
+prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; noise_order=1)
 sd = solve(DetProblem(data, f_rhs, l, phi))
 sol = solve(prob; guess=sd)       # the start's gains computed for sd's mean
 ```
@@ -237,13 +237,12 @@ preserve their own data after `resolve!`. Full KKT solutions have
 
 #### Choosing feedback for reduced covariance
 
-Reduced `:covariance` requires a fixed horizon. Set `formulation`,
-`noise_order` and `cross_terms` on `SOFFCProblem`. Both gain policies
-support noise orders zero and one and require `hessian=:approx`.
+Reduced `:covariance` requires a fixed horizon. Both gain policies support
+noise orders zero and one and require `hessian=:approx`. At order zero,
+request `formulation=:covariance` explicitly. At order one it is automatic.
 
 ```julia
-cov = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi;
-                   mass_matrix=M, formulation=:covariance, noise_order=1)
+cov = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=M, noise_order=1)
 held = solve(cov; method=:reduced_kkt, guess=s)
 varying = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
 ```
@@ -252,6 +251,12 @@ varying = solve(cov; method=:reduced_kkt, gain_policy=:eliminated, guess=s)
 |---|---|---|---|
 | `:explicit` (default) | One held gain per interval, optionally bounded | Forward P and Σ, coupled at order one | `:mumps` |
 | `:eliminated` (experimental) | Unbounded feedback varying within each interval | Riccati sweeps and recovery of Σ, with an inner iteration at order one | `:blocktridiag` |
+
+Choose the policy based on how you will apply feedback. If the controller
+holds one gain for a whole interval, keep `:explicit` even without bounds.
+If the gain can vary within an interval and has no bounds, `:eliminated`
+removes `nu * nx * (N-1)` variables from the outer optimization. Full KKT
+keeps explicit gains in the covariance formulation.
 
 **Explicit gains.** Pass a covariance solution or `L_guess` of size
 `(nu,nx,N-1)`. Bounds `L_lb` and `L_ub` have size `(nu,nx)`. Without a gain

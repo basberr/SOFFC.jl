@@ -234,12 +234,14 @@ end
 
 """
     SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=nothing, l_mean=nothing, phi_mean=nothing,
-                 formulation=:cost_to_go, noise_order=0, cross_terms=false)
+                 noise_order=0, formulation=(noise_order == 1 ? :covariance : :cost_to_go), cross_terms=false)
 
 Stochastic Optimal Feedforward-Feedback Control (SOFFC): a feedforward mean
-control plus feedback on the estimate of a Kalman filter, `u = ū - L (x̂ - x̄)`.  The default `formulation=:cost_to_go`
-uses a regulator Riccati equation. With `formulation=:covariance`, the gain L
-is a free variable and the estimate covariance Σ propagates forward.
+control plus feedback on the estimate of a Kalman filter, `u = ū - L (x̂ - x̄)`.
+Order zero defaults to `formulation=:cost_to_go`, which uses a regulator Riccati
+equation. Order one selects `formulation=:covariance`, which propagates the
+estimate covariance Σ. By default L is a free variable. Reduced KKT can also
+recover unconstrained, time-varying feedback with `gain_policy=:eliminated`.
 
 `noise_order = 1` (covariance formulation only) expands the noise maps to first
 order around the mean, `G(x, u) ≈ G + Σ_i (∂G/∂x_i) δx_i + Σ_j (∂G/∂u_j) δu_j` with
@@ -300,7 +302,8 @@ SOOCProblem(data, f_rhs, G_rhs, l, phi; mass_matrix=nothing, l_mean=nothing, phi
     SOOCProblem(data, f_rhs, G_rhs, l, phi, mass_matrix, l_mean, phi_mean)
 
 SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi; mass_matrix=nothing, l_mean=nothing,
-    phi_mean=nothing, formulation::Symbol=:cost_to_go, noise_order::Int=0, cross_terms::Bool=false) = begin
+    phi_mean=nothing, noise_order::Int=0, formulation::Symbol=(noise_order == 1 ? :covariance : :cost_to_go),
+    cross_terms::Bool=false) = begin
     formulation in (:cost_to_go, :covariance) || throw(ArgumentError("unknown SOFFC formulation $formulation"))
     noise_order in (0, 1) || throw(ArgumentError("noise_order must be 0 or 1, got $noise_order"))
     noise_order == 1 && formulation !== :covariance && throw(ArgumentError(

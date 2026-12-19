@@ -26,6 +26,7 @@ export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
 include("utils.jl")          # code generation and the vech packing
 include("problems.jl")       # ProblemData and the three problem kinds
 include("nodecode.jl")       # NodeLayout, NodeCode, TailCode, symbolic predicates
+include("coefficients.jl")   # physical stage derivatives shared by all formulations
 include("weights.jl")        # Q, R and Qpsi, derived from the cost
 include("caching.jl")        # disk and session caches of the trace
 include("build.jl")          # the symbolic trace

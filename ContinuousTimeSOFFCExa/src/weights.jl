@@ -8,30 +8,6 @@
 #
 # exact for a quadratic cost, the local second-order weight otherwise.
 
-"""
-    _auto_QR(prob, xv, uv, t=nothing, p=nothing) -> (Q, R)
-
-Symbolic `Q` and `R` at one node.  `R` is simplified, since whether it depends on
-`(x, u)` decides whether `R^-1` is lifted; `Q` only enters linearly.
-"""
-function _auto_QR(prob, xv, uv, t=nothing, p=nothing)
-    lex = _u2(prob, prob.l, xv, uv, t, p)
-    Qm = Symbolics.hessian(lex, xv) ./ 2
-    Rm = Symbolics.hessian(lex, uv) ./ 2
-    (Qm, Symbolics.simplify.(Rm))
-end
-
-"""
-    _auto_N(prob, xv, uv, t=nothing, p=nothing) -> N
-
-The symbolic cross weight `N = 1/2 d2l/dxdu` (`nx x nu`) at one node, so that the
-second-order cost of a deviation is `dx'Q dx + 2 dx'N du + du'R du`.
-"""
-function _auto_N(prob, xv, uv, t=nothing, p=nothing)
-    lex = _u2(prob, prob.l, xv, uv, t, p)
-    Symbolics.simplify.(Symbolics.jacobian(Symbolics.gradient(lex, xv), uv) ./ 2)
-end
-
 "Is the cross weight `N` structurally nonzero?"
 _has_cross(N) = any(v -> !_symzero(v), N)
 
@@ -74,6 +50,8 @@ parameter.  `nothing` is what makes `S_N` a variable (the tail): a moving weight
 cannot be folded into the frozen boundary data.
 """
 function _qf_const(prob)
+    Qf = prob.data.Qf
+    Qf isa AbstractMatrix && !isempty(Qf) && return copy(Qf)
     nx = prob.data.nx
     xv = Symbolics.variables(:xT, 1:nx)
     tT = Symbolics.variable(:tT)
@@ -147,13 +125,10 @@ function _jac_any(r, x, rest...)
     out
 end
 
-"""
-    _terminal_S(prob) -> Matrix{Float64}
-
-The terminal weight as a number: the constant when there is one, otherwise its
-value at `x0`, used only as a start value (the tail then defines `S_N`).
-"""
-function _terminal_S(prob::AbstractOptimalControlProblem, x=prob.data.x0, p=prob.data.params)
-    c = _qf_const(prob)
-    c === nothing ? _qf_at(prob, x, prob.data.T, p) : c
+# A constant boundary is stored in the trace. A variable one is evaluated
+# at the live initial state only to seed the backward sweep.
+function _terminal_S(e, code=nothing)
+    isnothing(e.code.fixed_Qf) || return e.code.fixed_Qf
+    isnothing(code) && (code = _weight_code(e.prob, e.code.trace_key))
+    _qf_at(e.prob, e.x0c, e.prob.data.T, params(e), code)
 end

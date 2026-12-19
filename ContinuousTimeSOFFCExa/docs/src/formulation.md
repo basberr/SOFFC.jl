@@ -230,7 +230,7 @@ interval's derivative contributions before differentiating its coefficients.
 For SOFFC, the default rule estimates quadrature error from the cost-to-go model.
 A fast estimate covariance can escape that check. For `:covariance`, the
 solver also takes at least `min(32, ceil(h ρ))` substeps, where `ρ` is
-the spectral radius of `A − B L` at the initial bounded gain. These are
+the spectral radius of `A − B L` at the initial gain, clipped to any supplied bounds. These are
 heuristics. Check grid refinement for stiff dynamics or first-order noise.
 
 With free time the solver uses `τ = t / tf`. Local clock variables agree
@@ -251,13 +251,22 @@ the cost-to-go matrix S(t) evolves backward from the terminal condition.
 With mixed cost weight `Nc` and the public sign convention, the gain solves
 `R L(t) = Bᵀ S(t) + Ncᵀ` with the effective weights on that substep.
 
-A held gain and a continuously varying gain solve different optimization
-problems. Use `gain_policy=:explicit` for one gain per interval or for bounds.
+**Why do unbounded gains still need two policies?** If the effective control
+weight is positive definite, the equation above gives a minimizing gain
+at each time. This choice can vary even when the nominal control is fixed.
+If the controller holds a single gain over an interval, the same change
+to L affects every substep. At an unconstrained optimum the **sum** of
+the substep contributions to the cost gradient must vanish. Individual
+contributions can be nonzero. Use `gain_policy=:explicit` for a held gain
+or for bounds.
 
 For order-zero noise the usual two Riccati sweeps suffice. First-order
 noise couples the sweeps. On each moment substep, the covariances change
 the effective noise and the cost of that noise changes the effective
-weights. The solver iterates until the two corrections agree.
+weights. The solver iterates until the two corrections agree. Removing gain
+bounds alone guarantees neither a positive definite effective weight nor
+convergence of this inner iteration. If it fails even after a restart,
+the oracle returns an infinite trial cost so the line search can backtrack.
 
 Let `J₀` denote the additive-noise stochastic cost, evaluated with the
 current effective process covariance `W`, sensor covariance `Y` and

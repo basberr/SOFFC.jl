@@ -194,23 +194,41 @@ compiled before it existed. One `invokelatest` at the outermost call is enough, 
 `Engine` + `build_model` + `MadNLP.solve!` by hand can, which is why the harnesses
 carry `Base.invokelatest` explicitly.
 
-### Physical coefficients on the host
+### Shared physical coefficients
 
-Initial guesses, structural restoration and `weights_report` need coefficients
-in physical units. The solver can scale time, eliminate rows of the mass matrix
-or combine weights in a residual. To recover the individual coefficients,
-`pointwise.jl` compiles the corresponding Symbolics formulas as host functions.
-The session cache reuses them across nodes and solves. The stage time, final
-time and parameter values are inputs, so changing them needs no new kernels.
+`coefficients.jl` defines the drift, observation and noise derivatives and
+the running cost weights. Each consumer needs a different form of these
+expressions.
+
+| Consumer | How it uses the coefficients |
+|---|---|
+| Full KKT (`build.jl`) | Prescales the mass rows, differentiates the resulting equations and lifts only the active columns. |
+| Reduced KKT (`reduced/midpoint.jl`) | Applies the time scaling and generates sparse values, Jacobians and, for exact Newton, contracted Hessians. |
+| Initialization, restoration and reports (`pointwise.jl`) | Generates numerical functions in physical units. The stage time, final time and parameter values remain inputs. |
 
 For example, the drift satisfies `M xdot = f_rhs`. To get its state Jacobian
 `A`, first solve for `xdot`. Then hold that value fixed while differentiating
 `f_rhs - M xdot` with respect to the state and solve for `A` with the same
 matrix `M`. This includes the derivative of a state-dependent mass matrix.
+The host reuses one LU factorization at that point for the drift, its
+Jacobians, the diffusion and its first derivatives. Identity and diagonal
+mass matrices need no LU factorization.
 
-Full-KKT restoration can read many coefficients from the assembled residual
-and Jacobian. It uses the host functions at the boundaries, to check a sampled
-stage and to rebuild the trajectory when needed. The weight report evaluates
+The two discretizations share the bounds and clamped initial values.
+Full KKT evaluates lifts at right endpoints. Reduced KKT evaluates the
+nominal drift at each midpoint using the initial clock. During a covariance
+warm start or restoration, the moment sweep saves each physical stage for
+the feedback sweep. A mean rollout also uses these stages to fill the lifted
+variables. They expire at the end of the call, so a change to the trajectory,
+clock or parameters always gets fresh coefficients.
+
+Full-KKT restoration can recover a whole linearization from the residual and
+Jacobian on eligible CPU models. It checks a sampled stage against the physical
+coefficients. If the check fails or the model needs lifted mass rows, restoration
+evaluates the coefficients directly. This already gives the state weight
+`Q` alongside `R`, so a separate residual evaluation for `Q` would duplicate work.
+
+The weight report evaluates
 the running weights at right endpoints for full KKT and midpoints for reduced
 KKT. Both use the terminal state for the final weight. ForwardDiff supplies an
 independent derivative check in `check_derivatives` and the regression tests.
@@ -228,6 +246,12 @@ the sparsity, serialised to `<name>_<kind>_<digest>.jls` in `DEFAULT_CACHE_DIR`
 functions of *new types* on every call, and everything specialised on those types
 is then new too — the Polyester drivers on the host, every KA kernel on a device.
 Handing back the same object keeps the types, so both method caches hit.
+
+The full-KKT trace stores a constant terminal Riccati boundary in physical
+units. A variable boundary is evaluated with the current state and parameters.
+The reduced engine keeps the stochastic trace key alongside its deterministic
+engine, so repeated solves and weight reports reuse the correct kernels even
+when two problems have identical mean dynamics and different noise maps.
 
 The key covers the traced plant and cost, the dimensions, whether the horizon is
 free, the parameter names, a fingerprint of every source file that shapes the

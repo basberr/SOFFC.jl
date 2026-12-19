@@ -3,6 +3,7 @@
 struct ReducedEngine{P,E}
     prob::P
     nominal::E
+    trace_key::NamedTuple  # the stochastic maps are absent from nominal.code
     gain_policy::Symbol
     P0::Matrix{Float64}
     nx::Int
@@ -13,10 +14,18 @@ struct ReducedEngine{P,E}
     cache::Base.RefValue{Any}
 end
 params(e::ReducedEngine) = params(e.nominal)
+_coefficient_key(e::ReducedEngine) = e.trace_key
 _engine_fits(p,e::ReducedEngine) = _same_problem(p,e.prob)
 _weight_node(::ReducedEngine,X,t,h) = ((X[:,t-1]+X[:,t])/2,(t-1.5)*h)
 scales_P(::ReducedEngine) = Float64[]
 scales_S(::ReducedEngine) = Float64[]
+
+# The nominal dynamics alone cannot validate a stochastic coefficient cache hit.
+function _check_reduced_engine(p, engine, policy)
+    engine isa ReducedEngine && engine.gain_policy === policy && _engine_fits(p,engine) ||
+        throw(ArgumentError("provide a matching reduced engine or omit engine"))
+    engine
+end
 
 function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, eval_on=:auto,
         codegen=:auto, eltype=nothing, engine=nothing, verbose=false,
@@ -28,8 +37,7 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
         codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
         "reduced KKT uses the Float64 CPU oracle with automatic code generation"))
     if !isnothing(engine)
-        engine isa ReducedEngine && engine.gain_policy === policy && _engine_fits(p,engine) ||
-            throw(ArgumentError("provide a matching reduced engine or omit engine"))
+        _check_reduced_engine(p,engine,policy)
         return _sync_engine!(engine,p)
     end
     d = p.data
@@ -38,7 +46,8 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
     b = Engine(det;verbose,use_cache,cache_dir)
     n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
-    ReducedEngine(p,b,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
+    trace = p isa DetProblem ? b.code.trace_key : compute_trace_key(p)
+    ReducedEngine(p,b,trace,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
 end
 
 function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
@@ -67,7 +76,7 @@ function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_gues
         L_guess = guess.L
     end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
-    Midpoint.problem(e.prob; nominal_engine=e.nominal, gain_policy=e.gain_policy, x_guess,u_guess,L_guess,tf_guess,
+    Midpoint.problem(e.prob; reduced_engine=e, gain_policy=e.gain_policy, x_guess,u_guess,L_guess,tf_guess,
         L_lb,L_ub,substeps,use_cache,cache_dir,exact,P0=e.P0)
 end
 

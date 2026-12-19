@@ -58,6 +58,13 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             @test mp.problem(build_sooc(21);use_cache=false).k.openloop
         end
     end
+    @testset "A matching nominal model can have different diffusion" begin
+        engine = Engine(p;method)
+        louder = SOFFCProblem(p.data,f_plant,(x,u,t)->5 .* G_plant(x,u,t),
+            g_plant,H_plant,ell_plant,phi_plant;mass_matrix=M_plant)
+        @test_throws ArgumentError ct.Midpoint.problem(louder;reduced_engine=engine,exact=false)
+        @test_throws ArgumentError solve(louder;method,engine)
+    end
     @test_throws ArgumentError solve(p;method=:unknown)
     @test_throws ArgumentError solve(p;method,linear_solver=:sweeps)
     @test_throws ArgumentError solve(build_det(21);method,hessian=:approx)
@@ -243,6 +250,15 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         d = plant_data(11;Tmin=0.8,Tmax=3.,params=(;k=0.1))
         q = SOFFCProblem(d,f,G,(x,t,p)->g_plant(x,t),(x,t,p)->H_plant(x,t),l,phi;
                          mass_matrix=(x,t,p)->M_plant(x,t),cross_terms=true)
+        # The first midpoint uses the live boundary and the clamped right
+        # endpoint. Its drift and all clock copies use the same initial tf.
+        start = mp.problem(q; x_guess=[12., 0.], tf_guess=4., substeps=fill(2,10))
+        ix, iu, id = mp.ranges(start.e, 1)
+        v0 = start.meta.x0
+        @test v0[ix] == [10., 0.]
+        @test all(v0[mp.clock(start.e,i)] == d.Tmax for i in 0:start.e.M)
+        xm, tm = (d.x0 + v0[ix]) / 2, d.Tmax / (2 * start.e.M)
+        @test v0[id] ≈ M_plant(xm,tm) \ f(xm,v0[iu],tm,d.params)
         a = mp.problem(q;substeps=fill(2,10))
         rng = MersenneTwister(33)
         v = a.meta.x0 + 0.02randn(rng,length(a.meta.x0))

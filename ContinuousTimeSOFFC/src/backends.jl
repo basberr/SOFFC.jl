@@ -56,7 +56,8 @@ JuMPBackend(b::JuMPBackend; kw...) =
 """
     ExaBackend(; method=:full_kkt, gain_policy=:explicit, linear_solver=:auto,
                device=nothing, eval_on=:auto, eltype=nothing,
-               formulation=:cost_to_go, noise_order=0, cross_terms=false, kwargs=(;))
+               noise_order=0, formulation=(noise_order == 1 ? :covariance : :cost_to_go),
+               cross_terms=false, kwargs=(;))
 
 Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
 loaded as an extension: `using ContinuousTimeSOFFCExa` must precede `solve!`). Given to
@@ -71,8 +72,8 @@ backends, as the ExaModels path traces the user functions itself.
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
-| `formulation` | SOFFC only. `:cost_to_go` (default) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. For unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
-| `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
+| `formulation` | SOFFC only. `:cost_to_go` (default at order zero) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. For unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
+| `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
 | `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
 
@@ -91,20 +92,36 @@ The full KKT backward Riccati for `S` evaluates the flow one node later than the
 scheme, so SOFFC results agree with JuMP to O(dt); SOOC results agree to solver
 tolerance.
 
-`ExaBackend(b; kw...)` copies `b` with some fields changed.
+`ExaBackend(b; kw...)` copies `b` with some fields changed. Changing the
+noise order selects the new order's default formulation unless you supply
+one explicitly. Order one requires `:covariance`.
 """
-Base.@kwdef struct ExaBackend <: AbstractBackend
-    linear_solver::Symbol = :auto
-    device::Any = nothing
-    eval_on::Symbol = :auto
-    eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing
-    formulation::Symbol = :cost_to_go
-    noise_order::Int = 0
-    cross_terms::Bool = false
-    kwargs::NamedTuple = (;)
-    method::Symbol = :full_kkt
-    gain_policy::Symbol = :explicit
+struct ExaBackend <: AbstractBackend
+    linear_solver::Symbol
+    device::Any
+    eval_on::Symbol
+    eltype::Union{Nothing,Type{<:AbstractFloat}}
+    formulation::Symbol
+    noise_order::Int
+    cross_terms::Bool
+    kwargs::NamedTuple
+    method::Symbol
+    gain_policy::Symbol
+
+    function ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order,
+        cross_terms, kwargs, method, gain_policy)
+        noise_order == 1 && formulation !== :covariance &&
+            throw(ArgumentError("noise_order=1 requires formulation=:covariance"))
+        new(linear_solver, device, eval_on, eltype, formulation, noise_order,
+            cross_terms, kwargs, method, gain_policy)
+    end
 end
+_exa_formulation(noise_order) = noise_order == 1 ? :covariance : :cost_to_go
+ExaBackend(; method=:full_kkt, gain_policy=:explicit, linear_solver=:auto,
+    device=nothing, eval_on=:auto, eltype=nothing, noise_order=0,
+    formulation=_exa_formulation(noise_order), cross_terms=false, kwargs=(;)) =
+    ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
+        kwargs, method, gain_policy)
 ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
         kwargs, :full_kkt, :explicit)
@@ -112,9 +129,10 @@ ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
-ExaBackend(b::ExaBackend; kw...) =
+ExaBackend(b::ExaBackend; noise_order=b.noise_order,
+    formulation=(noise_order == b.noise_order ? b.formulation : _exa_formulation(noise_order)), kw...) =
     ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
-        formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs,
+        formulation, noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs,
         method=b.method, gain_policy=b.gain_policy, kw...)
 
 # Error of a solve with a backend whose package extension is not loaded (the

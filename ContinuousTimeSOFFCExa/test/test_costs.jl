@@ -48,6 +48,10 @@ end
         on = solve(enabled; opts...)
         @test off.status == on.status == :SOLVE_SUCCEEDED
         @test !isapprox(off.objective, on.objective)
+        # Both solves have the same nominal trace. The stochastic trace
+        # must distinguish their weight kernels, even after a cache hit.
+        @test iszero(weights_report(off).cross.max)
+        @test weights_report(on).cross.max ≈ hypot(0.25, 0.15)
         @test_throws ArgumentError solve(enabled; engine=off.engine, opts...)
         @test_throws ArgumentError solve(default; engine=on.engine, opts...)
         @test_throws ArgumentError check_derivatives(default; engine=off.engine)

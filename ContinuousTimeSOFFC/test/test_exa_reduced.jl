@@ -113,7 +113,8 @@ function check_reduced()
     @test is_solved(s) && s.engine.engine === engine
     @test nlp.L(0.3) == old
     for policy in (:explicit,:eliminated)
-        bc = ExaBackend(b;formulation=:covariance,noise_order=1,gain_policy=policy)
+        bc = ExaBackend(b;noise_order=1,gain_policy=policy)
+        @test bc.formulation === :covariance
         c = build_soffc(o,f,bc;problem_name=s.problem_name)
         set_par!(c;η=0.21)
         solve!(c;init=s.sol,opts...)

@@ -416,11 +416,17 @@ JuMPBackend(optim=:madnlp)
 JuMPBackend(optim=:uno)
 JuMPBackend(optim=:madnlp, linear_solver=:ma97)   # HSL: `import MadNLPHSL` (Ipopt: a licensed HSL_jll in the environment)
 ExaBackend()                                      # ExaModels + MadNLP (`using ContinuousTimeSOFFCExa`)
-ExaBackend(formulation=:covariance, noise_order=1)  # free gains, noise expanded to first order (multiplicative noise)
+ExaBackend(noise_order=1)                         # first-order noise selects covariance
 ExaBackend(cross_terms=true)                       # include mixed state–control cost curvature
 ```
 
-With `ExaBackend(formulation=:covariance)`, the solve can be sensitive to the
+Order zero defaults to `:cost_to_go`. Use `ExaBackend(formulation=:covariance)`
+for order-zero covariance. Setting `noise_order=1` selects `:covariance` automatically,
+including when copying a backend. Switching back to `noise_order=0` selects
+`:cost_to_go` unless you request `:covariance`. The constructor rejects
+`noise_order=1` with `formulation=:cost_to_go`.
+
+With the covariance formulation, the solve can be sensitive to the
 initial trajectory, especially when observation noise depends on the state.
 If no guess has been set, `solve!` draws a constant control at random within
 each finite control interval. Use `solve!(soffc; init=det.sol)` to start from a
@@ -458,8 +464,7 @@ P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
 ctg = build_soffc(ocp, fun, backend)
 solve!(ctg; init=sooc.sol, tol=1e-8)
 
-feedback = ExaBackend(backend; formulation=:covariance,
-                      noise_order=1, gain_policy=:eliminated)
+feedback = ExaBackend(backend; noise_order=1, gain_policy=:eliminated)
 cov = build_soffc(ocp, fun, feedback)
 solve!(cov; init=ctg.sol, tol=1e-8)
 ```

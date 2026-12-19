@@ -257,13 +257,16 @@ function complete_guess(prob::AbstractOptimalControlProblem, x, u;
     X = _spread(x, nx, N, "x")
     U = _spread(u, nu, M, "u")
     _hasP(prob) || return (x=X, u=U, P=zeros(0, 0), S=zeros(0, 0))
-    P, S, fell_back = _complete_moments(prob, X, U, fill(nominal_step(d), M), d.params,
-        Matrix(float.(d.P0)), d.T; rtol=rtol, maxit=maxit, safety=safety, project=project)
+    stage = _stage_code(prob)
+    dts = fill(nominal_step(d), M)
+    nodes = _covariance(prob) ? Vector{NamedTuple}(undef, M) : nothing
+    P, S, fell_back = _complete_moments(prob, X, U, dts, d.params,
+        Matrix(float.(d.P0)), d.T; rtol, maxit, safety, project, stage, nodes)
     fell_back == 0 || @warn("complete_guess: Newton did not reach its tolerance on " *
                             "$fell_back step(s), which fell back to the " *
                             "substepped flow.  Check the residual at the guess.")
     if _covariance(prob)
-        feedback = _feedback_roll(prob, X, U, P, S, fill(nominal_step(d), M), d.params)
+        feedback = _feedback_roll(prob, X, U, P, S, dts, d.params; stage, nodes)
         return (; x=X, u=U, P, Σ=feedback.Σ, L=.-feedback.L)   # public sign: u = ū - L (x̂ - x̄)
     end
     (x=copy(X), u=copy(U), P=P, S=S)
@@ -278,11 +281,12 @@ The second moments that satisfy the flow rows at the mean trajectory `(X, U)`:
 `tN`) by the control Riccati.  Stage `t` takes the step `dts[t]`, its node at time
 `t * dts[t]`, with parameters `p`.  `fell_back` counts the steps where Newton
 stalled and the substepped flow was used.  What `complete_guess` and the
-structural restoration (restoration.jl) share.
+structural restoration (restoration.jl) share. When supplied, `nodes` retains
+the physical coefficients for feedback and lift recovery on this trajectory.
 """
 function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0, tN;
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false,
-    Qs::Union{Nothing,Vector{Matrix{Float64}}}=nothing, lin=nothing, regulator=_hasW(prob),
+    lin=nothing, nodes=nothing, regulator=_hasW(prob),
     cross::Bool=regulator && _cross_terms(prob), stage=_stage_code(prob))
     d = prob.data
     nx, np, N = d.nx, _np(d.nx), d.N
@@ -297,33 +301,25 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
 
     # One linearisation per stage, at the node the flow rows read.  The stages are
     # independent, so they run on all threads (the problem's functions are pure).
-    As = Vector{Matrix{Float64}}(undef, M)
-    GGs = Vector{Matrix{Float64}}(undef, M)
-    CWs = Vector{Matrix{Float64}}(undef, M)
-    BRs = Vector{Matrix{Float64}}(undef, M)
-    # `Qs` given: the state weights already known (`_stage_Q`, from the generated code)
-    Qgiven = Qs !== nothing
-    Qv = Qgiven ? Qs : Vector{Matrix{Float64}}(undef, M)
-    zz = zeros(nx, nx)
-    # `lin` given: the whole linearisation already known (`_stage_lin`)
-    if lin !== nothing
-        As, GGs, CWs, BRs = lin.As, lin.GGs, lin.CWs, lin.BRs
-        regulator && (Qv = lin.Qs)
+    if lin === nothing
+        As, GGs, CWs, BRs, Qv = ntuple(_ -> Vector{Matrix{Float64}}(undef, M), 5)
+    else
+        (cross || nodes !== nothing) && error("physical stage coefficients required")
+        As, GGs, CWs, BRs, Qv = lin.As, lin.GGs, lin.CWs, lin.BRs, lin.Qs
     end
-    # With a cross weight N the control Riccati is the plain one in A - B R^-1 N' and
-    # Q - N R^-1 N' (`cross`: look for N; where it is zero, A and Q are kept as they are).
-    cross && (lin !== nothing || Qgiven) &&
-        error("_complete_moments: a cross weight needs the native linearisation and Q from `l`")
+    zz = zeros(nx, nx)
+    # With a cross weight, use A − B R⁻¹ Nᵀ and Q − N R⁻¹ Nᵀ in the control Riccati.
     ARs = cross ? Vector{Matrix{Float64}}(undef, M) : As
     lin === nothing && Threads.@threads :dynamic for t in 1:M
         xt, ut = X[:, t+1], U[:, t]
         node = _init_node(prob, xt, ut, t * dts[t],
             _stage_params(prob.data, p, dts[t]), stage)
+        nodes === nothing || (nodes[t] = node)
         As[t] = node.A
         GGs[t] = node.G * transpose(node.G)
         CWs[t] = hasW ? transpose(node.C) * node.W * node.C : zz
         if regulator
-            Qgiven || (Qv[t] = node.Q)
+            Qv[t] = node.Q
             BRs[t] = node.B * node.Ri * transpose(node.B)
             if cross
                 Nt = node.N
@@ -456,7 +452,7 @@ complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
 # Works in the NLP's sign, u = ū + L (x̂ - x̄) (closed loop A + B L): the public gain
 # (`Solution.L`, `feedback_gain_cov`, `L_guess`) is its negative.
 # lyap(D, V) solves D*Σ + Σ*D' + V = 0.
-function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=_cross_terms(prob),
+function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, nodes=nothing, cross::Bool=_cross_terms(prob),
     propagate_covariance::Bool=true, stage=_stage_code(prob))
     nx, nu, M = prob.data.nx, prob.data.nu, length(dts)
     gain = L === nothing ? zeros(nu, nx, M) : L
@@ -464,8 +460,8 @@ function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=_cross_
     prev = zeros(nx, nx)
     for k in 1:M
         h = dts[k]
-        node = _init_node(prob, X[:, k+1], U[:, k],
-            k * h, _stage_params(prob.data, p, h), stage)
+        node = nodes === nothing ? _init_node(prob, X[:, k+1], U[:, k],
+            k * h, _stage_params(prob.data, p, h), stage) : nodes[k]
         (; A, B, C, W, Ri) = node
         Lk = view(gain, :, :, k)
         if L === nothing
@@ -518,7 +514,8 @@ function _guess_from(e::Engine, g)
         elseif hasproperty(g, :S) && !isempty(g.S) && hasproperty(g, :P) && !isempty(g.P)
             h = g isa Solution ? g.tf / e.M : nominal_step(e.prob.data)
             p = g isa Solution ? g.params : params(e)
-            f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p)
+            f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p;
+                stage=_stage_code(e.prob, e.code.trace_key))
             return merge(nt, (Σ_guess=f.Σ, L_guess=.-f.L))   # public sign
         end
         return nt

@@ -163,7 +163,7 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
 
     nx, nu, np = d.nx, d.nu, _np(d.nx)
     hasP, hasW = _hasP(prob), _hasW(prob)
-    qc = hasW ? _qf_const(prob) : nothing      # nothing = S_N is a variable
+    qc = cd.fixed_Qf
     # A NodeCode bakes in the problem's shape; reusing it on another shape reads
     # the wrong slots or integrates the wrong horizon, silently.
     cd.kind === kind_of(prob) ||
@@ -205,7 +205,14 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
 
     x0c = Vector{T}(d.x0)
     p0c = hasP ? Vector{T}(pack_vech(float.(d.P0))) : T[]
-    sTc = _covariance(prob) ? zeros(T, np) : hasW ? Vector{T}(pack_vech(qc === nothing ? _qf_at(prob, d.x0) : qc)) : T[]
+    sTc = if _covariance(prob)
+        zeros(T, np)
+    elseif hasW
+        initial = isnothing(qc) ? _qf_at(prob, d.x0, d.T, d.params, _weight_code(prob, cd.trace_key)) : qc
+        Vector{T}(pack_vech(initial))
+    else
+        T[]
+    end
     x0d, p0d, sTd = _to_backend(backend, x0c), _to_backend(backend, p0c),
                     _to_backend(backend, sTc)
     nsc = (hasP ? np : 0) + (hasW ? np : 0)       # the scales, initialised to 1
