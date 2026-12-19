@@ -103,6 +103,14 @@ function check_reduced()
     @test from_file.cost ≈ s.cost rtol=1e-7
     @test from_file.sol.nlp.u.values ≈ nlp.u.values rtol=1e-6
     @test from_file.sol.nlp.nodes == nlp.nodes
+    e = from_file.engine.engine
+    bad = copy(e.cache[].last)
+    bad[1] = NaN
+    st = (;solution=bad,objective=Inf,status=CTE.MadNLP.MAXIMUM_ITERATIONS_EXCEEDED,iter=3)
+    failed = CTE._finish(e,st,0.,true,true)
+    ext._store_exa_soffc!(from_file,failed,false)
+    @test !is_solved(from_file) && isnothing(from_file.lqg)
+    @test isempty(from_file.sol.p) && isnothing(nominal_grid(from_file.sol).L)
     traj = Traj(s;n=2)
     @test isfinite(first(simulate!(traj,s;force_discretization=true,ff_control=true,dt=s.sol.T/40)))
     @test traj.us[:,2:2:end,1] ≈ nlp.u.values

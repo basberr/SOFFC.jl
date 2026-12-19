@@ -121,3 +121,32 @@ end
     @test sfd([0.0, 4.0], 2) == [1.0, 2.0] && all(==(1.0), sfd([0.0, 0.0], 2))
     @test sfd([NaN, 1.0], 2)[1] == 1.0 && sfd([Inf, 1.0], 2)[1] == 1.0
 end
+
+@testset "Scale changes and per-solve restart state" begin
+    ct = ContinuousTimeSOFFCExa
+    p = build_soffc(11)
+    sol = solve(p; linear_solver=:sweeps, autoscale=false)
+    e = sol.engine
+    ca = e.cache[]
+    r = ca.solver.intermediate_callback
+    S = ct._unwrap_ls(ca.solver.kkt.linear_solver)
+    r.tried = r.accepted = 1000
+    r.last_k = 1
+    S.cnt.nsolve = 1000
+    set_scales!(e; sP=scales_P(e))
+    @test e.cache[] === ca
+    again = resolve!(e)
+    @test again.status == :SOLVE_SUCCEEDED
+    @test restoration_stats(e).tried == restoration_stats(e).accepted == 0
+    @test r.last_k < 0 && sweep_stats(e).solves < 1000
+    @test_throws ErrorException set_scales!(e; sP=fill(4.,3), sS=zeros(3))
+    @test all(isone, scales_P(e)) && e.cache[] !== nothing
+    set_scales!(e; sP=fill(4.,3))
+    @test_throws ErrorException resolve!(e)
+    @test_throws ErrorException warm_state(e)
+    rebuilt = solve(p; engine=e, autoscale=false)
+    @test rebuilt.P ≈ sol.P rtol=1e-5
+    set_scales!(e; sS=[1.,2.,1.])
+    @test_throws ArgumentError build_solver(p; engine=e, linear_solver=:sweeps)
+    @test is_mumps(build_solver(p; engine=e).kkt.linear_solver)
+end

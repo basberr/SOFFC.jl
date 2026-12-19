@@ -53,6 +53,8 @@ For example, `sol.nlp.P.t` and `.values` give times and packed columns,
 and `sol.nlp.P(t)` interpolates and unpacks a matrix. The same interface
 applies to x, u, S, Σ and L. Unavailable signals are `nothing`. Det stores
 x and u, SOOC also stores P, and SOFFC with explicit gains omits S.
+A failed reduced rollout leaves moment and gain arrays empty and their
+signals unavailable. An invalid final time leaves `sol.nlp` as `nothing`.
 The full KKT method leaves `sol.nlp` as `nothing`.
 """
 struct Solution{E}
@@ -313,7 +315,7 @@ Undo the node-block layout (block `t` holds `x`, `P` at node `t+1` and `S_t`).
 to physical units.
 """
 function _unflatten(e::Engine, sol::AbstractVector)
-    v = Array(sol)                      # a GPU solve hands back a device vector
+    v = sol isa Vector ? sol : Array(sol)  # a GPU solve hands back a device vector
     c = e.code
     nx, nu, np, M, nnode = e.nx, e.nu, e.npx, e.M, e.nnode
     N = M + 1

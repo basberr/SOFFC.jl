@@ -76,19 +76,27 @@ end
     set_scales!(engine; sP=nothing, sS=nothing) -> engine
 
 Overwrite the scaling factors for P and/or S without re-tracing.  The scaled
-boundary data (`P0`, a constant `S_N`) are rescaled to match.
+boundary data (`P0`, a constant `S_N`) are rescaled to match. Changing a scale
+invalidates the built solver, including starts and bounds in the old units.
+Call `solve(prob; engine=e, autoscale=false)` before using `resolve!` again.
 """
 function set_scales!(e::Engine{T}; sP=nothing, sS=nothing) where {T}
     np = e.npx
     o = 2 + _npar(e.prob.data)
-    for (s, has, off, name, bc, bd) in ((sP, e.hasP, o, "sP", e.p0c, e.p0),
-        (sS, e.hasW, o + (e.hasP ? np : 0), "sS", e.sTc, e.sT))
+    blocks = ((sP, e.hasP, o, "sP", e.p0c, e.p0),
+              (sS, e.hasW, o + (e.hasP ? np : 0), "sS", e.sTc, e.sT))
+    for (s, has, _, name) in blocks
         s === nothing && continue
         has || error("this problem carries no $(name == "sP" ? "covariance" : "cost-to-go"), " *
                      "so $name means nothing")
         length(s) == np || error("$name has length $(length(s)), expected $np")
-        all(x -> x > 0 && isfinite(x), s) || error("$name must be finite and positive")
+        all(x -> T(x) > 0 && isfinite(T(x)), s) || error("$name must be finite and positive in $T")
+    end
+    for (s, _, off, _, bc, bd) in blocks
+        s === nothing && continue
         v = e.par[]
+        all(k -> v[off+k] == T(s[k]), 1:np) && continue
+        e.cache[] = nothing
         old = Float64[v[off+k] for k in 1:np]
         for k in 1:np
             v = Base.setindex(v, T(s[k]), off + k)
@@ -99,6 +107,16 @@ function set_scales!(e::Engine{T}; sP=nothing, sS=nothing) where {T}
         copyto!(bd, nb)
     end
     e
+end
+
+# Lyapunov sweeps require a diagonal change of state coordinates.
+function _congruent_scales(e::Engine{T}) where {T}
+    di = _diag_vech(e.nx)
+    all((scales_P(e),scales_S(e))) do s
+        isempty(s) && return true
+        d = sqrt.(s[di])
+        all(isapprox.(s,pack_vech(d * d'); rtol=8eps(T)))
+    end
 end
 
 """

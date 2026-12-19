@@ -107,6 +107,8 @@ end
     @test psd_report(sk).ok && psd_report(sh).ok
     @test sk.objective ≈ sh.objective rtol=1e-10
     @test restoration_stats(ek).gain_start.converged
+    @test resolve!(ek).status == :SOLVE_SUCCEEDED
+    @test isnothing(restoration_stats(ek).gain_start)
 end
 
 @testset "CPU oracle types and model isolation" begin

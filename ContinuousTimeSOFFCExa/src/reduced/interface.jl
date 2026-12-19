@@ -52,18 +52,21 @@ end
 
 function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
     isnothing(P0) || size(P0)==size(e.P0) || throw(DimensionMismatch("invalid P0"))
-    update_boundary!(e.nominal;x0)
+    _update_boundary!(e.nominal,e.prob,x0,nothing)
     isnothing(P0) || copyto!(e.P0,P0)
     e
 end
 function update_params!(e::ReducedEngine;kw...)
-    update_params!(e.nominal;kw...)
+    _update_params!(e.nominal,e.nominal.x0c,kw,e.prob)
     e
 end
 function _sync_engine!(e::ReducedEngine,p)
     d = p.data
-    d.params === nothing || update_params!(e;d.params...)
-    update_boundary!(e;x0=d.x0,P0=d.P0)
+    # Validate the new state and parameters together before changing either.
+    _check_observation(p,d.x0,0.,_pnum(d))
+    _sync_engine!(e.nominal,p)
+    copyto!(e.P0,d.P0)
+    e
 end
 
 function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_guess=nothing,
@@ -230,7 +233,7 @@ function _reduced_trajectory(a,r,X,U,tf)
     tu = u.t[2:end-1]
     xsignal = TrajectorySignal(tx,X)
     usignal = TrajectorySignal(tu,U;knots=u)
-    isnothing(a.w) && return ReducedTrajectory(xsignal,usignal,nothing,nothing,nothing,nothing,nodes)
+    isnothing(r) && return ReducedTrajectory(xsignal,usignal,nothing,nothing,nothing,nothing,nodes)
     # The free-time oracle integrates on [0,1]. Return physical time for
     # every signal and use identical knot values at coincident samples.
     tm = Vector{Float64}(undef,last(nodes))
@@ -250,9 +253,21 @@ end
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
     X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
-    r = isnothing(a.w) ? nothing : a.evaluate(st.solution)
     tf = e.nominal.oclk == 0 ? e.prob.data.T : st.solution[e.nominal.oclk+1]
-    tr = _reduced_trajectory(a,r,X,U,tf)
+    valid_time = isfinite(tf) && tf > 0
+    finite = valid_time && all(isfinite,st.solution)
+    r = finite && !isnothing(a.w) ? a.evaluate(st.solution) : nothing
+    valid = finite && (isnothing(a.w) || !isnothing(r))
+    if !valid && st.status in (MadNLP.SOLVE_SUCCEEDED,MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL)
+        e.cache[] = merge(e.cache[],(;last=nothing))
+        error("invalid final reduced trajectory despite solver status $(st.status)")
+    end
+    # Keep a failed iterate inspectable even when its moment rollout stopped early.
+    tr = valid_time ? _reduced_trajectory(a,r,X,U,tf) : nothing
+    if !valid
+        return Solution{typeof(e)}(e,X,U,zeros(0,0),zeros(0,0),tf,st.objective,
+            Symbol(st.status),st.iter,t,st,params(e),zeros(0,0),zeros(0,0,0),tr)
+    end
     P = isnothing(tr.P) ? zeros(0,0) : tr.P.values[:,tr.nodes]
     if _covariance(e.prob)
         S,Σ,L = zeros(0,0),tr.Σ.values[:,tr.nodes],r.L
@@ -269,6 +284,7 @@ _eltype(::ReducedEngine) = Float64
 
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
     _hasW(s.engine.prob) || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))
+    isempty(s.P) && throw(ArgumentError("feedback unavailable after a failed moment rollout"))
     _covariance(s.engine.prob) && return (;s.L,s.Σ)
     tr = s.nlp
     L = stack(tr.L,tr.u.t)

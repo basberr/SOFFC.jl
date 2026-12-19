@@ -404,7 +404,7 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
     (;cb,update!,invalidate!) = moment_callbacks(e,nom,meta.x0,forward!,pullback!;HL)
     function evaluate(v)
         cost = update!(v)
-        isfinite(cost) || error("invalid covariance rollout at solution")
+        isfinite(cost) || return nothing
         allP,allΣ = copy.(r.allP),copy.(Σ)
         (;cost,P=allP[r.grid.edge],Σ=allΣ[r.grid.edge],L=copy(gains(v)),allP,allΣ)
     end

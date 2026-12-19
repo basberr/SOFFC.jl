@@ -46,12 +46,15 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         mktempdir() do cache_dir
             ct.save_cached_node_ast(p,(old,mp.terminal_expr(p));key,cache_dir)
             delete!(mp.traces,key)
-            disk = mp.problem(p;cache_dir,exact=false)
-            session = mp.problem(p;cache_dir,exact=false)
+            # Independent engines share compiled kernels even on a concurrent miss.
+            tasks = [Threads.@spawn mp.problem(p;cache_dir,exact=false) for _ in 1:2]
+            disk,session = fetch.(tasks)
+            @test disk.e.code === session.e.code && disk.w !== session.w
             @test !disk.k.openloop && !session.k.openloop
             @test disk.k.values! === session.k.values!
             @test isfinite(session.cb.obj(session.meta.x0))
             @test isnothing(session.k.contract)
+            @test_throws ArgumentError mp.solver_model(session;hessian=:exact)
             exact = mp.problem(p;cache_dir,exact=true)
             @test !isnothing(exact.k.contract)
             @test isnothing(mp.problem(p;cache_dir,exact=false).k.contract)
@@ -86,6 +89,16 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
     @test sol.status == :SOLVE_SUCCEEDED
     restart = ct._reduced_model(eng;guess=sol)
     @test norm(restart.cb.res!(zeros(eng.ncon),restart.meta.x0),Inf) < 1e-6
+    @testset "Restoration drops the SR1 history" begin
+        ips = eng.cache[].solver
+        B = ips.kkt.linear_solver
+        B.U = view(ones(eng.nvar,1),:,1:1)
+        B.active = 1
+        MadNLP.eval_lag_hess_wrapper!(ips,ips.kkt,ips.x,ips.y;is_resto=true)
+        @test B.active == 0 && isempty(B.U)
+        MadNLP.eval_lag_hess_wrapper!(ips,ips.kkt,ips.x,ips.y)
+        @test isempty(B.U)
+    end
     @testset "Reduced base solver override" begin
         raw = Engine(p;method)
         ips = build_solver(p; method, engine=raw, linear_solver=:mumps, memory=0)
@@ -102,14 +115,19 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         MadNLP.mul!(y,ips.kkt,x)
         @test MadNLP.full(y) ≈ reference
     end
-    @testset "Invalid moment trials in $formulation" for formulation in (:cost_to_go,:covariance)
+    @testset "Invalid moment trials in $formulation ($gain_policy)" for (formulation,gain_policy) in
+            ((:cost_to_go,:explicit),(:covariance,:explicit),(:covariance,:eliminated))
         mp = ct.Midpoint
         data = ProblemData(;nx=1,nu=1,nw=1,ny=1,N=5,T=1.,x0=[0.],P0=fill(0.1,1,1))
         q = SOFFCProblem(data,(x,u,t)->[u[1]],(x,u,t)->fill(0.1,1,1),
             (x,t)->[x[1]],(x,t)->fill(1-x[1],1,1),
             (x,u,t)->x[1]^2+u[1]^2,(x,t)->x[1]^2;
             mass_matrix=(x,t)->fill(1+x[1],1,1),formulation)
-        a = mp.problem(q)
+        engine = Engine(q;method,gain_policy)
+        @test_throws ErrorException update_boundary!(engine;x0=[1.],P0=ones(1,1))
+        @test engine.nominal.x0c == data.x0 && engine.P0 == data.P0
+        a = ct._reduced_model(engine)
+        engine.cache[] = (;a)
         v = zeros(length(a.meta.x0))
         value = a.cb.obj(v)
         gradient = a.cb.grad!(similar(v),v)
@@ -125,7 +143,17 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             @test a.cb.obj(trial) == Inf
             @test all(isnan,a.cb.grad!(similar(v),trial))
             @test all(isnan,curvature(trial))
+            st = (;solution=trial,objective=Inf,status=MadNLP.MAXIMUM_ITERATIONS_EXCEEDED,iter=3)
+            failed = ct._finish(engine,st,0.,true,true)
+            @test failed.status == :MAXIMUM_ITERATIONS_EXCEEDED && failed.iter == 3
+            @test failed.x[1,2] == state
+            @test all(isempty,(failed.P,failed.S,failed.Σ,failed.L))
+            @test isnothing(nominal_grid(failed).P)
+            @test_throws ArgumentError feedback_gain_cov(failed)
+            @test_throws ErrorException ct._finish(engine,merge(st,(;status=MadNLP.SOLVE_SUCCEEDED)),0.,false,false)
             @test curvature(v) ≈ baseline
+            valid = ct._finish(engine,merge(st,(;solution=v,objective=value)),0.,false,false)
+            @test !isempty(valid.P)
             @test a.cb.obj(v) ≈ value
             @test a.cb.grad!(similar(v),v) ≈ gradient
         end
@@ -201,6 +229,23 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
     @test tr.P(0.) == p.data.P0 && tr.x(0.) == p.data.x0
     @test tr.Σ.values[:,tr.nodes] == fb.Σ
 
+    @testset "Reduced observation updates are atomic" begin
+        function sensor(x0,offset)
+            d = ProblemData(;nx=1,nu=1,nw=1,ny=1,N=5,T=1.,x0=[x0],P0=ones(1,1),
+                            params=(;offset))
+            SOFFCProblem(d,(x,u,t,p)->[u[1]],(x,u,t,p)->ones(1,1),
+                (x,t,p)->[x[1]],(x,t,p)->fill(x[1]-p.offset,1,1),
+                (x,u,t,p)->x[1]^2+u[1]^2,(x,t,p)->x[1]^2)
+        end
+        e = Engine(sensor(0.,1.);method)
+        @test_throws ErrorException update_params!(e;offset=0.)
+        @test_throws ErrorException ct._sync_engine!(e,sensor(2.,2.))
+        @test params(e).offset == 1. && e.nominal.x0c == [0.]
+        # Both separate updates would be singular, the pair is valid.
+        ct._sync_engine!(e,sensor(1.,0.))
+        @test params(e).offset == 0. && e.nominal.x0c == [1.]
+    end
+
     @testset "Endpoint averaging" begin
         drift(x,u,t) = [x[2],f_plant(x,u,t)[2]/M_plant(x,t)[2,2]]
         q = SOFFCProblem(plant_data(11),drift,G_plant,g_plant,H_plant,ell_plant,phi_plant)
@@ -232,6 +277,11 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         @test typeof(s.engine.cache[].model) === typeof(eng.cache[].model)
         @test typeof(s.engine.cache[].solver) === typeof(eng.cache[].solver)
         @test final_time(s) ≈ 1 atol=2e-6
+        bad = copy(s.stats.solution)
+        bad[s.engine.nominal.oclk+1] = NaN
+        st = (;solution=bad,objective=Inf,status=MadNLP.MAXIMUM_ITERATIONS_EXCEEDED,iter=3)
+        failed = ct._finish(s.engine,st,0.,true,true)
+        @test isnothing(failed.nlp) && isempty(failed.P) && failed.x == s.x
         @test last(times(s)) == final_time(s)
         @test s.nlp.L.t[end] == s.nlp.P.t[end] == s.tf
         @test s.nlp.u.t[end] ≈ 0.95s.tf

@@ -29,9 +29,6 @@
 # The result goes to the IPM as its start.  Statistics: `restoration_stats(engine).gain_start`.
 # =============================================================================
 
-# the last start's statistics, per engine (an Engine is immutable: keyed by its cache Ref)
-const _GAIN_START = WeakKeyDict{Any,Any}()
-
 # t <- D0_b^-T t, D0 = [L_P 0; C L_Σ] (Lyapunov operators in vech coordinates, C the
 # Σ <- P block); x: output, length 2np
 function _moment_d0t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf)

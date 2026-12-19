@@ -27,7 +27,7 @@
 # carry one, so it works with every linear solver.
 
 """
-    _Restorer(engine, inner) <: MadNLP.AbstractUserCallback
+    _Restorer(engine, inner, gmap, gain_start) <: MadNLP.AbstractUserCallback
 
 MadNLP's intermediate callback for a toolbox solve: forwards to `inner` (the
 user's callback, or MadNLP's no-op) and carries the engine for the structural
@@ -40,8 +40,9 @@ mutable struct _Restorer{CB} <: MadNLP.AbstractUserCallback
     accepted::Int              # ... and accepted
     last_k::Int                # the iteration of the last accepted projection
     gmap::Any                  # noise_order = 1: the moment Newton's _GainMap, built on first use
+    gain_start::Union{Nothing,NamedTuple}
 end
-_Restorer(e::Engine, inner) = _Restorer(e, inner, 0, 0, typemin(Int) ÷ 2, nothing)
+_Restorer(e::Engine, inner, gm, stats) = _Restorer(e, inner, 0, 0, -3, gm, stats)
 (r::_Restorer)(solver, status::MadNLP.AbstractUserCallbackStatus) = r.inner(solver, status)::Bool
 
 # The moment Newton's stage blocks for the projections under noise_order = 1 (built once).
@@ -75,10 +76,10 @@ structural projection was installed (no `P`, or `structural_restoration = false`
 """
 function restoration_stats(e::Engine)
     c = e.cache[]
-    c === nothing && return nothing
+    (c === nothing || c.solver === nothing) && return nothing
     r = c.solver.intermediate_callback
     r isa _Restorer || return nothing
-    (tried=r.tried, accepted=r.accepted, gain_start=get(_GAIN_START, e.cache, nothing))
+    (tried=r.tried, accepted=r.accepted, gain_start=r.gain_start)
 end
 
 # ---- the whole linearisation of a projection from the generated kernels -----------
@@ -250,8 +251,10 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
     c = e.code
     M, nnode, np = e.M, e.nnode, e.npx
     N = M + 1
-    X, U, _, _, _ = _unflatten(e, v)
-    dts = c.ntf > 0 ? [Float64(v[(t-1)*nnode+c.otf+1]) / M for t in 1:M] : fill(nominal_step(d), M)
+    # Project on the host. Read the free-time clocks from the same host copy.
+    w = Vector{Float64}(Array(v))
+    X, U, _, _, _ = _unflatten(e, w)
+    dts = c.ntf > 0 ? [w[(t-1)*nnode+c.otf+1] / M for t in 1:M] : fill(nominal_step(d), M)
     tN = c.ntf > 0 ? M * dts[M] : d.T
     # the live parameter values; `nothing` when none are declared (what the maps take)
     p = _npar(d) == 0 ? d.params : params(e)
@@ -267,10 +270,9 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
     covariance = _covariance(prob)
     cross = c.cross && !covariance
     nodes = roll || covariance ? Vector{NamedTuple}(undef, M) : nothing
-    lin = isnothing(nodes) && !cross ? _stage_lin(e, v, X, U, dts, p, scP, scS, stage) : nothing
+    lin = isnothing(nodes) && !cross ? _stage_lin(e, w, X, U, dts, p, scP, scS, stage) : nothing
     P, S, nfell = _complete_moments(prob, X, U, dts, p, P0, tN;
         lin, nodes, regulator=e.hasW && !covariance, cross, stage)
-    w = Vector{Float64}(Array(v))
     if covariance
         stages = reshape(view(w, 1:M*nnode), nnode, M)
         gains = reshape(view(stages, c.ou+e.nu+1:c.oxd, :), e.nu, e.nx, M)

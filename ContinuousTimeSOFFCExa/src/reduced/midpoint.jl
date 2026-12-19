@@ -148,13 +148,15 @@ const trace_version = CT._code_fingerprint(@__FILE__)
 function coefficients(p,lifted,use_cache,cache_dir,exact,trace)
     use_cache || return (trace_coefficients(p,lifted,exact),terminal_weight(p,exact))
     key = merge(CT.compute_cache_key(p,trace),(;midpoint=trace_version,lifted,exact))
-    k,Qf = get!(traces,key) do
-        ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
-        if isnothing(ast)
-            ast = (coefficient_expr(p,lifted,exact),terminal_expr(p,exact))
-            CT.save_cached_node_ast(p,ast;key,cache_dir)
+    k,Qf = lock(CT._CODE_LOCK) do
+        get!(traces,key) do
+            ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
+            if isnothing(ast)
+                ast = (coefficient_expr(p,lifted,exact),terminal_expr(p,exact))
+                CT.save_cached_node_ast(p,ast;key,cache_dir)
+            end
+            map(materialize,ast)
         end
-        map(materialize,ast)
     end
     kernel_for(p,k),Qf
 end
@@ -323,7 +325,7 @@ function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
     # Return independent snapshots so later solver calls cannot mutate them.
     function evaluate(v)
         cost = update!(v)
-        k.covariance && !isfinite(cost) && error("Riccati policy iteration failed at the final point")
+        isfinite(cost) || return nothing  # the workspace can contain an incomplete rollout
         r = w.r
         allP = copy.(r.allP)
         P = allP[r.grid.edge]
@@ -341,6 +343,7 @@ function trajectory(a,s)
     X,U = CT._unflatten(a.e,s.solution)
     d = a.e.prob.data
     r = isnothing(a.w) ? (;) : a.evaluate(s.solution)
+    isnothing(r) && error("invalid moment rollout at solution")
     tf = a.e.oclk == 0 ? d.T : s.solution[a.e.oclk+1]
     control = LinearControls.reconstruct(U,tf;lower=d.u_lb,upper=d.u_ub)
     (;X,U,P=get(r,:P,nothing),S=get(r,:S,nothing),control,tf)

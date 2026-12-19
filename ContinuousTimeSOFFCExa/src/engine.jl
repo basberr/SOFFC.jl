@@ -322,7 +322,7 @@ See also [`params`](@ref), [`resolve!`](@ref).
 """
 update_params!(e::Engine; kw...) = _update_params!(e, e.x0c, kw)
 
-function _update_params!(e::Engine{T}, x0, kw) where {T}
+function _update_params!(e::Engine{T}, x0, kw, prob=e.prob) where {T}
     d = e.prob.data
     _npar(d) == 0 && error(
         "this problem declares no parameters; add `params = (...)` to ProblemData " *
@@ -335,7 +335,7 @@ function _update_params!(e::Engine{T}, x0, kw) where {T}
         v = Base.setindex(v, T(val), 2 + i)
     end
     p = NamedTuple{ks}(ntuple(i -> Float64(v[2+i]), length(ks)))
-    _check_observation(e.prob, Float64.(x0), 0.0, _pnum(d, p))
+    _check_observation(prob, Float64.(x0), 0.0, _pnum(d, p))
     e.par[] = v
     e
 end
@@ -347,12 +347,14 @@ Overwrite the initial condition, with nothing rebuilt: `x0` and `P0` are data
 read by the residual, not generated code.  The model's start values are not
 touched; see `resolve!`.
 """
-function update_boundary!(e::Engine{T}; x0=nothing, P0=nothing) where {T}
+update_boundary!(e::Engine; x0=nothing, P0=nothing) = _update_boundary!(e,e.prob,x0,P0)
+
+function _update_boundary!(e::Engine{T}, prob, x0, P0) where {T}
     x = if x0 !== nothing
         v = collect(float.(x0))
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
         _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
-        _check_observation(e.prob, v, 0.0, _pnum(e.prob.data, params(e)))
+        _check_observation(prob, v, 0.0, _pnum(prob.data, params(e)))
         Vector{T}(v)
     end
     p = if P0 !== nothing
@@ -391,7 +393,8 @@ end
              check_weights = true) -> Solution
 
 Solve again with NOTHING rebuilt: same ExaModel, same MadNLP solver, only
-different numbers (after `update_params!`, `update_boundary!` or `set_scales!`).
+different numbers (after `update_params!` or `update_boundary!`). A change of
+scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
 `warm = true` restarts at the previous solution; `x0` is a full primal start of
 length `nvar` (not the initial state -- that is `update_boundary!`).
 
@@ -438,6 +441,18 @@ function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
         "Re-run the first `solve` without overriding `fixed_variable_treatment`.")
     _reset_counters!(ca.solver.cnt)
     mu0 = warmb ? _warm_barrier(ca.solver) : nothing
+    r = ca.solver.intermediate_callback
+    if r isa _Restorer
+        r.tried = r.accepted = 0
+        r.last_k = -3  # outside the two-iteration cooldown
+        r.gain_start = nothing
+    end
+    S = _unwrap_ls(ca.solver.kkt.linear_solver)
+    if S isa SweepSolver
+        S.cnt = _SweepCounts()
+        S.dM_last = 0.0
+        S.inner isa BlockTridiagSolver && (S.inner.nfallback = 0)
+    end
     t = @elapsed st = if mu0 === nothing
         Base.invokelatest(MadNLP.solve!, ca.solver)
     else

@@ -140,8 +140,15 @@ function build_node_code(prob::AbstractOptimalControlProblem;
 
     # Every NodeCode carries its provenance, including code traced without a cache.
     trace_key = compute_trace_key(prob)
-    key = use_cache ? compute_cache_key(prob, trace_key) : nothing
-    if use_cache
+    use_cache || return _build_node_code(prob, trace_key, nothing, verbose, codegen, eltype, cache_dir)
+    key = compute_cache_key(prob, trace_key)
+    lock(_CODE_LOCK) do
+        _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_dir)
+    end
+end
+
+function _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_dir)
+    if key !== nothing
         hit = get(_SESSION_CODE, (key, codegen, eltype), nothing)
         if hit !== nothing
             verbose && (println("  [session hit] reusing compiled node code for ",
@@ -513,7 +520,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     ast = NodeAST(layout, res_expr, jac_expr, hes_expr, tail_ast, obj_ast, times)
 
     cd = materialize_node_code(ast, trace_key; codegen=codegen, eltype=eltype)
-    use_cache || return cd
+    key === nothing && return cd
     save_cached_node_ast(prob, ast; cache_dir=cache_dir, verbose=verbose, key=key)
     _SESSION_CODE[(key, codegen, eltype)] = cd
 end

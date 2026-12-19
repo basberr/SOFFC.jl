@@ -281,7 +281,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     # noise_order = 1: the start's P, Σ (and W) solved from their own rows along the
     # guess, which `complete_guess` filled from the noise along the mean
     gm1 = nothing
-    delete!(_GAIN_START, e.cache)
+    gain_stats = nothing
     if gmode === :recursion && e.hasP && model.meta.x0 isa Vector{Float64}
         # the guess's gains replaced by the best gains for its mean (gainstart.jl), at
         # the point MadNLP will actually start from: its push off the bounds applied first
@@ -295,7 +295,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         bf = float(get(kwargs, :bound_fac, warm_start === true ? 1e-8 : 1e-2))
         v1 = _madnlp_push!(Vector{Float64}(model.meta.x0), lv, uv, bp, bf)
         w1, rs = Base.invokelatest(_gain_recursion, e, v1; gm=gm1, lb=lv, ub=uv)
-        _GAIN_START[e.cache] = rs
+        gain_stats = rs
         if w1 === nothing
             @warn("gain_start = :recursion: neither the guess's gains nor L = 0 have " *
                   "valid moments along the guess; starting from the guess as it is")
@@ -323,6 +323,11 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     end
     ls = linear_solver isa Symbol ? _ls(linear_solver) : linear_solver
     lsym = linear_solver isa Symbol ? linear_solver : nothing
+    if ls === SweepSolver && e.hasP && !_congruent_scales(e)
+        auto_sweeps || throw(ArgumentError(
+            "linear_solver=:sweeps requires scales of the form pack_vech(d*d'). Use :mumps for arbitrary positive factors."))
+        lsym, ls = :mumps, _ls(:mumps)
+    end
     if ls === SweepSolver
         if nlp_scaling
             @warn("linear_solver = :sweeps needs nlp_scaling = false: " *
@@ -446,8 +451,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     # intermediate_callback is kept inside
     if structural_restoration && e.hasP
         opts[:intermediate_callback] = _Restorer(e,
-            get(opts, :intermediate_callback, MadNLP.NoUserCallback()))
-        gm1 === nothing || (opts[:intermediate_callback].gmap = gm1)
+            get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
     if T !== Float64
         # MadNLP <= 0.11 does not auto-convert Float64 option values to T in MadNLPOptions{T}.

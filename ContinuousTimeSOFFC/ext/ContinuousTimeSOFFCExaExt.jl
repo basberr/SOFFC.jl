@@ -315,7 +315,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     d = prob.data
     key = _exa_key(kind, d, cfg.fun, b, opts, autoscale)
     c = cfg.engine
-    if opts.iterative && c !== nothing && isequal(c.key, key)
+    if opts.iterative && c !== nothing && c.engine.cache[] !== nothing && isequal(c.key, key)
         e = c.engine
         CTE._sync_engine!(e, prob)
         sol = CTE.resolve!(e; warm=true)   # counters reset per call: sol.iter is this one's
@@ -483,6 +483,10 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     _chance_any(soffc.chance_bounds) && error("ExaBackend does not support chance_bounds yet.")
 
     sol = _exa_run!(soffc, :soffc, b, opts; autoscale)
+    _store_exa_soffc!(soffc, sol, _solved(sol) && opts.save_inifile)
+end
+
+function _store_exa_soffc!(soffc, sol, save)
     grid = isnothing(sol.nlp) ? nothing : CTE.nominal_grid(sol)
     xopt = sol.x
     uopt = isnothing(grid) ? _from_exa_u(sol.u) : grid.u
@@ -494,10 +498,17 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     S = isnothing(grid) ? sol.S : grid.S
     sopt = isnothing(S) || isempty(S) ? zeros(size(popt)) : S
     σopt = isnothing(grid) ? (_covariance(sol.engine.prob) ? sol.Σ : nothing) : grid.Σ
-    gains = _exa_gains(soffc, sol, tsopt, T_val, grid)
-    _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
-        save=_solved(sol) && opts.save_inifile, gains, nlp=sol.nlp)
-    _solved(sol) && opts.save_inifile && _save_warm(soffc, sol)
+    if isempty(popt)
+        # A failed reduced rollout has no moments from which to recover gains.
+        soffc.sol = ContinuousTimeSOFFC.SoffcSolution(xopt, uopt, popt, sopt,
+            nothing, tsopt, T_val, sol.nlp)
+        soffc.lqg = nothing
+    else
+        gains = _exa_gains(soffc, sol, tsopt, T_val, grid)
+        _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
+            save, gains, nlp=sol.nlp)
+        save && _save_warm(soffc, sol)
+    end
     soffc.cost = sol.objective
     soffc.solved = _solved(sol)
 

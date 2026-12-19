@@ -235,6 +235,11 @@ a shared boundary and the left limit at final time. Both access methods
 preserve their own data after `resolve!`. Full KKT solutions have
 `s.nlp === nothing` and do not support `nominal_grid`.
 
+Check `s.status` before using a trajectory. If a failed reduced solve cannot
+propagate moments at its final iterate, `s.x` and `s.u` still contain that
+iterate. The moment and gain arrays are empty and their signals are
+`nothing`. An invalid final time also leaves `s.nlp` unavailable.
+
 #### Choosing feedback for reduced covariance
 
 Reduced `:covariance` requires a fixed horizon. Both gain policies support
@@ -548,7 +553,7 @@ but parameter **names** are, because the functions are traced against a
 ## Re-solving without rebuilding
 
 `resolve!` runs MadNLP again on the same model, the same solver and the same KKT
-structure. Only the numbers differ.
+structure. Each call resets the restoration and sweep statistics.
 
 ```julia
 sol = solve(prob; engine = e)      # builds once
@@ -638,6 +643,12 @@ selects sweeps. Non-unit engine scales and explicit block settings take
 precedence. If you specify the solver yourself, pass `autoscale=true` to
 request scaling. Use `autoscale=false` to keep the current scales. A saved
 warm state always restores its own scales.
+
+Changing a scale with `set_scales!` or `autoscale!` invalidates the solver
+because its starting point and gain bounds use the old units. Rebuild with
+`solve(prob; engine=e, autoscale=false)` to retain the new scales and reuse
+the traced code. For `:sweeps`, supply each scale as `pack_vech(d * d')` for
+a positive vector `d`. With other positive factors, `:auto` uses MUMPS.
 
 When a `guess` is passed, `build_solver` widens the boundary-only scale by the
 envelope of that guess's `P`/`S` trajectory automatically — `P0` and `Qf` pin the

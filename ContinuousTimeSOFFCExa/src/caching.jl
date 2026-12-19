@@ -164,6 +164,7 @@ cache_filepath(prob::AbstractOptimalControlProblem; cache_dir::String=DEFAULT_CA
 # disk key plus `codegen`.  Handing back the same object keeps the kernel types,
 # so everything specialised on them (Polyester drivers, KA kernels) is reused.
 const _SESSION_CODE = Dict{Any,NodeCode}()
+const _CODE_LOCK = ReentrantLock()
 
 """
     load_cached_node_ast(prob; cache_dir, verbose=false, key=nothing) -> NodeAST or nothing
@@ -262,17 +263,15 @@ function clear_cache!(problem_name::Union{Nothing,String}=nothing; cache_dir::St
     lock(_POINT_LOCK) do
         filter!(kv -> problem_name !== nothing && first(kv).problem_name != problem_name, _POINT_CODE)
     end
-    for k in collect(keys(Midpoint.traces))
-        (problem_name === nothing || k.problem_name == problem_name) && delete!(Midpoint.traces, k)
-    end
-    for k in collect(keys(_SESSION_CODE))
-        (problem_name === nothing || first(k).problem_name == problem_name) &&
-            delete!(_SESSION_CODE, k)
-    end
-    isdir(cache_dir) || return
-    for f in readdir(cache_dir)
-        _is_cache_file(f, problem_name) || continue
-        rm(joinpath(cache_dir, f); force=true)
-        println("  [cache cleared] removed $(joinpath(cache_dir, f))")
+    lock(_CODE_LOCK) do
+        keep(key) = problem_name !== nothing && key.problem_name != problem_name
+        filter!(kv -> keep(first(kv)), Midpoint.traces)
+        filter!(kv -> keep(first(first(kv))), _SESSION_CODE)
+        isdir(cache_dir) || return
+        for f in readdir(cache_dir)
+            _is_cache_file(f, problem_name) || continue
+            rm(joinpath(cache_dir, f); force=true)
+            println("  [cache cleared] removed $(joinpath(cache_dir, f))")
+        end
     end
 end

@@ -65,7 +65,11 @@ mutable struct Solver <: MN.AbstractLinearSolver{Float64}
     W::typeof(lu_storage(1))
     tmp::Vector{Float64}
     newton::Union{Nothing,NewtonKrylov}
+    reset_sr1!::Union{Nothing,Function}
 end
+Solver(base,dim,n) = Solver(base,dim,view(zeros(n,0),:,1:0),0,
+    zeros(dim,0),lu_storage(0),Float64[],nothing,nothing)
+
 function Solver(csc;opt,logger=MN.MadNLPLogger())
     base = if isnothing(opt.sweep_layout)
         CT._make_linear_solver(MN.MumpsSolver,csc;opt=MN.default_options(MN.MumpsSolver),logger)
@@ -74,8 +78,7 @@ function Solver(csc;opt,logger=MN.MadNLPLogger())
     else
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
     end
-    Solver(base,size(csc,1),view(zeros(opt.reduced_nvar,0),:,1:0),0,
-           zeros(size(csc,1),0),lu_storage(0),Float64[],nothing)
+    Solver(base,size(csc,1),opt.reduced_nvar)
 end
 if isdefined(MN,:create_linear_solver)
     MN.create_linear_solver(::Type{Solver},csc::SparseMatrixCSC;kwargs...) = Solver(csc;kwargs...)
@@ -121,6 +124,8 @@ function MN.factorize!(B::Solver)
     copyto!(view(Z,1:n,:),B.U)
     fill!(view(Z,n+1:B.dim,:),0.)
     solve_updates!(B.base,Z,B.U)
+    # A residual check can replace the chain factorization with a sparse one.
+    MN.inertia(B.base) == (n,0,B.dim-n) || return
     size(B.W,1) == m || (B.W = lu_storage(m))
     W = B.W.factors
     mul!(W,B.U',view(Z,1:n,:))
@@ -169,8 +174,8 @@ function MN.eval_lag_hess_wrapper!(s::MN.AbstractMadNLPSolver,
         Tuple{typeof(s),MN.AbstractKKTSystem,typeof(x),typeof(y)},s,kkt,x,y;is_resto)
     if is_resto
         B = kkt.linear_solver
-        B.active = 0
-        B.U = view(B.U,:,1:0)
+        # Discard both the update and the secant pairs spanning restoration.
+        isnothing(B.reset_sr1!) || B.reset_sr1!()
         if B.newton !== nothing
             B.newton.ready = B.newton.active = false
         end
@@ -209,6 +214,8 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
         get(opts,:kkt_system,MN.SparseKKTSystem) === MN.SparseKKTSystem &&
         get(opts,:equality_treatment,MN.EnforceEquality) === MN.EnforceEquality ||
         throw(ArgumentError("reduced KKT requires the standard sparse system, RelaxBound and EnforceEquality"))
+    !deterministic && hessian === :exact && isnothing(a.k.contract) &&
+        throw(ArgumentError("hessian=:exact requires Midpoint.problem(...; exact=true)"))
     memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
     linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
         "reduced KKT supports :auto, :mumps and :blocktridiag"))
@@ -227,14 +234,17 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     else
         (secant_callbacks(a,solver,n,memory)...,nothing)
     end
+    reset_sr1! = iszero(memory) ? nothing : reset!
     m = model(e,callbacks,a.meta)
     ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
         general_chain=!local_midpoint(e),sr1_memory=memory,
-        intermediate_callback=RoundoffFilter.Guard(iszero(memory) ? nothing : reset!),
+        intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
         tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
     solver[] = ips.kkt.linear_solver
     solver[].newton = nk
+    # Restoration also needs the reset when a user supplies their own callback.
+    solver[].reset_sr1! = reset_sr1!
     (;solver=ips,model=m,last=nothing,reset!,a)
 end
 
@@ -256,6 +266,10 @@ function secant_callbacks(a,solver,n,memory)
     function objh!(out,x)
         x == at || grad!(similar(g),x)
         cb.objh!(out,x)
+        if !all(isfinite,x) || !all(isfinite,g) || !all(isfinite,out)
+            reset!()
+            return out
+        end
         if isfinite(lastx[1]) && lastx != x
             s,y = length(history) == memory ? popfirst!(history) : (similar(g),similar(g))
             s .= x .- lastx
@@ -265,6 +279,10 @@ function secant_callbacks(a,solver,n,memory)
                 r,c = o.I[i],o.J[i]
                 y[r] -= out[i]*s[c]
                 r == c || (y[c] -= out[i]*s[r])
+            end
+            if !all(isfinite,s) || !all(isfinite,y)
+                reset!()
+                return out
             end
             push!(history,(s,y))
             rank = 0

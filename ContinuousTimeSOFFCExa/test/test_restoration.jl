@@ -4,6 +4,14 @@
 
 const CTE_ = ContinuousTimeSOFFCExa
 
+# Device vectors allow a bulk host transfer but may forbid scalar indexing.
+struct _BulkOnly <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::_BulkOnly) = size(v.data)
+Base.Array(v::_BulkOnly) = copy(v.data)
+Base.getindex(::_BulkOnly, ::Int) = error("scalar indexing")
+
 struct _CountingCallback <: MadNLP.AbstractUserCallback
     n::Base.RefValue{Int}
 end
@@ -83,6 +91,10 @@ end
             @test nfell == 0
             @test norm(_res(e, p), Inf) <= 1e-8
             @test isapprox(p, v0; rtol=1e-6)
+            if e.code.ntf > 0
+                host, _ = CTE_._project_flows(e, _BulkOnly(w); roll=false)
+                @test host ≈ p
+            end
             # the mean off as well: rolled out from x0 under the same controls
             c = e.code
             for t in 1:e.M, k in 1:e.nx
