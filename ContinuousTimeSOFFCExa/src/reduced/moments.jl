@@ -293,11 +293,11 @@ function local_integral(c,P0,S0,h,m)
     for j in 1:m
         step!(P[j+1],fac,fp,P[j])
     end
-    total,S = 0.0,S0
+    total,S,left = 0.0,copy(S0),similar(S0)
     for j in m:-1:1
-        left = step!(zeros(n,n),fac,fs,S)
+        step!(left,fac,fs,S)
         total += dt*running(c,P[j],P[j+1],left,S)
-        S = left
+        S,left = left,S
     end
     total
 end
@@ -317,10 +317,17 @@ function select_grid(r,e,cost)
         old = openloop ? h*openloop_running(c,r.P[i],r.P[i+1]) :
               h*running(c,r.P[i],r.P[i+1],r.S[i],r.S[i+1])
         m = 1
-        while m < 32
+        # The filter starts at P₀ and the regulator runs backward from Qf.
+        # Either boundary can produce a fast Riccati transient.
+        boundary = i == 1 || i == e.M
+        limit = boundary && !openloop ? 16_384 : 32
+        while m < limit
             new = openloop ? openloop_integral(c,r.P[i],h,2m) :
                   local_integral(c,r.P[i],r.S[i+1],h,2m)
-            abs(new-old) <= 0.005*(abs(new)+floor) && break
+            # An unresolved transient can inflate the coarse cost. Bound
+            # its contribution using the cost-to-go at the interval start.
+            scale = m < 32 ? floor : min(floor,abs(dot(r.S[i],r.P[i])))
+            abs(new-old) <= 0.005*(abs(new)+scale) && break
             old = new
             m *= 2
         end

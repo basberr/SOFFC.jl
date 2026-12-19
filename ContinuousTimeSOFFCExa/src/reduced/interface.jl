@@ -147,7 +147,8 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     merge!(opts,Dict{Symbol,Any}(kwargs))
     isnothing(warm) || (opts[:dual_initialized]=true)
     ca = Midpoint.solver_model(a;tol,hessian,opts...)
-    e.cache[] = ca
+    grid_data = substeps === :auto && !isnothing(a.w) ? _grid_data(e) : nothing
+    e.cache[] = merge(ca,(;grid_data))
     ca.solver
 end
 
@@ -159,8 +160,13 @@ function _check_observation_trajectory(e::ReducedEngine,v)
 end
 function resolve!(e::ReducedEngine;warm=true,warm_barrier=true,x0=nothing,
                   check_psd=true,check_weights=true)
+    _resolve!(e;warm,warm_barrier,x0,check_psd,check_weights)
+end
+
+_grid_data(e) = (;params=params(e),x0=copy(e.nominal.x0c),P0=copy(e.P0))
+
+function _prepare_restart!(e::ReducedEngine,v)
     ca = e.cache[]
-    isnothing(ca) && error("call solve before resolve!")
     a = ca.a
     a.nominal.sync!()
     if !isnothing(a.w)
@@ -173,8 +179,18 @@ function resolve!(e::ReducedEngine;warm=true,warm_barrier=true,x0=nothing,
         end
         a.invalidate!()
     end
+    if !isnothing(ca.grid_data)
+        data = _grid_data(e)
+        if data != ca.grid_data
+            next = Midpoint.reselect_grid(a,v)
+            if !isnothing(next)
+                reset! = ca.regrid!(next)
+                ca = merge(ca,(;a=next,reset!))
+            end
+            e.cache[] = merge(ca,(;grid_data=data))
+        end
+    end
     ca.reset!()
-    _resolve!(e;warm,warm_barrier,x0,check_psd,check_weights)
 end
 
 function warm_state(e::ReducedEngine)

@@ -392,8 +392,9 @@ end
     resolve!(engine; warm = true, warm_barrier = true, x0 = nothing, check_psd = true,
              check_weights = true) -> Solution
 
-Solve again with NOTHING rebuilt: same ExaModel, same MadNLP solver, only
-different numbers (after `update_params!` or `update_boundary!`). A change of
+Solve again with the same ExaModel and MadNLP solver after `update_params!`
+or `update_boundary!`. Reduced KKT rechecks automatic moment subdivisions
+when the data change and resizes moment storage if needed. A change of
 scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
 `warm = true` restarts at the previous solution; `x0` is a full primal start of
 length `nvar` (not the initial state -- that is `update_boundary!`).
@@ -413,6 +414,8 @@ function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothin
     _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
 end
 
+_prepare_restart!(e::Engine, v) = nothing
+
 function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
     ca = e.cache[]
     ca === nothing && error(
@@ -429,6 +432,7 @@ function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
         copyto!(ca.model.meta.x0, ca.last)
     end
     _check_observation_trajectory(e, ca.model.meta.x0)
+    _prepare_restart!(e, ca.model.meta.x0)
     warmb = warm_barrier && warm && x0 === nothing && ca.last !== nothing
     # A second `solve!` broadcasts the model's full x0 into MadNLP's primal
     # vector, which fails if `MakeParameter` removed the fixed variables (hence

@@ -221,8 +221,7 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     w = workspace(e,k,P0,Qf,counts)
     initial = initial_cost!(w,e,k,v)
     if substeps === :auto
-        counts = select_grid(w.r,e,initial)
-        CT._covariance(p) && refine_covariance_grid!(counts,w,k,e.dtau,L_guess,L_lb,L_ub)
+        counts = automatic_counts(w,e,k,initial,L_guess,L_lb,L_ub)
         if any(>(1),counts)
             w = workspace(e,k,P0,Qf,counts)
             initial = initial_cost!(w,e,k,v)
@@ -233,6 +232,35 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     end
     policy = gain_policy === :eliminated ? policy_storage(w,e,k) : nothing
     build_oracle(e,k,nominal,meta,counts,w,initial,policy)
+end
+
+function automatic_counts(w,e,k,cost,L,L_lb=nothing,L_ub=nothing)
+    counts = select_grid(w.r,e,cost)
+    k.covariance && refine_covariance_grid!(counts,w,k,e.dtau,L,L_lb,L_ub)
+    counts
+end
+
+# Probe one step per interval, just as on a fresh solve. A previously
+# refined tape has different node indices and cannot serve as this probe.
+function reselect_grid(a,v)
+    (;e,k,meta,nominal) = a
+    r = a.w.r
+    w = all(isone,a.counts) ? a.w : workspace(e,k,r.P[1],r.weight,ones(Int,e.M))
+    initial = initial_cost!(w,e,k,v)
+    explicit = k.covariance && !hasproperty(a,:policy)
+    L = if explicit
+        ids = e.nvar+1:length(v)
+        reshape(clamp.(view(v,ids),view(meta.lvar,ids),view(meta.uvar,ids)),e.nu,e.nx,e.M)
+    end
+    counts = automatic_counts(w,e,k,initial,L)
+    counts == a.counts && return nothing
+    if any(>(1),counts)
+        w = workspace(e,k,r.P[1],r.weight,counts)
+        initial_cost!(w,e,k,v)
+    end
+    explicit && return covariance_oracle(e,k,nominal,meta,counts,w)
+    policy = k.covariance ? policy_storage(w,e,k) : nothing
+    build_oracle(e,k,nominal,meta,counts,w,nothing,policy)
 end
 
 # Only line-search trials can backtrack. Grid selection needs valid moments.

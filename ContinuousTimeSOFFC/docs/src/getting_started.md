@@ -494,6 +494,10 @@ Choose `gain_policy=:explicit` to hold one gain per interval, supply a gain
 guess or impose gain bounds. This selects `:mumps` automatically. Extra
 solver options such as `substeps` go in `ExaBackend(kwargs=(; substeps=counts))`,
 where `counts` contains one positive integer per nominal interval.
+This fixes the moment grid across solves. By default, reduced KKT checks
+the subdivisions again when parameters or initial conditions change,
+including on iterative solves. A saved warm start supplies the trajectory
+and multipliers. The current backend chooses the subdivisions.
 
 With standard Float64 CPU full KKT models, `ExaBackend()` selects sweeps
 and automatic moment scaling for stochastic problems. If you choose

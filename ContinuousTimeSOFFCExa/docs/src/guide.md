@@ -318,12 +318,20 @@ derivative triggers nominal and local stochastic curvature for that evaluation.
 
 #### Moment integration and threading
 
-The [subdivision rule](@ref "Substeps and free time") fixes the moment
-grid when the model is built. To compare the same objective, reuse the
-engine with `resolve!` or pass the same `substeps` vector to both solves.
-Rebuild after large parameter changes to reselect the grid. For a refinement
-check, solve with `substeps=2 .* diff(s.nlp.nodes)` and compare terminal
-covariance as well as cost.
+The [subdivision rule](@ref "Substeps and free time") keeps the moment
+grid fixed during each solve. With `substeps=:auto`, `resolve!` checks the
+grid again on the restart trajectory when parameters, the initial state or
+the initial covariance change. This preserves the nominal mesh and the
+MadNLP solver. Grid selection is setup work and is excluded from `s.time`.
+To compare methods on identical substeps, pass the same vector of counts
+to both solves.
+
+Convergence of the optimizer does not guarantee accurate moment integration.
+For a refinement check, solve again with `substeps=2 .* diff(s.nlp.nodes)`
+and compare both the cost and terminal covariance. The cost can be
+sensitive to a fast filter transient in the first interval or a fast
+regulator transient in the last, even if the terminal covariance barely
+changes.
 
 Use `linear_solver=:auto` for the reduced method. It selects `:blocktridiag`
 except for explicit gains. The solver exploits stage-local variables for
@@ -344,7 +352,7 @@ the solver status and `psd_report(s)`.
 
 Use the same `method` with `Engine`, `build_solver` and `solve`.
 Reuse `warm_state` only with matching method, formulation, gain policy,
-dimensions and grid. Use `guess=s` to transfer a trajectory across methods.
+dimensions and nominal grid. Use `guess=s` to transfer a trajectory across methods.
 For parameter and boundary updates, see [Re-solving without rebuilding](@ref).
 
 ## Reading the answer

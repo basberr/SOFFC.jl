@@ -26,6 +26,7 @@ include("plant.jl")
     include("test_float32.jl")
     include("test_reduced_chain.jl")
     include("test_reduced.jl")
+    include("test_reduced_grid.jl")
     include("problems/double_cartpole.jl")
     if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true"
         @testset "problems" begin

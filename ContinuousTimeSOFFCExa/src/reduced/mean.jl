@@ -174,10 +174,10 @@ end
 
 # Keep the generated plant types out of the MadNLP specialization. Like
 # _cpu_callbacks, dispatch once per vector operation and reuse view descriptors.
-struct Callback
+mutable struct Callback
     f::Function
-    slots::NTuple{3,Base.RefValue{CT._OracleView{Float64}}}
-    value::Base.RefValue{Float64}
+    const slots::NTuple{3,Base.RefValue{CT._OracleView{Float64}}}
+    const value::Base.RefValue{Float64}
 end
 Callback(f::Callback) = f
 Callback(f) = Callback(f,ntuple(_->Ref{CT._OracleView{Float64}}(),3),Ref(0.))

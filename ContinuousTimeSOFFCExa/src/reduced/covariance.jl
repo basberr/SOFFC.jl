@@ -371,7 +371,6 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
     meta = (;x0=[base.x0;clamp.(vec(L),lo,hi)],lvar=[base.lvar;lo],uvar=[base.uvar;hi])
     # Nominal stencils have zero columns in the gain block.
     meanpart(v) = view(v,1:e.nvar)
-    gains(v) = reshape(view(v,e.nvar+1:length(v)),m,n,M)
     function nominal_grad!(out,v)
         fill!(out,0.)
         nominal.grad!(meanpart(out),meanpart(v))
@@ -384,6 +383,12 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         res! = Callback((o,v)->nominal.res!(o,meanpart(v))),
         jac! = Callback((o,v)->nominal.jac!(o,meanpart(v))),
         hess! = Callback((o,v,y)->nominal.hess!(o,meanpart(v),y))))
+    covariance_oracle(e,k,nom,meta,counts,w)
+end
+
+function covariance_oracle(e,k,nom,meta,counts,w)
+    n,m,M = e.nx,e.nu,e.M
+    gains(v) = reshape(view(v,e.nvar+1:length(v)),m,n,M)
     r = w.r
     Σ = [zeros(n,n) for _ in r.allP]
     c = r.nodes[1].c

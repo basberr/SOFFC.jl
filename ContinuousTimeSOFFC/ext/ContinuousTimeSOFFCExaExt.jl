@@ -220,8 +220,7 @@ function _save_warm(cfg, sol)
             (version=2, ws=CTE.warm_state(sol), x=Matrix(sol.x), u=Matrix(sol.u),
                 node_u=isnothing(sol.nlp) ? nothing : cfg.sol.u,
                 form=_form(sol.engine.prob), disc=cfg.discretization,
-                policy=cfg isa Soffc ? _exa_policy(cfg.backend) : :explicit,
-                substeps=isnothing(sol.nlp) ? nothing : diff(sol.nlp.nodes)))
+                policy=cfg isa Soffc ? _exa_policy(cfg.backend) : :explicit))
     catch err
         err isa InterruptException && rethrow()
         @debug "ExaBackend: warm state not saved" exception = err
@@ -258,7 +257,7 @@ function _load_warm(cfg, b::ExaBackend, xg, ug)
     nodes = get(d, :node_u, nothing)
     (same(ug, d.u) || (!isnothing(nodes) && same(ug, _midpoint_controls(nodes)))) ||
         return nothing
-    return (;warm=d.ws, substeps=get(d, :substeps, nothing))
+    return d.ws
 end
 
 function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, warm=nothing, guess...)
@@ -333,8 +332,9 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
         if ws !== nothing
             sol = try
                 # A reduced warm state already supplies the nominal primal.
-                start = reduced ? (;substeps=something(ws.substeps, :auto)) : guess
-                _exa_solve(prob, b, opts; autoscale, warm=ws.warm, start...)
+                # Let the current backend choose subdivisions on that primal.
+                start = reduced ? (;) : guess
+                _exa_solve(prob, b, opts; autoscale, warm=ws, start...)
             catch err
                 err isa InterruptException && rethrow()
                 @info "ExaBackend: the saved warm state does not fit this problem; starting from the solution alone."

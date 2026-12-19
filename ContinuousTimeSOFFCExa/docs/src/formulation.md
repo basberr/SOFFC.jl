@@ -228,6 +228,14 @@ the nominal coefficients frozen over the control interval. Sum each
 interval's derivative contributions before differentiating its coefficients.
 
 For SOFFC, the default rule estimates quadrature error from the cost-to-go model.
+It compares the running cost on each interval with the result of doubling
+its substep count. Precise measurements can make the filter covariance
+change rapidly near the initial time. A large terminal weight can produce
+a similar transient in the regulator as it runs backward from the final
+time. The first and last SOFFC intervals therefore allow up to 16,384
+substeps each. Interior intervals and all SOOC intervals allow up to 32.
+These subdivisions add no control variables.
+
 A fast estimate covariance can escape that check. For `:covariance`, the
 solver also takes at least `min(32, ceil(h ρ))` substeps, where `ρ` is
 the spectral radius of `A − B L` at the initial gain, clipped to any supplied bounds. These are

@@ -49,13 +49,15 @@ function check_reduced()
         path = ext._warm_path(prob)
         @test isfile(path)
         if prob === sooc
-            # A legacy midpoint restart may omit the subdivision grid.
+            # Old files stored the previous grid. It must not pin :auto.
             saved = CTE.Serialization.deserialize(path)
-            CTE.Serialization.serialize(path,Base.structdiff(saved,(;substeps=nothing)))
+            CTE.Serialization.serialize(path,merge(saved,(;substeps=fill(7,20))))
         end
+        grid_nodes = prob.sol.nlp.nodes
         value = prob.cost
         solve!(prob;init=:file,opts...)
         @test is_solved(prob) && prob.cost ≈ value
+        @test prob.sol.nlp.nodes == grid_nodes
         @test prob.engine.engine.cache[].solver.cnt.k == 0
         engine = prob.engine.engine
         solve!(prob;iterative=true,opts...)

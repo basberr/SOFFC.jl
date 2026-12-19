@@ -227,15 +227,30 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     layout = block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     e = a.e
     solver = Ref{Solver}()
-    callbacks,reset!,nk = if hessian === :exact && !deterministic
-        newton_callbacks(a)
-    elseif iszero(memory)
-        a.cb,Returns(nothing),nothing
-    else
+    function objective(a)
+        if hessian === :exact && !deterministic
+            return newton_callbacks(a)
+        elseif iszero(memory)
+            return a.cb,Returns(nothing),nothing
+        end
         (secant_callbacks(a,solver,n,memory)...,nothing)
     end
-    reset_sr1! = iszero(memory) ? nothing : reset!
-    m = model(e,callbacks,a.meta)
+    callbacks,reset!,nk = objective(a)
+    # Subdivision changes the moment tape, never the outer sparsity or
+    # variable layout. Keep MadNLP's three objective handles stable.
+    handles = (;obj=Callback(callbacks.obj.f),grad! = Callback(callbacks.grad!.f),
+               objh! = Callback(callbacks.objh!.f))
+    function regrid!(next)
+        cb,reset_next!,newton = objective(next)
+        handles.obj.f = cb.obj.f
+        handles.grad!.f = cb.grad!.f
+        handles.objh!.f = cb.objh!.f
+        solver[].newton = newton
+        iszero(memory) || (solver[].reset_sr1! = reset_next!)
+        reset_next!
+    end
+    reset_sr1! = iszero(memory) ? nothing : () -> solver[].reset_sr1!()
+    m = model(e,merge(callbacks,handles),a.meta)
     ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
         general_chain=!local_midpoint(e),sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
@@ -244,8 +259,8 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     solver[] = ips.kkt.linear_solver
     solver[].newton = nk
     # Restoration also needs the reset when a user supplies their own callback.
-    solver[].reset_sr1! = reset_sr1!
-    (;solver=ips,model=m,last=nothing,reset!,a)
+    iszero(memory) || (solver[].reset_sr1! = reset!)
+    (;solver=ips,model=m,last=nothing,reset!,regrid!,a)
 end
 
 function secant_callbacks(a,solver,n,memory)
