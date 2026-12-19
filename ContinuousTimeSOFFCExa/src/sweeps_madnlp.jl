@@ -49,13 +49,16 @@ const _kktmul_fn = isdefined(MadNLP, :kktmul!) ? MadNLP.kktmul! : MadNLP._kktmul
 if isdefined(MadNLP, :LinearSolverBarrier)
     function MadNLP.create_kkt_system(::Type{MadNLP.SparseKKTSystem}, cb::MadNLP.SparseCallback,
         ::Type{SweepSolver}; kwargs...)
+        _concrete_kkt(cb,SweepSolver;kwargs...)
+    end
+    function _concrete_kkt(cb,solver;kwargs...)
         kkt = invoke(MadNLP.create_kkt_system,
             Tuple{Type{MadNLP.SparseKKTSystem},MadNLP.SparseCallback,Type},
-            MadNLP.SparseKKTSystem, cb, SweepSolver; kwargs...)
+            MadNLP.SparseKKTSystem, cb, solver; kwargs...)
         ls = kkt.linear_solver
         ls isa MadNLP.LinearSolverBarrier || return kkt
         S = ls.wrapped
-        S isa SweepSolver || return kkt
+        S isa solver || return kkt
         MadNLP.SparseKKTSystem((f === :linear_solver ? S : getfield(kkt, f) for f in fieldnames(typeof(kkt)))...)
     end
 end

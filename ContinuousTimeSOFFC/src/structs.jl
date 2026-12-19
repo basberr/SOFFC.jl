@@ -215,7 +215,7 @@ problem's `ini` is `nothing` until then, or until its first `solve!`).
 
 Constructors
 ------------
-- `Iniguess(x, u, t, a, b, c, g, h; K, L, s, p, σ, ẋ)` —
+- `Iniguess(x, u, t, a, b, c, g, h; K, L, s, p, σ, ẋ, u_mid)` —
   from arrays; covariance, LQG and `ẋ` fields are keyword-optional (default `nothing`).
 - `Iniguess(x, u, t, a, b, c, g, h, K, L, s, p, σ; ẋ)` — fully specified.
 
@@ -250,6 +250,9 @@ struct Iniguess{TY<:Real}
     # Oracle path needs it
     ẋ::Union{Nothing, Matrix{TY}}   # nx × N
 
+    # Exact control samples on transfer between reduced midpoint problems.
+    u_mid::Union{Nothing, Matrix{TY}}
+
     # ---- General array constructor (covariance, LQG and ẋ fields are optional keywords) ----
     function Iniguess(x::Matrix{TY}, u::Matrix{TY}, t::Vector{TY},
                       a::Matrix{TY}, b::Matrix{TY}, c::Matrix{TY},
@@ -259,9 +262,10 @@ struct Iniguess{TY<:Real}
                       s::Union{Nothing,Matrix{TY}}  = nothing,
                       p::Union{Nothing,Matrix{TY}}  = nothing,
                       σ::Union{Nothing,Matrix{TY}}  = nothing,
-                      ẋ::Union{Nothing,Matrix{TY}}  = nothing) where {TY<:Real}
+                      ẋ::Union{Nothing,Matrix{TY}}  = nothing,
+                      u_mid::Union{Nothing,Matrix{TY}} = nothing) where {TY<:Real}
         return new{TY}(x, u, t, a, b, c, g, h,
-                       K, L, s, p, σ, ẋ)
+                       K, L, s, p, σ, ẋ, u_mid)
     end
 
     # ---- Fully-specified constructor (all LQG fields required, ẋ optional) ----
@@ -272,7 +276,7 @@ struct Iniguess{TY<:Real}
                       s::Matrix{TY},  p::Matrix{TY},  σ::Matrix{TY};
                       ẋ::Union{Nothing,Matrix{TY}}  = nothing) where {TY<:Real}
         return new{TY}(x, u, t, a, b, c, g, h,
-                       K, L, s, p, σ, ẋ)
+                       K, L, s, p, σ, ẋ, nothing)
     end
 end
 
@@ -300,7 +304,10 @@ mutable struct DetSolution{TY<:Real} <: AbstractSolution
     u::Matrix{TY}
     t::Vector{TY}
     T::TY
+    nlp::Any
 end
+DetSolution(x,u,t,T) = DetSolution(x,u,t,T,nothing)
+DetSolution{TY}(x,u,t,T) where {TY<:Real} = DetSolution{TY}(x,u,t,T,nothing)
 
 """
     SoocSolution
@@ -315,7 +322,10 @@ mutable struct SoocSolution{TY<:Real} <: AbstractSolution
     p::Matrix{TY}
     t::Vector{TY}
     T::TY
+    nlp::Any
 end
+SoocSolution(x,u,p,t,T) = SoocSolution(x,u,p,t,T,nothing)
+SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothing)
 
 """
     SoffcSolution
@@ -325,7 +335,9 @@ estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
 (nc×N), node times `t`, and horizon `T`. The estimate covariance
 `σ = vech(Σ)` (nc×N) is available with JuMP chance bounds or Exa's covariance
 formulation. The same quantities as matrices, with gains `K` and `L`, are in
-`soffc.lqg`.
+`soffc.lqg`. Reduced Exa solutions also expose the native signals in
+`soffc.sol.nlp`, including the original midpoint controls and moment grid.
+All other methods leave `nlp` as `nothing`.
 """
 mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
@@ -335,7 +347,10 @@ mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     σ::Union{Nothing,Matrix{TY}}
     t::Vector{TY}
     T::TY
+    nlp::Any
 end
+SoffcSolution(x,u,p,s,σ,t,T) = SoffcSolution(x,u,p,s,σ,t,T,nothing)
+SoffcSolution{TY}(x,u,p,s,σ,t,T) where {TY<:Real} = SoffcSolution{TY}(x,u,p,s,σ,t,T,nothing)
 
 _placeholder_t(T, N) = collect(range(0.0, T; length=N))
 DetSolution(dim::Dimensions; T=1.0, N=dim.N) =

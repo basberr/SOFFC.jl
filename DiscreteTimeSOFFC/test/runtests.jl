@@ -1,9 +1,6 @@
 using Test
 using Random  # Autoscale_Invariance: fixed-seed perturbation
 
-#using Logging
-#global_logger(ConsoleLogger(stderr, Logging.Warn))
-
 using LinearAlgebra
 using DiscreteTimeSOFFC
 using JuMP

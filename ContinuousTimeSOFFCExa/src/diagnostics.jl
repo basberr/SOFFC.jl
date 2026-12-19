@@ -37,6 +37,7 @@ function _probe_point(e::Engine; seed::Int=20260905)
     nx, nu, np = e.nx, e.nu, e.npx
     p = _npar(d) == 0 ? d.params : params(e)
     v = zeros(e.nvar)
+    stage = e.hasP ? _stage_code(prob, c.trace_key) : nothing
     for t in 1:e.M
         o = (t - 1) * e.nnode
         xs = [d.x0[k] + 0.1 * randn(rng) for k in 1:nx]
@@ -52,14 +53,14 @@ function _probe_point(e::Engine; seed::Int=20260905)
         end
         tf = c.ntf > 0 ? d.T + 0.05 * randn(rng) : d.T
         c.ntf > 0 && (v[o+c.otf+1] = tf)
-        _write_lifted!(v, o, c, _init_node(prob, xs, us, t * (tf / e.M), _with_tf(d, p, tf)))
+        _init_lifts!(v, o, c, prob, xs, us, t * (tf / e.M), _with_tf(d, p, tf), stage)
     end
     e.oclk == 0 || (v[e.oclk+1] = d.T + 0.05 * randn(rng))
     if c.tail !== nothing
         ot = e.M * e.nnode
         xN = v[(e.M-1)*e.nnode+c.ox+1:(e.M-1)*e.nnode+c.ox+nx]
         tf = c.ntf > 0 ? v[(e.M-1)*e.nnode+c.otf+1] : d.T
-        v[ot+1:ot+np] = pack_vech(_qf_at(prob, xN, tf, p)) ./ scales_S(e)
+        v[ot+1:ot+np] = pack_vech(_qf_at(prob, xN, tf, p, stage.weights)) ./ scales_S(e)
     end
     v
 end
@@ -71,13 +72,16 @@ The assembled `J` and `H` against ForwardDiff applied to `residual_oop` -- the
 residual the solver evaluates -- and the objective's gradient and Hessian against
 ForwardDiff on `obj_val_oop`.  Matrix-free: one directional derivative per direction.
 
-Returns the relative errors, the nonzero counts, the dimensions and the engine.
+This checks the full KKT formulation. Returns the relative errors, the nonzero
+counts, the dimensions and the engine.
 """
 function check_derivatives(prob::AbstractOptimalControlProblem;
     engine=nothing, code=nothing, v=nothing, ndir::Int=6,
     full_hess::Bool=false, rtol::Float64=1e-6, seed::Int=20260905,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
 
+    engine isa ReducedEngine && throw(ArgumentError(
+        "check_derivatives checks full KKT only. For reduced KKT, compare the midpoint gradient with finite differences on a fixed substep grid."))
     e = engine === nothing ?
         Engine(prob; code=code, use_cache=use_cache, cache_dir=cache_dir) : engine
     vv = v === nothing ? _probe_point(e; seed=seed) : v

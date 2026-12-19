@@ -8,7 +8,7 @@
 # symmetric congruence, and the flow rows are divided by the same scale, so the
 # change of variables is exact; with scale 1 it is the identity bit for bit.
 # The scales live in the kernel parameter vector, so `set_scales!` re-traces
-# nothing.  Off by default: it is a robustness lever, not a speed one.
+# nothing. A fresh engine starts at unit scale. build_solver selects scaling.
 
 """
     _scale_from_diag(d, nx; rtol=1e-6) -> Vector{Float64}
@@ -46,7 +46,7 @@ function _scaling_covariance(e::Engine, p0, x_guess, u_guess)
     U .= min.(max.(U, d.u_lb), d.u_ub)
     p = _npar(d) == 0 ? d.params : params(e)
     P, _, _ = _complete_moments(prob, X, U, fill(nominal_step(d), e.M), p,
-        unpack_P(p0, e.nx), d.T; regulator=false)
+        unpack_P(p0, e.nx), d.T; regulator=false, stage=_stage_code(prob, e.code.trace_key))
     all(isfinite, P) ? P : nothing
 end
 
@@ -151,7 +151,7 @@ function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothin
         block_scale(p0, P_guess, "P_guess")
     end
     sS_val = if e.hasW && do_S
-        boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e.prob, e.x0c, params(e)))
+        boundary = _covariance(e.prob) ? zeros(np) : pack_vech(_terminal_S(e))
         block_scale(boundary, Σ_guess === nothing ? S_guess : Σ_guess, "second moment guess")
     end
     set_scales!(e; sP=sP_val, sS=sS_val)

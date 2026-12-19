@@ -28,7 +28,7 @@ Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
 | Home | Options |
 |------|---------|
 | `build_det`/`build_sooc`/`build_soffc` (the problem) | `problem_name` |
-| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, kwargs)` |
+| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, kwargs)` |
 | `solve!` keywords (this call) | everything below |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -44,7 +44,7 @@ replaces `x.backend`, e.g. `solve!(soffc, JuMPBackend(soffc.backend; optim=:madn
 A change of `optim`/`linear_solver`/`kwargs` (or of the options below)
 re-attaches the optimizer without rebuilding the model; a change of
 `helper_path` or `chance_bounds` rebuilds it; a change of `discretization`
-(including a switch to `ExaBackend`, whose scheme is `:euler_implicit`)
+(including a switch to `ExaBackend`, which also supports reduced KKT on `:implicit_midpoint`)
 re-grids the problem: the current solution, or else the current guess, is
 interpolated onto the new grid.
 
@@ -70,9 +70,10 @@ same scales, so that each residual is relative to the size of its entry (a pure
 reparametrisation, exact with power-of-two scales, as in `ExaBackend`); `false`
 or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
 
-`ExaBackend` solves on its own `:euler_implicit` scheme, without `chol` or
-chance bounds, and needs a fixed initial state; `hessian_approx` is ignored with
-a warning. Its backward Riccati for `S` evaluates the flow one node later than the
+`ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
+`ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
+moments inside the oracle. Both methods need a fixed initial state and
+exclude `chol` and chance bounds. The full KKT backward Riccati for `S` evaluates the flow one node later than the
 JuMP scheme, so SOFFC results agree with JuMP to O(dt); Det and SOOC results
 agree to solver tolerance.
 """
@@ -84,7 +85,7 @@ function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kw
 end
 
 function solve!(sooc::Sooc, backend::AbstractBackend=sooc.backend;
-    init=nothing, chol::Bool=false, autoscale::Bool=false, kwargs...)
+    init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
     _prepare!(sooc, backend, init, opts)
     @info "Solving Continuous Time Sooc Problem ($(nameof(typeof(backend))))"
@@ -92,7 +93,7 @@ function solve!(sooc::Sooc, backend::AbstractBackend=sooc.backend;
 end
 
 function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
-    init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=false, kwargs...)
+    init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
     soffc.chance_bounds = _chance_bounds(backend)
     _prepare!(soffc, backend, init, opts)
@@ -271,12 +272,52 @@ function _update_det_model!(det::Det, opts::SolveOptions)
     return nothing
 end
 
+# The node table interpolates controls and omits interior moment samples.
+# Recompute the objective from the native midpoint trajectory in physical time.
+function _midpoint_cost!(cfg::Union{Det,Sooc})
+    (; ocp, sol, fun) = cfg
+    (; x, T, nlp) = sol
+    isnothing(nlp) && throw(ArgumentError("Midpoint cost requires the native trajectory in sol.nlp"))
+    (; ref) = ocp.set
+    nx = ocp.dim.nx
+    par = get_par_array(ocp.par)
+    h = T / length(nlp.u.t)
+    cost = 0.0
+    for (i, t) in enumerate(nlp.u.t)
+        xm = (x[:, i] + x[:, i+1]) / 2
+        u = nlp.u.values[:, i]
+        xr = _xr(fun, ref, xm, t, T)
+        cost += h * fun.ℓ_fun(xm, u, t, xr, par)
+        if cfg isa Sooc
+            # Q is frozen for the interval. Integrate P on its finer grid.
+            Q = vec2symm(fun.Q_fun(xm, u, t, xr, par), nx, fun.i_nnzQ)
+            lo, hi = nlp.nodes[i], nlp.nodes[i+1]
+            dt = h / (hi - lo)
+            P = nlp.P.values
+            for j in lo:hi-1
+                pm = (P[:, j] + P[:, j+1]) / 2
+                cost += dt * dot(Q, vech2symm(pm))
+            end
+        end
+    end
+    xf = x[:, end]
+    xr = _xr(fun, ref, xf, T, T)
+    cost += fun.ϕ_fun(xf, T, xr, par)
+    if cfg isa Sooc
+        Qf = vec2symm(fun.Qf_fun(xf, T, xr, par), nx, fun.i_nnzQf)
+        cost += dot(Qf, vech2symm(nlp.P.values[:, end]))
+    end
+    cfg.cost = cost
+    return nothing
+end
+
 """
     compute_cost!(det)
 
 `det.cost = ∫ℓ + ϕ` along `det.sol` (quadrature matching the discretization).
 """
 function compute_cost!(det::Det)
+    det.discretization === :implicit_midpoint && return _midpoint_cost!(det)
     (; ocp, sol, fun) = det
     (; ref) = ocp.set
     (; ℓ_fun, ϕ_fun) = fun
@@ -359,6 +400,7 @@ end
 matching the discretization).
 """
 function compute_cost!(sooc::Sooc)
+    sooc.discretization === :implicit_midpoint && return _midpoint_cost!(sooc)
     (; ocp, sol, fun) = sooc
     (; ref) = ocp.set
     (; nx) = ocp.dim
@@ -621,7 +663,7 @@ warm-start file (non-PSD columns of `sopt`, `popt`, `σopt` repaired first).
 when the backend has no estimate covariance to store.
 """
 function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt; save::Bool,
-    gains=nothing)
+    gains=nothing, nlp=nothing)
     (; ocp, fun) = soffc
     Lopt, Kopt = gains !== nothing ? gains :
                  _soffc_gains(fun, xopt, uopt, tsopt, T_val, sopt, popt, get_par_array(ocp.par),
@@ -634,7 +676,7 @@ function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σo
     end
 
     soffc.sol = SoffcSolution(Matrix(xopt), Matrix(uopt), Matrix(popt), Matrix(sopt),
-        isnothing(σopt) ? nothing : Matrix(σopt), collect(tsopt), T_val)
+        isnothing(σopt) ? nothing : Matrix(σopt), collect(tsopt), T_val, nlp)
 
     # Rebuild the whole LQG along the solution (A, B, G, C, H, Q, R, Qf and P0 at
     # the current parameters: simulate! samples the initial state from lqg.P0),

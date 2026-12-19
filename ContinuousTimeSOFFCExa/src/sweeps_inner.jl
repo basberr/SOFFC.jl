@@ -190,7 +190,9 @@ struct _BTBorder
     tmp_g::Vector{Float64}                      # (nG,)
 end
 
-mutable struct BlockTridiagSolver <: MadNLP.AbstractLinearSolver{Float64}
+abstract type AbstractBlockTridiagSolver <: MadNLP.AbstractLinearSolver{Float64} end
+
+mutable struct BlockTridiagSolver <: AbstractBlockTridiagSolver
     csc::SparseMatrixCSC{Float64,Int32}
     opt::BlockTridiagOptions
     M::Int
@@ -470,7 +472,7 @@ function _sweep_solve!(sw::_BTSweep, ev::Matrix{Float64}, tmp_x::Vector{Float64}
 end
 
 # Lazy sparse direct fallback when a stage pivot fails (even if K_y is invertible)
-function _activate_fallback!(B::BlockTridiagSolver)
+function _activate_fallback!(B::AbstractBlockTridiagSolver)
     if B.fallback === nothing
         T, o = _solver_and_options(:auto, Dict{Symbol,Any}())
         B.fallback = _make_linear_solver(T, B.csc; opt=o, logger=MadNLP.MadNLPLogger())
@@ -1002,7 +1004,7 @@ function _sym_csc_berr(K::SparseMatrixCSC{Float64,Int32},
     return berr
 end
 
-function _solve_fallback!(B::BlockTridiagSolver, x::AbstractVector{Float64})
+function _solve_fallback!(B::AbstractBlockTridiagSolver, x::AbstractVector{Float64})
     if x isa Vector{Float64}
         return MadNLP.solve_linear_system!(B.fallback, x)
     end
@@ -1043,7 +1045,7 @@ if isdefined(MadNLP, :create_linear_solver)
     MadNLP.create_linear_solver(::Type{BlockTridiagSolver}, csc::SparseMatrixCSC; kwargs...) =
         BlockTridiagSolver(csc; kwargs...)
 end
-MadNLP.inertia(B::BlockTridiagSolver) = (B.in_pos, B.in_zero, B.in_neg)
+MadNLP.inertia(B::AbstractBlockTridiagSolver) = (B.in_pos, B.in_zero, B.in_neg)
 MadNLP.is_inertia(::BlockTridiagSolver) = true
 MadNLP.improve!(::BlockTridiagSolver) = false
 MadNLP.introduce(::BlockTridiagSolver) = "BlockTridiag (pure-Julia LBL')"

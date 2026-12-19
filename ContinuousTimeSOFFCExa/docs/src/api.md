@@ -79,6 +79,7 @@ psdstates_cost
 feedback_gain_cov
 final_time
 times
+nominal_grid
 psd_report
 weights_report
 pack_vech

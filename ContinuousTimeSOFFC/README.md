@@ -86,6 +86,11 @@ soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go
 soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
+For implicit midpoint on a Float64 CPU, load `ContinuousTimeSOFFCExa` and
+pass `ExaBackend(method=:reduced_kkt)` as the third argument to `build_det`,
+`build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
+shows how to transfer solutions, choose a Hessian and sample the output grids.
+
 # Installation 
 
 1. You need to install Julia following the instructions here:
@@ -105,7 +110,7 @@ or the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl` (Julia 1.13
 
 ## Using HSL Solvers 
 
-By default, the linear solver is **Mumps**. To use HSL solvers:
+The default JuMP backend uses **MUMPS**. To use HSL solvers:
 
 1. Follow the [Ipopt.jl HSL instructions](https://github.com/jump-dev/Ipopt.jl).
 2. Add the HSL package:

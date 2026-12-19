@@ -16,7 +16,7 @@ export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
     check_derivatives, kind_of, pack_vech, unpack_P, residual!, residual_oop,
     jacobian!, hessian!, jac_structure!, hess_structure!,
     Solution, states, controls, psdstates_cov, psdstates_cost, psd_report, weights_report,
-    feedback_gain_cov, complete_guess, lqg_guess, gn_weight, final_time, times, resolve!,
+    feedback_gain_cov, complete_guess, lqg_guess, gn_weight, final_time, times, nominal_grid, resolve!,
     params, update_params!, update_boundary!,
     scales_P, scales_S, set_scales!, autoscale!,
     gpu_readiness, clear_cache!, DEFAULT_CACHE_DIR, sweep_stats, restoration_stats, solve_continuation,
@@ -26,9 +26,11 @@ export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
 include("utils.jl")          # code generation and the vech packing
 include("problems.jl")       # ProblemData and the three problem kinds
 include("nodecode.jl")       # NodeLayout, NodeCode, TailCode, symbolic predicates
+include("coefficients.jl")   # physical stage derivatives shared by all formulations
 include("weights.jl")        # Q, R and Qpsi, derived from the cost
 include("caching.jl")        # disk and session caches of the trace
 include("build.jl")          # the symbolic trace
+include("pointwise.jl")       # physical coefficients for starts, projections and reports
 include("engine.jl")         # the NLP layout and the boundary data
 include("scaling.jl")        # optional O(1) scaling of P and S
 include("oracle.jl")         # residual, Jacobian, Hessian and objective oracles
@@ -53,6 +55,8 @@ include("momentblocks.jl")   # noise_order = 1: the moment Newton's stage blocks
 include("momentnewton.jl")   # the moment rows re-solved along given (x, u, L); the gain update
 include("gainstart.jl")      # :covariance: the start's gains from their own recursion
 include("api.jl")            # solve
+include("reduced/midpoint.jl")
+include("reduced/interface.jl")
 
 function __init__()
     _ka_extension_loaded[] =

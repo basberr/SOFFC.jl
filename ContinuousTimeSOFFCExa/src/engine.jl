@@ -92,7 +92,11 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
     e.model_backend === e.backend ? "" : " model=" * string(e.model_backend), ")")
 
 """
-    Engine(prob; backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+    Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+
+For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
+CPU engine. Pass the same method to [`solve`](@ref) when reusing the engine.
+The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary
 data and the kernel parameter vector.  Traces the node code unless handed one.
@@ -110,11 +114,15 @@ A supplied `code` must match the problem's traced maps, dimensions, clock layout
 and parameter names in order. The horizon grid, boundary values, boxes and
 numerical parameter values may differ.
 """
-function Engine(prob::AbstractOptimalControlProblem;
+function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, gain_policy=nothing,
     code::Union{Nothing,NodeCode}=nothing,
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
+    method === :reduced_kkt && return _reduced_engine(prob;gain_policy,code,verbose,backend,eval_on,
+        codegen,eltype,use_cache,cache_dir)
+    isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
     d = prob.data
     _check_initial_state_box(d.x0, d.x_lb, d.x_ub)
     M = d.N - 1
@@ -155,7 +163,7 @@ function Engine(prob::AbstractOptimalControlProblem;
 
     nx, nu, np = d.nx, d.nu, _np(d.nx)
     hasP, hasW = _hasP(prob), _hasW(prob)
-    qc = hasW ? _qf_const(prob) : nothing      # nothing = S_N is a variable
+    qc = cd.fixed_Qf
     # A NodeCode bakes in the problem's shape; reusing it on another shape reads
     # the wrong slots or integrates the wrong horizon, silently.
     cd.kind === kind_of(prob) ||
@@ -197,7 +205,14 @@ function Engine(prob::AbstractOptimalControlProblem;
 
     x0c = Vector{T}(d.x0)
     p0c = hasP ? Vector{T}(pack_vech(float.(d.P0))) : T[]
-    sTc = _covariance(prob) ? zeros(T, np) : hasW ? Vector{T}(pack_vech(qc === nothing ? _qf_at(prob, d.x0) : qc)) : T[]
+    sTc = if _covariance(prob)
+        zeros(T, np)
+    elseif hasW
+        initial = isnothing(qc) ? _qf_at(prob, d.x0, d.T, d.params, _weight_code(prob, cd.trace_key)) : qc
+        Vector{T}(pack_vech(initial))
+    else
+        T[]
+    end
     x0d, p0d, sTd = _to_backend(backend, x0c), _to_backend(backend, p0c),
                     _to_backend(backend, sTc)
     nsc = (hasP ? np : 0) + (hasW ? np : 0)       # the scales, initialised to 1
@@ -392,6 +407,10 @@ MadNLP's counters are reset first, so every call gets the full `max_iter` and
 """
 function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
     check_psd::Bool=true, check_weights::Bool=true)
+    _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+end
+
+function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
     ca = e.cache[]
     ca === nothing && error(
         "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
@@ -509,14 +528,16 @@ function _check_engine_problem(prob, e::Engine)
 end
 
 "Can `e`'s traced code and layout solve `prob`?  (See `_check_engine_problem`.)"
-function _engine_fits(prob, e::Engine)
-    prob === e.prob && return true
-    q = e.prob
+_engine_fits(prob, e::Engine) = _same_problem(prob, e.prob)
+function _same_problem(prob, q)
+    prob === q && return true
     a, b = prob.data, q.data
     _covariance(prob) == _covariance(q) || return false
     _noise1(prob) == _noise1(q) || return false
+    _cross_terms(prob) == _cross_terms(q) || return false
     same_fns = typeof(prob) == typeof(q) &&
-        all(f -> f in (:data, :formulation, :noise_order) || _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
+        all(f -> f in (:data, :formulation, :noise_order, :cross_terms) ||
+                 _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
     same_field(f) = f in (:x0, :P0, :params) || isequal(getfield(a, f), getfield(b, f)) ||
                     (a.Qf isa Function && f === :Qf && _same_fn(a.Qf, b.Qf))
     same_data = all(same_field, fieldnames(ProblemData)) &&

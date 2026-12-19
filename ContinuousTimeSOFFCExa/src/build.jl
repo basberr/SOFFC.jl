@@ -83,16 +83,6 @@ function _sandwich(M, X)
     out
 end
 
-"""
-    _noise_jacobians(Gm, xv, uv) -> (Jx, Ju)
-
-Per column k of a noise map, `d G[:, k] / dx` and (when `uv` is not empty)
-`d G[:, k] / du`, for the first-order moments of `noise_order = 1`.
-"""
-_noise_jacobians(Gm, xv, uv) =
-    ([Symbolics.jacobian(Gm[:, k], xv) for k in 1:size(Gm, 2)],
-     [isempty(uv) ? zeros(Num, size(Gm, 1), 0) : Symbolics.jacobian(Gm[:, k], uv) for k in 1:size(Gm, 2)])
-
 function _select(I, J, V, pred)
     k = [i for i in eachindex(V) if pred(i)]
     (Int32.(I[k]), Int32.(J[k]), V[k])
@@ -202,9 +192,8 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     Sp = hasW ? ssv .* Sv : Sv
 
     t0 = time()
-    fr = collect(_u2(prob, prob.f_rhs, xv, uv, tphys, psym))
+    fr, Msym = _drift_maps(prob, xv, uv, tphys, psym)
     length(fr) == nx || error("f_rhs returned $(length(fr)) rows, expected nx = $nx")
-    Msym = prob.mass_matrix === nothing ? nothing : collect(_u1(prob, prob.mass_matrix, xv, tphys, psym))
     _check_symmetric(Msym, nx)
     # `Num` even when the user returns plain numbers: prescaling may write
     # symbolic entries into it.
@@ -213,45 +202,49 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     _prescale_free_rows!(Msym, fr, G_rhs, xv, uv, nx)
     lift = _lift_rows(Msym, nx)
     nlift = length(lift)
-    massrows = Set(lift)
-
-    Jr = Symbolics.sparsejacobian(fr, xv)
-    Ju = Symbolics.sparsejacobian(fr, uv)
-
-    # Symmetry decouples the mass rows from identity rows. Lift only columns
-    # whose defining right-hand side can be nonzero on the mass rows.
-    dMcols = Msym === nothing ? Int[] :
-             _pat_cols_sp(Symbolics.sparsejacobian(vec(Msym), xv), Set(1:nx*nx))
-    colsA = nlift == 0 ? Int[] : sort!(union(_pat_cols_sp(Jr, massrows), dMcols))
-    colsB = nlift == 0 ? Int[] : _pat_cols_sp(Ju, massrows)
-    colsG = (nlift == 0 || !hasP) ? Int[] : _pat_cols_dn(G_rhs, massrows)
-
-    # `xdot` is lifted (on every row) only when some row actually needs a solve.
+    # The descriptor drift needs xdot even without moment equations.
     nxd = nlift == 0 ? 0 : nx
-    na, nb, ng = nlift * length(colsA), nlift * length(colsB), nlift * length(colsG)
     xdv = _vars(:xdot, nxd)
-    av, bv, gv = _vars(:a, na), _vars(:b, nb), _vars(:gl, ng)
 
-    # Lifted rows get variables on their active columns; identity rows keep the
-    # explicit derivative.
-    pos = Dict(r => k for (k, r) in enumerate(lift))
-    function _fill(Full, src, cols, vars)
-        for i in 1:nx
-            if haskey(pos, i)
-                k = pos[i]
-                Full[i, :] .= Num(0)
-                for (m, j) in enumerate(cols)
-                    Full[i, j] = vars[(k-1)*length(cols)+m]
+    # Only the moment rows consume the linearisation. In a deterministic
+    # model, forming these rows would also differentiate f_x twice in the Hessian.
+    if hasP
+        massrows = Set(lift)
+
+        Jr, Ju = _drift_jacobians(fr, Msym, xv, uv, nlift > 0 ? xdv : nothing)
+        # The independent xdot symbols in Jr already expose all active mass columns.
+        colsA = nlift == 0 ? Int[] : _pat_cols_sp(Jr, massrows)
+        colsB = nlift == 0 ? Int[] : _pat_cols_sp(Ju, massrows)
+        colsG = nlift == 0 ? Int[] : _pat_cols_dn(G_rhs, massrows)
+
+        na, nb, ng = nlift * length(colsA), nlift * length(colsB), nlift * length(colsG)
+        av, bv, gv = _vars(:a, na), _vars(:b, nb), _vars(:gl, ng)
+
+        # Lifted rows get variables on their active columns; identity rows keep the
+        # explicit derivative.
+        pos = Dict(r => k for (k, r) in enumerate(lift))
+        function _fill(Full, src, cols, vars)
+            for i in 1:nx
+                if haskey(pos, i)
+                    k = pos[i]
+                    Full[i, :] .= Num(0)
+                    for (m, j) in enumerate(cols)
+                        Full[i, j] = vars[(k-1)*length(cols)+m]
+                    end
+                else
+                    Full[i, :] = Num.(src[i, :])
                 end
-            else
-                Full[i, :] = Num.(src[i, :])
             end
+            Full
         end
-        Full
+        Afull = _fill(Matrix{Num}(undef, nx, nx), Jr, colsA, av)
+        Bfull = _fill(Matrix{Num}(undef, nx, nu), Ju, colsB, bv)
+        Gfull = _fill(Matrix{Num}(undef, nx, d.nw), G_rhs, colsG, gv)
+    else
+        colsA, colsB, colsG = Int[], Int[], Int[]
+        na = nb = ng = 0
+        av, bv, gv = Num[], Num[], Num[]
     end
-    Afull = _fill(Matrix{Num}(undef, nx, nx), Jr, colsA, av)
-    Bfull = _fill(Matrix{Num}(undef, nx, nu), Ju, colsB, bv)
-    Gfull = hasP ? _fill(Matrix{Num}(undef, nx, d.nw), G_rhs, colsG, gv) : Matrix{Num}(undef, nx, 0)
 
     nc, nwv2, nr2 = 0, 0, 0
     icC = Tuple{Int,Int}[]
@@ -262,10 +255,10 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     flowPS = Vector{Num}()
     append!(flowPS, Num.(xv .- dt .* (nxd > 0 ? xdv : fr)))
     if nlift > 0
-        # T[:, j] = (dM/dx_j) xdot, i.e. the Jacobian of M xdot in x (xdot independent).
-        T = Matrix(Symbolics.sparsejacobian(Msym * xdv, xv))
         append!(flow, Num.(Msym * xdv .- fr))
-        RA = (Msym * Afull .- (Matrix(Jr) .- T))[lift, colsA]
+    end
+    if hasP && nlift > 0
+        RA = (Msym * Afull .- Matrix(Jr))[lift, colsA]
         RB = (Msym * Bfull .- Matrix(Ju))[lift, colsB]
         append!(flow, Num.(vec(permutedims(RA))))
         append!(flow, Num.(vec(permutedims(RB))))
@@ -278,22 +271,15 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     jgv = Num[]
     JGx = JGu = nothing
     if _noise1(prob) && hasP && nlift > 0
-        dM = [Num.(Symbolics.derivative.(Msym, xv[j])) for j in 1:nx]
-        JGx = [Matrix{Num}(undef, nx, nx) for _ in 1:d.nw]
-        JGu = [Matrix{Num}(undef, nx, nu) for _ in 1:d.nw]
+        JGx, JGu = _noise_jacobians(G_rhs, xv, uv, Msym, Gfull)
         jrows = Num[]
         for k in 1:d.nw
-            Dx = Num.(Symbolics.jacobian(G_rhs[:, k], xv))
-            Du = Num.(Symbolics.jacobian(G_rhs[:, k], uv))
-            Gk = Gfull[:, k]
-            Tk = [dM[j] * Gk for j in 1:nx]
-            for (J, Dr, nv, isx) in ((JGx[k], Dx, nx, true), (JGu[k], Du, nu, false))
-                for j in 1:nv
-                    rhs = isx ? Dr[:, j] .- Tk[j] : Dr[:, j]
-                    J[:, j] = rhs                    # identity rows: explicit
+            for (J, offset) in ((JGx[k], 0), (JGu[k], nx))
+                for j in axes(J, 2)
+                    rhs = J[:, j]
                     any(!_symzero(rhs[i]) for i in lift) || (J[lift, j] .= Num(0); continue)
                     vs = Symbolics.variables(Symbol(:jg, length(jgcols) + 1), 1:nlift)
-                    push!(jgcols, (k, isx ? j : nx + j)); append!(jgv, vs)
+                    push!(jgcols, (k, offset + j)); append!(jgv, vs)
                     J[lift, j] = vs
                     append!(jrows, Num.((Msym * J[:, j] .- rhs)[lift]))
                 end
@@ -307,7 +293,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
 
     t0 = time()
     # The terminal weight: a constant, or `nothing` when S_N must be a variable.
-    qc = hasW ? _qf_const(prob) : nothing
+    qc = hasW && !_covariance(prob) ? _qf_const(prob) : nothing
     covariance = _covariance(prob)
     noise1 = _noise1(prob)
     gain = covariance ? _vars(:gain, nu * nx) : Num[]
@@ -315,22 +301,21 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     tr_expr = nothing
     trQP_expr = nothing
     trQfP_expr = nothing
-    QRsym = hasP ? _auto_QR(prob, xv, uv, tphys, psym) : (nothing, nothing)
-    # The cross weight N = 1/2 d2l/dxdu: only feedback sees it (the error e and the
-    # estimate's deviation are uncorrelated, so E[e'N du] = 0), hence only SOFFC.
-    Nsym = _cross_terms(prob) ? _auto_N(prob, xv, uv, tphys, psym) : nothing
-    cross = Nsym !== nothing && _has_cross(Nsym)
+    l_user = _u2(prob, prob.l, xv, uv, tphys, psym)
+    cross = false
     if hasP
+        Qm, Rm, Nsym = _cost_weights(l_user, xv, uv; control=hasW, cross=_cross_terms(prob))
+        cross = Nsym !== nothing && _has_cross(Nsym)
+        Qf = _qf_sym(prob, xv, tphys, psym)
         GGt = Gfull * transpose(Gfull)
         Pm = unpack_P(Pp, nx)
         # Expected cost to second order: tr(Q P) and tr(Qpsi P_N), with the same
         # Q and Qpsi the Riccati uses.
-        trQP_expr = _tr_weighted(QRsym[1], Pp, nx)
-        trQfP_expr = _tr_weighted(_qf_sym(prob, xv, tphys, psym), Pp, nx)
+        trQP_expr = _tr_weighted(Qm, Pp, nx)
+        trQfP_expr = _tr_weighted(Qf, Pp, nx)
         if hasW
-            Cm = Matrix(Symbolics.sparsejacobian(collect(_u1(prob, prob.g, xv, tphys, psym)), xv))
-            Hm = prob.H === nothing ? Matrix{Num}(I, ny, ny) :
-                 collect(_u1(prob, prob.H, xv, tphys, psym))
+            Cm = _observation_jacobian(prob, xv, tphys, psym)
+            Hm = _observation_noise(prob, xv, tphys, psym)
             if covariance
                 Σ = unpack_P(Sp, nx)
                 L = reshape(gain, nu, nx) ./ _gain_column_scales(ssv, nx)
@@ -377,10 +362,10 @@ function build_node_code(prob::AbstractOptimalControlProblem;
                 F = Afull + Bfull * L
                 flowΣ = F * Σ + Σ * transpose(F) + Pm * CWC * Pm
                 # the deviation's cost: dx'Q dx + 2 dx'N du + du'R du with du = L dx^
-                QL = QRsym[1] + transpose(L) * QRsym[2] * L
+                QL = Qm + transpose(L) * Rm * L
                 cross && (QL = QL + Nsym * L + transpose(Nsym * L))
                 tr_expr = _tr_weighted(QL, Sp, nx)
-                trQfP_expr += _tr_weighted(_qf_sym(prob, xv, tphys, psym), Sp, nx)
+                trQfP_expr += _tr_weighted(Qf, Sp, nx)
             else
                 # The discrete adjoint pairs P at the right endpoint with S at the left.
                 Y = Cuse * Pm * unpack_P(Sp, nx) * Pm * transpose(Cuse)
@@ -406,7 +391,6 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     if covariance
         append!(flowPS, Num.(pack_vech(Σ .- dt .* flowΣ) ./ ssv))
     elseif hasW
-        Qm, Rm = QRsym
         # Lift R^-1 only when R depends on (x, u); a constant R is inverted here.
         if _depends_on(Rm, Set(Symbolics.value.(vcat(xv, uv))))
             nr2 = _np(nu)
@@ -460,7 +444,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     SNv = tail ? Symbolics.variables(:SN, 1:np) : Num[]
     wt = vcat(w, SNv)
     if tail
-        tailrows = Num.(SNv .- pack_vech(_qf_sym(prob, xv, tphys, psym)) ./ ssv)
+        tailrows = Num.(SNv .- pack_vech(Qf) ./ ssv)
         lamt = Symbolics.variables(:lamt, 1:np)
         tI, tJ, tV = findnz(Symbolics.sparsejacobian(tailrows, wt))
         tjr, tjc, tjexpr = _select(tI, tJ, tV, i -> !_symzero(tV[i]))
@@ -496,7 +480,6 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     # The objective, over ONE block.  Stage b carries dt * (l + tr(Q P) +
     # tr(K C P S)) at node b+1; stage M adds phi + tr(Qpsi P_N).  `l_mean` and
     # `phi_mean` enter the cost along the mean only: here, and not in Q, R, Qpsi.
-    l_user = _u2(prob, prob.l, xv, uv, tphys, psym)
     prob.l_mean === nothing || (l_user += _u2(prob, prob.l_mean, xv, uv, tphys, psym))
     l_node = dt * (l_user + (hasP ? trQP_expr : 0) + (hasW ? tr_expr : 0))
     t1 = time()
@@ -523,7 +506,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
         "(objective Hessians $(round(t_objh, digits=2)) s)   " *
         "obj nnzH(stage)=$(length(l_hrow)) nnzH(term)=$(length(phi_hrow))")
 
-    layout = NodeLayout(; kind=kind_of(prob), nx, nu, npx=np, nxd, na, nb, ng, nc,
+    layout = NodeLayout(; kind=kind_of(prob), nx, nu, npx=np, nxd, na, nb, ng, nc, fixed_Qf=qc,
         nw2=nwv2, nr2, ntf, npar, cross, liftrows=lift, colsA, colsB, colsG, icC, njg, jgcols, nnode, nflow,
         nPS, ox, oP, oS, ou, oxd, oa, ob, og, ojg, oc, ow, oR, otf, jrow, jcol, hrow, hcol)
     times = (defining=t_def, moments=t_mom, jacobian=t_jac, hessian=t_hess, codegen=t_gen)

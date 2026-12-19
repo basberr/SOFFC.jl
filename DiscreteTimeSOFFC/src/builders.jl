@@ -494,6 +494,12 @@ end
 #----------- Struct Builders -----------#
 #---------------------------------------#
 
+const _BUILD_KWARGS_DOC = """
+`problem_name` defaults to `""` and prefixes warm-start filenames.
+The first `solve!` builds the initial guess from `init` (controls, a previous
+solution, or `:file`) or uses default controls. Until then, `x.ini` is `nothing`.
+"""
+
 """
     build_det(ocp, fun, backend=JuMPBackend(); problem_name) -> Det
 
@@ -504,16 +510,7 @@ later by `solve!(det, backend)`); solver options are `solve!` keywords. Its solu
 `det.sol.u`) is the recommended initial guess of a SOFFC problem:
 `solve!(soffc; init=det.sol)`.
 
-# Keyword arguments
-
-| Keyword | Default | Description |
-|---------|---------|-------------|
-| `problem_name` | `""` | Prefix of the warm-start file names (`<problem_name>_<symb parameters>_<N>_<kind>.jld2`, `symb` chosen in `Settings`) |
-
-The initial guess is not built here but by the first `solve!`, from its `init`
-keyword (a control guess, a previous solution or `:file`), else from a default
-control guess: `solve!(x; init=0.0)`, `solve!(soffc; init=det.sol)`. Until then
-`x.ini` is `nothing`.
+$(_BUILD_KWARGS_DOC)
 """
 function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
     problem_name::String="")
@@ -534,16 +531,7 @@ compiled `Funcs`. How it is modelled and solved is the `backend` (default
 `solve!` keywords. Results:
 `sooc.sol.x/u/p` and `sooc.cost`.
 
-# Keyword arguments
-
-| Keyword | Default | Description |
-|---------|---------|-------------|
-| `problem_name` | `""` | Prefix of the warm-start file names (`<problem_name>_<symb parameters>_<N>_<kind>.jld2`, `symb` chosen in `Settings`) |
-
-The initial guess is not built here but by the first `solve!`, from its `init`
-keyword (a control guess, a previous solution or `:file`), else from a default
-control guess: `solve!(x; init=0.0)`, `solve!(soffc; init=det.sol)`. Until then
-`x.ini` is `nothing`.
+$(_BUILD_KWARGS_DOC)
 """
 function build_sooc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
     problem_name::String="")
@@ -590,16 +578,7 @@ soffc = build_soffc(ocp, fun; problem_name)
 solve!(soffc; init=det.sol)
 ```
 
-# Keyword arguments
-
-| Keyword | Default | Description |
-|---------|---------|-------------|
-| `problem_name` | `""` | Prefix of the warm-start file names (`<problem_name>_<symb parameters>_<N>_<kind>.jld2`, `symb` chosen in `Settings`) |
-
-The initial guess is not built here but by the first `solve!`, from its `init`
-keyword (a control guess, a previous solution or `:file`), else from a default
-control guess: `solve!(x; init=0.0)`, `solve!(soffc; init=det.sol)`. Until then
-`x.ini` is `nothing`.
+$(_BUILD_KWARGS_DOC)
 """
 function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
     problem_name::String="")

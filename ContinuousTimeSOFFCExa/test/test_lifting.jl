@@ -10,9 +10,28 @@
     # Row 1 (`qdot = v`) is state-independent identity and must be FREE; row 2
     # (`m(x) vdot = ...`) is state-dependent and must be the one lifted row.
     @test code.liftrows == [2]
+    @test code.fixed_Qf == Diagonal([20.0, 2.0])
+
+    # The only state dependence in the second row is in M. Its column
+    # must survive the sparsity analysis of ∂x(f_rhs − M xdot).
+    force(x, u, t) = [x[2], u[1]]
+    inertial = SOOCProblem(plant_data(11), force, G_plant, ell_plant, phi_plant;
+        mass_matrix=M_plant)
+    @test build_node_code(inertial).colsA == [1]
+    @test check_derivatives(inertial).ok
 
     for (lbl, build) in (("det", build_det), ("sooc", build_sooc), ("soffc", build_soffc))
         c = build_node_code(build(11); use_cache=false)
+        @test c.nxd == c.nx
+        if lbl == "det"
+            @test c.na == c.nb == c.ng == 0
+            @test isempty(c.colsA) && isempty(c.colsB)
+            @test c.nnode == 2c.nx + c.nu
+            @test c.nflow == 2c.nx
+        else
+            @test c.na > 0 && c.ng > 0
+            lbl == "soffc" && @test c.nb > 0
+        end
         d = check_derivatives(build(11); code=c)
         @test d.ok
         @test d.jac_relerr < 1e-10
@@ -56,4 +75,40 @@ data2(; kw...) = ProblemData(; problem_name="liftinv", nx=2, nu=2, nw=1, ny=2, N
     Hsing(x, t=0.0) = [x[2] 0.0; 0.0 0.2]
     @test_throws ErrorException Engine(SOFFCProblem(data2(), f2, G_plant, g2, Hsing, l2,
         phi_plant; mass_matrix=M_plant); use_cache=false)
+end
+
+@testset "Physical coefficients against ForwardDiff" begin
+    ct = ContinuousTimeSOFFCExa
+    fd = ct.ForwardDiff
+    d = plant_data(11; nw=2, Tmin=0.5, Tmax=3.0, params=(a=1.0,))
+    mass(x, t, p) = M_plant(x, t)
+    f(x, u, t, p) = [x[2], p.a * x[1] * u[1] + t * x[2]]
+    G(x, u, t, p) = [x[1] u[1]; 1+x[2]*u[1] p.tf*x[1]]
+    g(x, t, p) = [x[1]^2 + t * x[2]]
+    H(x, t, p) = H_plant(x, t)
+    l(x, u, t, p) = p.tf * x[1]^2 + x[2]^2 + (t + p.a) * u[1]^2 + x[1]^2 * u[1]
+    phi(x, t, p) = p.a * p.tf * x[1]^4
+    prob = SOFFCProblem(d, f, G, g, H, l, phi; mass_matrix=mass,
+        formulation=:covariance, noise_order=1, cross_terms=true)
+
+    # Reuse the same kernels at two different parameter values and clocks.
+    code = ct._stage_code(prob)
+    x, u, t = [0.7, -0.3], [0.2], 0.4
+    for p in ((a=1.0, tf=2.0), (a=3.0, tf=1.5))
+        node = ct._init_node(prob, x, u, t, p, code)
+        @test node.A ≈ fd.jacobian(z -> mass(z, t, p) \ f(z, u, t, p), x)
+        @test node.B ≈ fd.jacobian(w -> mass(x, t, p) \ f(x, w, t, p), u)
+        @test node.C ≈ fd.jacobian(z -> g(z, t, p), x)
+        for k in 1:d.nw
+            @test node.JG[:, :, k] ≈ fd.jacobian(z ->
+                (mass(z[1:2], t, p) \ G(z[1:2], z[3:3], t, p))[:, k], [x; u])
+        end
+        @test [node.Q node.N; node.N' inv(node.Ri)] ≈
+            fd.hessian(z -> l(z[1:2], z[3:3], t, p), [x; u]) / 2
+        @test ct._qf_at(prob, x, p.tf, (a=p.a,)) ≈
+            fd.hessian(z -> phi(z, p.tf, p), x) / 2
+    end
+    r(x, t) = [sin(x[1]) + t * x[2]]
+    J = fd.jacobian(z -> r(z, t), x)
+    @test gn_weight(r)(x, t) ≈ J' * J
 end

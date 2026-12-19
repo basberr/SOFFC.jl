@@ -153,9 +153,10 @@ _make_linear_solver(T, csc; opt, logger) =
         MadNLP.create_linear_solver(T, csc; opt=opt, logger=logger) :
         T(csc; opt=opt, logger=logger)
 
-# A small pattern's METIS order through MadNLP >= 0.12's built-in HSL (no Metis.jl needed).
-function _builtin_hsl_metis(G::SparseMatrixCSC)
-    HSL = MadNLP.HSL
+# MA97 exposes the METIS ordering through its analysis phase.
+_builtin_hsl_metis(G) = _hsl_metis(MadNLP.HSL, G)
+
+function _hsl_metis(HSL, G::SparseMatrixCSC)
     n = Int32(size(G, 1))
     Gi = SparseMatrixCSC{Float64,Int32}(G)
     control = HSL.Ma97Control{Float64,Int32}()

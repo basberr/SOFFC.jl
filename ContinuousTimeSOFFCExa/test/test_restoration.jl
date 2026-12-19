@@ -96,6 +96,30 @@ end
     end
 end
 
+@testset "One diffusion evaluation per stage for each covariance trajectory" begin
+    calls = Threads.Atomic{Int}(0)
+    function diffusion(x, u, t)
+        eltype(x) === Float64 && Threads.atomic_add!(calls, 1)
+        reshape([0.0, 1 + 0.1u[1]], 2, 1)
+    end
+    p = SOFFCProblem(plant_data(21), f_plant, diffusion, g_plant, H_plant,
+        ell_plant, phi_plant; mass_matrix=M_plant, noise_order=1)
+    e = Engine(p)
+    for u in (0.1, -0.2)
+        calls[] = 0
+        g = complete_guess(p, u)
+        @test calls[] == e.M
+        v = build_model(e; CTE_._guess_from(e, g)...).meta.x0
+        for roll in (false, true)
+            calls[] = 0
+            w, nfell = CTE_._project_mean(e, v; roll)
+            @test calls[] == e.M
+            @test nfell == 0
+            @test w ≈ v
+        end
+    end
+end
+
 @testset "restoration: a restoration entry goes back to the regular phase" begin
     for ls in (:sweeps, :mumps)
         ips = build_solver(build_soffc(21); linear_solver=ls, tol=1e-8, max_iter=6,
@@ -140,9 +164,9 @@ end
     @test !(ips.intermediate_callback isa CTE_._Restorer)
 end
 
-@testset "projection kernels: Q from the generated residual, in-place Riccati, Schur" begin
-    # the state weight of every stage, read off the compiled S rows with S = 0, is the
-    # native one (half the Hessian of l in x), on every structure of flow rows
+@testset "projection kernels, in-place Riccati, Schur" begin
+    # A descriptor projection evaluates the physical weights directly. Check
+    # all of the resulting moment rows against the full, scaled NLP.
     cases = [
         "soffc" => () -> build_soffc(21),
         "soffc, autoscale" => () -> build_soffc(21),
@@ -160,15 +184,12 @@ end
                 autoscale=occursin("autoscale", name))
             e = sol.engine
             v = _nlp_x(e.cache[].solver)
-            X, U, _, _, _ = CTE_._unflatten(e, v)
-            c = e.code
-            M = e.M
-            dts = c.ntf > 0 ? [v[(t-1)*e.nnode+c.otf+1] / M for t in 1:M] : fill(CTE_.nominal_step(e.prob.data), M)
-            p = CTE_._npar(e.prob.data) == 0 ? e.prob.data.params : CTE_.params(e)
-            Qs = CTE_._stage_Q(e, v, X, U, dts, p, scales_S(e))
-            @test Qs !== nothing && CTE_._STAGE_Q[e.cache].ok[]
-            @test all(isapprox(Qs[b], CTE_._weight_Q(e.prob, X[:, b+1], U[:, b], b * dts[b], p);
-                rtol=1e-9, atol=1e-11) for b in 1:M)
+            vz, rz = _flow_sets(e)
+            w = copy(v)
+            w[vz] .*= 1.1
+            projected, nfell = CTE_._project_flows(e, w; roll=false)
+            @test nfell == 0 && norm(_res(e, projected)[rz], Inf) <= 1e-8
+            @test isapprox(projected, v; rtol=1e-6)
         end
     end
     # the whole linearisation from the compiled Jacobian and residual, where the model
@@ -235,6 +256,8 @@ end
     @test isapprox(W.X, Xref; rtol=1e-9)             # both to the step's tolerance
     @test norm(W.X .- X0 .- dt .* flow(W.X)) <= 1e-10
     @test (@allocated CTE_._riccati_step!(W, X0, dt, A, Mq, Cst)) < 2_000
+    @test CTE_._riccati_newton!(W, X0, dt, A, Mq, Cst)
+    @test W.X ≈ Xref rtol=1e-9
     # a chain of stiff steps with coefficients that move from one stage to the next: the
     # same roots as Newton's (a Schur form kept ACROSS stages can land on another root)
     Xa = Matrix(1.0I, n, n); Xb = copy(Xa)

@@ -19,6 +19,9 @@
 using LinearAlgebra
 using ContinuousTimeSOFFCExa
 
+# MadNLP 0.12 uses a solver marker and can wrap the runtime MUMPS state.
+is_mumps(ls) = startswith(MadNLP.introduce(ContinuousTimeSOFFCExa._unwrap_ls(ls)), "MUMPS")
+
 const PLANT_m, PLANT_k, PLANT_c = 2.0, 3.0, 0.5
 
 M_plant(x, t=0.0) = [1.0 0.0; 0.0 (PLANT_m + 0.1 * x[1]^2)]

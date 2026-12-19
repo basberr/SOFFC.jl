@@ -8,15 +8,14 @@
 # T = 4 s, under additive and multiplicative force noise and noise on the delayed
 # channels.  M(x) is the 3x3 mass matrix on rows 4-6, identity elsewhere.
 #
-# Workflow: SOOC from cold, checked against its reference optimum -> its solution,
-# completed with the filter and cost-to-go moments, starts the SOFFC.
+# Always test reduced SR1 from both saved SOOC trajectories. Running this file
+# directly also solves SOOC from cold and tests full and reduced SOFFC from it.
 #
 #   julia --project=test test/problems/double_cartpole.jl
 # =============================================================================
 module DoubleCartpoleProblem
 
 using Test, LinearAlgebra
-import MadNLP
 using ContinuousTimeSOFFCExa
 
 const par = (σₘ=0.05, σₐ=0.5, ω=0.01, η=0.001, ρ=0.05,
@@ -76,18 +75,63 @@ data(N) = ProblemData(; problem_name="double_cartpole", nx=NX, nu=NU, nw=NW, ny=
 const N = 201
 const SOOC_REF = 94242.5462                    # the SOOC optimum at N = 201, T = 4
 
-@testset "double cart-pole swing-up (descriptor form), N = $N" begin
+function check_midpoint(prob, guess)
+    @testset "Midpoint SR1 memory $memory" for memory in (6, 12)
+        mid = solve(prob; guess, method=:reduced_kkt, hessian=:approx, memory,
+                    tol=1e-6, max_iter=500)
+        @test mid.status === :SOLVE_SUCCEEDED
+        @test mid.stats.primal_feas <= 1e-6
+        @test mid.stats.dual_feas <= 1e-6
+        @test mid.objective ≈ 41980.861294 rtol=1e-6
+        @test psd_report(mid).ok
+        @test all(abs.(states(mid)[2:3, end] .- π) .< deg2rad(5))
+    end
+end
+
+feedback_problem() = SOFFCProblem(data(N), f_rhs, G_rhs, g_obs, H_obs, ell, phi; mass_matrix=M_desc)
+
+# The live SOOC solve can move the initial point by a few ulps. Keep both
+# trajectories from 9e21cb0 (MadNLP 0.11, one BLAS thread, 2 or 4 Julia threads).
+# Each row stores the right endpoint and the force on the preceding interval.
+function saved_start(prob, threads)
+    file = joinpath(@__DIR__, "..", "fixtures", "double_cartpole_sooc_$threads.tsv")
+    samples = stack(line -> parse.(Float64, split(line)), readlines(file)[2:end])
+    @test size(samples) == (NX + NU, N - 1)
+    x = hcat(prob.data.x0, samples[1:NX, :])
+    u = samples[NX+1:end, :]
+    complete_guess(prob, x, u)
+end
+
+@testset "Double cart-pole saved SOOC starts" begin
+    prob = feedback_problem()
+    a, b = saved_start(prob, 2), saved_start(prob, 4)
+    @test 0 < maximum(abs, a.u - b.u) < 1e-9
+    @testset "SOOC start $threads" for (threads, guess) in ((2, a), (4, b))
+        check_midpoint(prob, guess)
+    end
+end
+
+function check_swing_up()
     sooc = solve(SOOCProblem(data(N), f_rhs, G_rhs, ell, phi; mass_matrix=M_desc);
         tol=1e-6, max_iter=500)
     @test sooc.status === :SOLVE_SUCCEEDED
     @test sooc.objective ≈ SOOC_REF rtol = 1e-6
 
-    prob = SOFFCProblem(data(N), f_rhs, G_rhs, g_obs, H_obs, ell, phi; mass_matrix=M_desc)
-    sol = solve(prob; guess=complete_guess(prob, states(sooc), controls(sooc)),
-        linear_solver=:sweeps, tol=1e-6, max_iter=500)
+    prob = feedback_problem()
+    guess = complete_guess(prob, states(sooc), controls(sooc))
+    # Selecting :sweeps explicitly bypasses the automatic moment scaling of :auto.
+    sol = solve(prob; guess, linear_solver=:sweeps, autoscale=true, tol=1e-6, max_iter=500)
     @test sol.status === :SOLVE_SUCCEEDED
     @test psd_report(sol).ok
     @test all(abs.(states(sol)[2:3, end] .- π) .< deg2rad(5))   # both poles end upright
+
+    check_midpoint(prob, guess)
+end
+
+if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true" || abspath(PROGRAM_FILE) == @__FILE__
+    @testset "double cart-pole swing-up (descriptor form), N = $N" begin
+        check_swing_up()
+    end
 end
 
 end # module

@@ -549,6 +549,8 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 function solve_discrete_Σ!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
+    lqg.discretization === :implicit_midpoint && throw(ArgumentError(
+        "Use the estimate covariance stored in soffc.lqg.Σ for reduced midpoint solutions"))
     (; tspan, A, B, C, H, P, L, Σ) = lqg
     N = length(tspan)
     nx = size(A[1], 1)
@@ -644,6 +646,21 @@ end
 # Mean Dynamics Discrete Solver
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Solve z = xref + h*f(stage) in place. For midpoint, stage depends
+# on z with derivative I/2, so the Newton matrix uses half the step.
+function _mean_newton!(z, xref, h, u, t, fx, Jx, maxiter; midpoint=false)
+    scale = midpoint ? h/2 : h
+    for _ in 1:maxiter
+        stage = midpoint ? (xref + z)/2 : z
+        res = z .- xref .- h .* fx(stage, u, t)
+        norm(res, Inf) < 1e-10 && return all(isfinite, z)
+        J = I - scale .* Jx(stage, u, t)
+        z .-= J \ res
+        all(isfinite, z) || return false
+    end
+    return false
+end
+
 """
     solve_discrete_mean(fun, disc, colloc, x0, u_mat, tsolver, ref, T, par_array, nx)
 
@@ -680,65 +697,20 @@ function solve_discrete_mean(fun::Funcs, disc::Symbol, colloc::Union{Nothing,Ort
             end
         end
 
-    elseif disc == :euler_implicit
+    elseif disc in (:euler_implicit, :implicit_midpoint, :trapz)
+        mid = disc === :implicit_midpoint
+        trap = disc === :trapz
         for j in 1:N_pts-1
             dt = tsolver[j+1] - tsolver[j]
-            u_next = u_mat[:, j+1]
-            t_next = tsolver[j+1]
+            u_next = mid ? (u_mat[:,j] + u_mat[:,j+1])/2 : u_mat[:,j+1]
+            t_next = mid ? tsolver[j] + dt/2 : tsolver[j+1]
             x_prev = x_mat[:, j]
             f_prev = fx(x_prev, u_mat[:, j], tsolver[j])
-            z = copy(x_prev) .+ dt .* f_prev
-            converged = false
-            for _ in 1:20
-                fz = fx(z, u_next, t_next)
-                res = z .- x_prev .- dt .* fz
-                if norm(res, Inf) < 1e-10
-                    converged = true
-                    break
-                end
-                Az = Jx(z, u_next, t_next)
-                J = I - dt .* Az
-                z .-= J \ res
-                if !all(isfinite, z)
-                    break
-                end
-            end
-            if !converged || !all(isfinite, z)
+            z = x_prev .+ dt .* f_prev
+            h = trap ? dt/2 : dt
+            xref = trap ? x_prev .+ h .* f_prev : x_prev
+            _mean_newton!(z, xref, h, u_next, t_next, fx, Jx, 20; midpoint=mid) ||
                 return nothing, false
-            end
-            x_mat[:, j+1] .= z
-        end
-
-    elseif disc == :trapz
-        for j in 1:N_pts-1
-            dt = tsolver[j+1] - tsolver[j]
-            h = 0.5 * dt
-            u_j = u_mat[:, j]
-            u_next = u_mat[:, j+1]
-            t_j = tsolver[j]
-            t_next = tsolver[j+1]
-            x_prev = x_mat[:, j]
-            fj = fx(x_prev, u_j, t_j)
-            xref = x_prev .+ h .* fj
-            z = copy(x_prev) .+ dt .* fj
-            converged = false
-            for _ in 1:20
-                fz = fx(z, u_next, t_next)
-                res = z .- xref .- h .* fz
-                if norm(res, Inf) < 1e-10
-                    converged = true
-                    break
-                end
-                Az = Jx(z, u_next, t_next)
-                J = I - h .* Az
-                z .-= J \ res
-                if !all(isfinite, z)
-                    break
-                end
-            end
-            if !converged || !all(isfinite, z)
-                return nothing, false
-            end
             x_mat[:, j+1] .= z
         end
 
@@ -747,127 +719,47 @@ function solve_discrete_mean(fun::Funcs, disc::Symbol, colloc::Union{Nothing,Ort
         (; D, Nnodes, Nmeshes, w, get_col, get_range) = colloc
         ts_eff = 0.5 * (tsolver[end] - tsolver[1]) / Nmeshes
 
-        # In collocation for mean dynamics, interior nodes are initialized flat from x_start.
-        # Up to 15 Gauss-Seidel sweeps are allowed to ensure contractive convergence
-        # from this cold flat start across nonlinear dynamic modes.
-        if colloc.direction == :backward
-            A_fwd = inv(D[:, 2:Nnodes+1])
-            for k in 1:Nmeshes
-                rng = get_range(k)
-                col = get_col(k)
-                x_start = x_mat[:, rng[1]]
-                for j in 1:Nnodes
-                    x_mat[:, col[j]] .= x_start
-                end
-                for sweep in 1:15
-                    max_delta = 0.0
-                    for j in 1:Nnodes-1
-                        idx_j = col[j+1]
-                        t_j = tsolver[idx_j]
-                        u_j = u_mat[:, idx_j]
-                        xref = copy(x_start)
-                        for m in 1:Nnodes
-                            if m != j + 1
-                                idx_m = col[m]
-                                fm = fx(x_mat[:, idx_m], u_mat[:, idx_m], tsolver[idx_m])
-                                xref .+= ts_eff * A_fwd[j, m] .* fm
-                            end
-                        end
-                        h = ts_eff * A_fwd[j, j+1]
-                        z = copy(x_mat[:, idx_j])
-                        converged = false
-                        for _ in 1:10
-                            fz = fx(z, u_j, t_j)
-                            res = z .- xref .- h .* fz
-                            if norm(res, Inf) < 1e-10
-                                converged = true
-                                break
-                            end
-                            Az = Jx(z, u_j, t_j)
-                            J = I - h .* Az
-                            z .-= J \ res
-                            if !all(isfinite, z)
-                                break
-                            end
-                        end
-                        if !converged || !all(isfinite, z)
-                            return nothing, false
-                        end
-                        max_delta = max(max_delta, norm(z - x_mat[:, idx_j], Inf))
-                        x_mat[:, idx_j] .= z
+        # Backward Radau includes the known left endpoint in col[1].
+        # Its first unknown therefore uses row 1 of A and column 2 of col.
+        A = inv(D[:, 2:Nnodes+1])
+        backward = colloc.direction == :backward
+        first_unknown = backward ? 2 : 1
+        for k in 1:Nmeshes
+            rng = get_range(k)
+            col = get_col(k)
+            x_start = x_mat[:, rng[1]]
+            for j in 1:Nnodes
+                x_mat[:, col[j]] .= x_start
+            end
+            for _ in 1:15
+                max_delta = 0.0
+                for (row, j) in enumerate(first_unknown:Nnodes)
+                    idx = col[j]
+                    xref = copy(x_start)
+                    for m in 1:Nnodes
+                        m == j && continue
+                        idx_m = col[m]
+                        fm = fx(x_mat[:, idx_m], u_mat[:, idx_m], tsolver[idx_m])
+                        xref .+= ts_eff * A[row, m] .* fm
                     end
-                    max_delta < 1e-10 && break
+                    z = x_mat[:, idx]
+                    h = ts_eff * A[row, j]
+                    _mean_newton!(z, xref, h, u_mat[:, idx], tsolver[idx], fx, Jx, 10) ||
+                        return nothing, false
+                    max_delta = max(max_delta, norm(z - x_mat[:, idx], Inf))
+                    x_mat[:, idx] .= z
                 end
+                max_delta < 1e-10 && break
+            end
+            # Forward Radau already solved for the right endpoint.
+            if backward || disc == :gausslegendre
+                weights = backward ? view(A, Nnodes, :) : w
                 x_mat[:, rng[end]] .= x_start .+ ts_eff .* sum(
-                    A_fwd[Nnodes, m] .* fx(x_mat[:, col[m]], u_mat[:, col[m]], tsolver[col[m]])
+                    weights[m] .* fx(x_mat[:, col[m]], u_mat[:, col[m]], tsolver[col[m]])
                     for m in 1:Nnodes
                 )
-                if !all(isfinite, @view x_mat[:, rng[end]])
-                    return nothing, false
-                end
             end
-        else
-            Dcol = D[:, 2:Nnodes+1]
-            AIRK = inv(Dcol)
-            for k in 1:Nmeshes
-                rng = get_range(k)
-                col = get_col(k)
-                x_start = x_mat[:, rng[1]]
-                for j in 1:Nnodes
-                    x_mat[:, col[j]] .= x_start
-                end
-                for sweep in 1:15
-                    max_delta = 0.0
-                    for j in 1:Nnodes
-                        idx_j = col[j]
-                        t_j = tsolver[idx_j]
-                        u_j = u_mat[:, idx_j]
-                        xref = copy(x_start)
-                        for m in 1:Nnodes
-                            if m != j
-                                idx_m = col[m]
-                                fm = fx(x_mat[:, idx_m], u_mat[:, idx_m], tsolver[idx_m])
-                                xref .+= ts_eff * AIRK[j, m] .* fm
-                            end
-                        end
-                        h = ts_eff * AIRK[j, j]
-                        z = copy(x_mat[:, idx_j])
-                        converged = false
-                        for _ in 1:10
-                            fz = fx(z, u_j, t_j)
-                            res = z .- xref .- h .* fz
-                            if norm(res, Inf) < 1e-10
-                                converged = true
-                                break
-                            end
-                            Az = Jx(z, u_j, t_j)
-                            J = I - h .* Az
-                            z .-= J \ res
-                            if !all(isfinite, z)
-                                break
-                            end
-                        end
-                        if !converged || !all(isfinite, z)
-                            return nothing, false
-                        end
-                        max_delta = max(max_delta, norm(z - x_mat[:, idx_j], Inf))
-                        x_mat[:, idx_j] .= z
-                    end
-                    max_delta < 1e-10 && break
-                end
-                # :gaussradau is right-inclusive (col[end] == rng[end]), so the mesh
-                # endpoint is itself a collocation node and the sweep already wrote it.
-                # :gausslegendre has a separate endpoint, closed by the quadrature rule.
-                if disc == :gausslegendre
-                    x_mat[:, rng[end]] .= x_start .+ ts_eff .* sum(
-                        w[j] .* fx(x_mat[:, col[j]], u_mat[:, col[j]], tsolver[col[j]])
-                        for j in 1:Nnodes
-                    )
-                end
-                if !all(isfinite, @view x_mat[:, rng[end]])
-                    return nothing, false
-                end
-            end
+            all(isfinite, @view x_mat[:, rng[end]]) || return nothing, false
         end
     else
         return nothing, false

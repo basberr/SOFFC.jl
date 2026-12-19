@@ -1,0 +1,330 @@
+# One pivoted LU per Hamiltonian and one per graph step. Allocate the
+# factors and pivot buffers once. Each numeric pass overwrites both.
+lu_storage(n) = lu!(Matrix{Float64}(I,n,n))
+flow_storage(n) = (;T=zeros(2n,2n),E=zeros(2n,2n),den=lu_storage(2n))
+
+function workspace(e,k,P0,weight,counts)
+    length(counts) == e.M && all(m->m isa Integer && m > 0, counts) ||
+        throw(ArgumentError("provide a positive substep count per interval"))
+    n,m = e.nx,e.nu
+    ny,nw = k.sizes[5][1],k.sizes[4][2]
+    parent = [i for i in 1:e.M for _ in 1:counts[i]]
+    grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts,parent)
+    N = length(parent)
+    function node()
+        common = (;fac=lu_storage(n),A=zeros(n,n),G=zeros(n,nw),
+                  Q=zeros(n,n),D=zeros(n,n),V=zeros(n,n))
+        k.openloop && return (;c=common,fp=flow_storage(n))
+        c = (;common...,B=zeros(n,m),
+            WC=zeros(ny,n),BR=zeros(n,m),H=zeros(k.sizes[6]),
+            L=zeros(n,n),C=zeros(ny,n),R=zeros(m,m),
+            N=zeros(n,m),Ac=zeros(n,n),Qc=zeros(n,n))
+        (;c,fp=flow_storage(n),fs=flow_storage(n))
+    end
+    # All subdivisions of one interval share the frozen coefficients.
+    nodes = [node() for _ in 1:e.M][parent]
+    mats(count) = [zeros(n,n) for _ in 1:count]
+    ns = k.openloop ? 0 : N
+    allP,allS = mats(N+1),mats(ns+1) # SOOC needs only the terminal weight
+    copyto!(allP[1],P0)
+    weight isa AbstractMatrix && copyto!(allS[end],weight)
+    par = collect(Float64, values(CT.params(e)))
+    z = [[zeros(k.nv);e.dtau*(i-0.5);par;zeros(k.noise ? n*nw : 0)] for i in 1:e.M]
+    r = (;allP,allS,P=allP[grid.edge],S=k.openloop ? nothing : allS[grid.edge],
+        U=[lu_storage(n) for _ in 1:(k.openloop ? e.M : N)],V=[lu_storage(n) for _ in 1:ns],
+        nodes,z,dt=grid.dt[parent],grid,
+        terminal_hess=zeros(weight isa AbstractMatrix || isnothing(weight.contract) ? 0 : length(weight.contract.rows)),
+        terminal_nz=zeros(weight isa AbstractMatrix ? 0 : length(weight.rows)),
+        terminal=[zeros(n);e.prob.data.T;par],weight)
+    # Parallel chunks own disjoint scratch, even when tasks migrate.
+    function localwork()
+        raw = zeros(k.edges[end])
+        blocks = [reshape(view(raw,k.edges[i]+1:k.edges[i+1]),k.sizes[i]) for i in eachindex(k.sizes)]
+        (;raw,blocks,crossA=zeros(n,n),crossQ=zeros(n,n),sensor=zeros(ny,ny),BT=zeros(m,n),tmpG=zeros(n,m),
+          noise=zeros(n,m,nw),nz=zeros(length(k.rows)),hu=zeros(length(k.curvature)),
+          delta=zeros(2n,n),Z=zeros(2n,n),tmp=zeros(n,n),
+          weights=ntuple(_->zeros(n,n),6),adj=ntuple(_->zeros(n,n),5),x=zeros(n,n),y=zeros(n,n))
+    end
+    nch = min(e.M,Threads.nthreads())
+    (;r,seq=mats(k.openloop ? 1 : 6),lp=mats(N),ls=mats(ns),
+      failed=zeros(Bool,nch),chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
+end
+
+function sym!(A)
+    @inbounds for j in axes(A,2), i in 1:j-1
+        A[i,j] = A[j,i] = (A[i,j]+A[j,i])/2
+    end
+    A
+end
+
+function factor!(fac)
+    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv)
+    iszero(info) || throw(SingularException(info))
+    fac
+end
+
+# X′ = A X + X A′ + W − X D X. Both sweeps use this same step.
+function refresh_flow!(f, h, A, D, W)
+    Θ, pade = f.T, f.E
+    n = size(A, 1)
+    @views begin
+        Θ[1:n, 1:n] .= (-h) .* A'
+        Θ[1:n, n+1:end] .= h .* D
+        Θ[n+1:end, 1:n] .= h .* W
+        Θ[n+1:end, n+1:end] .= h .* A
+    end
+    # B = I − Θ/2 + Θ²/12.
+    B = f.den.factors
+    B .= -0.5 .* Θ
+    for i in axes(B, 1)
+        B[i, i] += 1
+    end
+    # The [2/2] Padé numerator is B + Θ, so r(Θ) = I + B \ Θ.
+    mul!(B, Θ, Θ, 1/12, 1.0)
+    ldiv!(factor!(f.den), copyto!(pade, Θ))
+    for i in axes(pade, 1)
+        pade[i, i] += 1
+    end
+    nothing
+end
+
+# [U; V] = r(Θ) [I; Xin]. Factor U once and keep it for the adjoint.
+function step!(Xout, fac, f, Xin)
+    n = size(Xin, 1)
+    U, pade = fac.factors, f.E
+    @views begin
+        copyto!(U, pade[1:n, 1:n])
+        mul!(U, pade[1:n, n+1:end], Xin, 1., 1.)
+    end
+    graph_step!(Xout, factor!(fac), pade, Xin)
+end
+
+# SOOC reuses the factored denominator for every substep of an interval.
+function graph_step!(Xout, fac, pade, Xin)
+    n = size(Xin, 1)
+    @views begin
+        copyto!(Xout, pade[n+1:end, 1:n])
+        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1., 1.)
+    end
+    # Xout holds V until the right solve Xout * U = V.
+    sym!(rdiv!(Xout, fac))
+end
+
+# The two chains have no cross-dependence until the running cost or
+# adjoint sources are evaluated. Avoid spawning for short, small systems.
+function riccati_pair!(first!,second!,w)
+    if Threads.nthreads() == 1 || length(w.r.nodes)*size(w.r.allP[1],1)^3 < 32768
+        first!(w)
+        second!(w)
+        return
+    end
+    task = Threads.@spawn try
+        second!(w)
+        nothing
+    catch err
+        err isa Union{SingularException,PosDefException} || rethrow()
+        err
+    end
+    try
+        first!(w)
+    finally
+        # Always join before reusing the workspace. A singular graph must
+        # reach the policy retry as a SingularException.
+        err = fetch(task)
+        isnothing(err) || throw(err)
+    end
+    nothing
+end
+
+function filter_steps!(w)
+    r = w.r
+    for i in eachindex(r.nodes)
+        step!(r.allP[i+1],r.U[i],r.nodes[i].fp,r.allP[i])
+    end
+end
+
+function regulator_steps!(w)
+    r = w.r
+    for j in reverse(eachindex(r.nodes))
+        step!(r.allS[j],r.V[j],r.nodes[j].fs,r.allS[j+1])
+    end
+end
+
+function propagate!(w)
+    riccati_pair!(filter_steps!, regulator_steps!, w)
+    r = w.r
+    P, S = r.allP, r.allS
+    N = length(r.nodes)
+    P̄, S̄, tmp, innovation = w.seq
+    # S_N = Qf. Each running correction uses the two endpoint averages.
+    cost = dot(S[end], P[end])
+    for i in 1:N
+        c = r.nodes[i].c
+        P̄ .= (P[i] .+ P[i+1]) ./ 2
+        S̄ .= (S[i] .+ S[i+1]) ./ 2
+        mul!(tmp, P̄, c.D)
+        mul!(innovation, tmp, P̄)
+        cost += r.dt[i]*(dot(c.Q, P̄)+dot(S̄, innovation))
+    end
+    cost
+end
+
+# Refresh numeric coefficients without rebuilding the symbolic trace. The
+# flat workspace holds raw inputs in this pass and their adjoints later.
+function refresh_node!(node, work, k, z, h;regulator=true)
+    c = node.c
+    M, J, B_rhs, G_rhs, C, H, Q, R = work.blocks
+    W = c.V
+    fill!(work.raw, 0.)
+    k.values!(view(work.raw, k.idx), z)
+    copyto!(c.fac.factors, M)
+    factor!(c.fac)
+    ldiv!(c.fac, copyto!(c.A, J))
+    ldiv!(c.fac, copyto!(c.G, G_rhs))
+    copyto!(c.Q, Q)
+    mul!(W, c.G, c.G')
+    k.openloop && return refresh_flow!(node.fp, h, c.A, c.D, W)
+    Y, ZC, ZB, Du, Nc = work.sensor, c.WC, c.BR, c.L, c.N
+    ldiv!(c.fac, copyto!(c.B, B_rhs))
+    copyto!(c.C, C)
+    copyto!(c.R, R)
+    k.cross && copyto!(Nc, work.blocks[9])
+    copyto!(c.H, H)
+    # Solve Y ZC = C and ZB R = B before forming D = Cᵀ ZC and Du = ZB Bᵀ.
+    mul!(Y, H, H')
+    ldiv!(cholesky!(Symmetric(Y)), copyto!(ZC, C))
+    regulator || return
+    transpose!(work.BT, c.B)
+    ldiv!(cholesky!(Symmetric(R)), work.BT)
+    transpose!(ZB, work.BT)
+    mul!(c.D, C', ZC)
+    mul!(Du, ZB, c.B')
+    if k.cross
+        Z = c.R \ Nc'
+        c.Ac .= c.A - c.B*Z
+        c.Qc .= c.Q - Nc*Z
+    else
+        copyto!(c.Ac, c.A)
+        copyto!(c.Qc, c.Q)
+    end
+    refresh_flow!(node.fp, h, c.A, c.D, W)
+    refresh_flow!(node.fs, h, c.Ac', Du, c.Qc)
+    nothing
+end
+
+function refresh_stage!(z,e,v,i)
+    ix,iu,id = ranges(e,i)
+    n,m = e.nx,e.nu
+    if !local_midpoint(e)
+        for j in 1:n
+            left = i == 1 ? e.x0c[j] : v[ix[j]-e.nnode]
+            z[j] = (left+v[ix[j]])/2
+        end
+    else
+        for j in 1:n
+            z[j] = v[ix[j]] - (e.dtau/2)*v[id[j]]
+        end
+    end
+    isempty(id) || copyto!(z,n+m+1,v,first(id),n)
+    e.oclk == 0 || (z[n+m+length(id)+1] = v[clock(e,i)])
+    copyto!(z,n+1,v,first(iu),m)
+    nothing
+end
+
+# Catch numerical failures inside the worker before threading wraps them
+# in a TaskFailedException. Each chunk has its own scratch and failure flag.
+function moment_chunks!(f,w)
+    Threads.@threads for t in eachindex(w.chunk)
+        w.failed[t] = false
+        try
+            f(t,w.chunk[t])
+        catch err
+            err isa Union{SingularException,PosDefException} || rethrow()
+            w.failed[t] = true
+        end
+    end
+    !any(w.failed)
+end
+
+# Moment substeps share a nominal interval and its frozen coefficients.
+interval_steps(r,i) = r.grid.edge[i]:r.grid.edge[i+1]-1
+
+function refresh_terminal!(r,e,v)
+    e.oclk == 0 || (r.terminal[e.nx+1] = v[clock(e,e.M)])
+    copyto!(r.terminal,1,v,first(first(ranges(e,e.M))),e.nx)
+    r.weight isa AbstractMatrix || r.weight.values!(vec(r.allS[end]),r.terminal)
+end
+
+function refresh_interval!(r,e,k,v,i,work; regulator=true)
+    node = r.nodes[r.grid.edge[i]]
+    refresh_stage!(r.z[i],e,v,i)
+    refresh_node!(node,work,k,r.z[i],r.grid.dt[i];regulator)
+    node.c
+end
+
+function refresh!(w,e,k,v)
+    r = w.r
+    refresh_terminal!(r,e,v)
+    ok = moment_chunks!(w) do t,work
+        for i in t:length(w.chunk):e.M
+            refresh_interval!(r,e,k,v,i,work)
+        end
+    end
+    ok || return Inf
+    try
+        k.openloop ? openloop_cost!(w) : propagate!(w)
+    catch err
+        err isa Union{SingularException,PosDefException} || rethrow()
+        Inf
+    end
+end
+
+# Estimate the local integrated cost with the same incoming moments.
+# This setup calculation does not change the nominal collocation mesh.
+function local_integral(c,P0,S0,h,m)
+    n = size(P0,1)
+    dt = h/m
+    fp,fs = flow_storage(n),flow_storage(n)
+    refresh_flow!(fp,dt,c.A,c.D,c.V)
+    refresh_flow!(fs,dt,c.Ac',c.L,c.Qc)
+    fac = lu_storage(n)
+    P = [zeros(n,n) for _ in 1:m+1]
+    P[1] = P0
+    for j in 1:m
+        step!(P[j+1],fac,fp,P[j])
+    end
+    total,S = 0.0,S0
+    for j in m:-1:1
+        left = step!(zeros(n,n),fac,fs,S)
+        total += dt*running(c,P[j],P[j+1],left,S)
+        S = left
+    end
+    total
+end
+
+function running(c,P0,P1,S0,S1)
+    P̄,S̄ = (P0+P1)/2,(S0+S1)/2
+    dot(c.Q,P̄)+dot(S̄,P̄*c.D*P̄)
+end
+
+function select_grid(r,e,cost)
+    h = e.dtau
+    floor = abs(cost)/e.M
+    sub = ones(Int,e.M)
+    openloop = isnothing(r.S)
+    Threads.@threads for i in 1:e.M
+        c = r.nodes[i].c
+        old = openloop ? h*openloop_running(c,r.P[i],r.P[i+1]) :
+              h*running(c,r.P[i],r.P[i+1],r.S[i],r.S[i+1])
+        m = 1
+        while m < 32
+            new = openloop ? openloop_integral(c,r.P[i],h,2m) :
+                  local_integral(c,r.P[i],r.S[i+1],h,2m)
+            abs(new-old) <= 0.005*(abs(new)+floor) && break
+            old = new
+            m *= 2
+        end
+        sub[i] = m
+    end
+    sub
+end
