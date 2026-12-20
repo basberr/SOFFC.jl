@@ -183,7 +183,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
     structural_restoration::Bool=true, structural_order::Bool=true, gain_start::Symbol=:auto,
-    sweep_dual_init::Symbol=:auto,
+    sweep_dual_init::Symbol=:auto, _chance=nothing,
     x_guess=nothing, u_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     if method === :reduced_kkt
@@ -269,7 +269,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     scales = gmode === :recursion && gain !== nothing ? _START_SCALES : (1.0,)
     for (i, a) in enumerate(scales)
         try
-            model = Base.invokelatest(build_model, e; x_guess=xg, u_guess=ug,
+            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
                 L_guess=gain === nothing ? nothing : a .* gain, L_lb=L_lb, L_ub=L_ub)
             break
@@ -449,7 +449,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     merge!(opts, Dict{Symbol,Any}(kwargs))          # explicit keywords win
     # MadNLP's restoration first tries the flows re-solved (restoration.jl); a user's
     # intermediate_callback is kept inside
-    if structural_restoration && e.hasP
+    if structural_restoration && e.hasP && (isnothing(_chance) || !_chance.native)
         opts[:intermediate_callback] = _Restorer(e,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
@@ -464,5 +464,6 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     # A parameter change alters no dimension, sparsity or bound: `resolve!`
     # reuses this model and solver.
     e.cache[] = (model=model, solver=ips, last=nothing)
+    isnothing(_chance) || (e.cache[] = merge(e.cache[], (;chance=_chance)))
     ips
 end

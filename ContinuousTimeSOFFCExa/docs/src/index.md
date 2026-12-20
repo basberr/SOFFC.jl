@@ -13,7 +13,7 @@ Three problem kinds, in order of how much they know about the noise:
 | `SOFFCProblem` | filter covariance and either cost-to-go or estimate covariance | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
 
 The dynamics support **descriptor form**, `M(x) ẋ = f_rhs(x, u)`. Both methods
-avoid a symbolic inverse of `M`. The default `method=:full_kkt` uses implicit
+avoid a symbolic inverse of `M`. The default for `solve`, `method=:full_kkt`, uses implicit
 Euler and lifts the required identities into the NLP. For all three problem types
 on the CPU, `solve(prob; method=:reduced_kkt)` uses implicit midpoint.
 Det uses the exact Hessian. SOOC and SOFFC propagate moments inside the
@@ -26,6 +26,8 @@ an approximation with SR1 updates. See [Full and reduced KKT systems](@ref).
   [its gradient](@ref "How the adjoints give the gradient") and full KKT collocation.
 - **[guide.md](guide.md)** — how to use it: problem setup, initial guesses,
   scaling, parameters, free horizons, terminal conditions, caching.
+- **[State chance constraints](chance.md)** covers probabilistic state bounds,
+  path inequalities and terminal targets.
 - **[api.md](api.md)** — reference for every exported name.
 - **[backends.md](backends.md)** — CPU and GPU, code generation, linear solvers,
   including the structured `:sweeps` solver.
@@ -75,7 +77,8 @@ x, u = states(sol), controls(sol)      # nx x N,  nu x (N-1)
 P    = psdstates_cov(sol, 501)         # the covariance at the last node, nx x nx
 ```
 
-`solve` is the whole API. Everything else is a way of looking inside that call.
+For [state chance constraints](chance.md), use `solve_chance` with a fixed
+horizon and `formulation=:covariance`. It defaults to reduced KKT.
 
 ## What the caller writes, and what is derived
 
@@ -88,9 +91,10 @@ Q    = ½ ∂²l/∂x²          R    = ½ ∂²l/∂u²          C = ∂g/∂x
 Qpsi = ½ ∂²phi/∂x²        (the terminal weight, unless `Qf` pins it)
 ```
 
-What is minimised is the expectation of the cost you wrote, expanded to second
-order about the mean — so `tr(Q P)`, `tr(Qpsi P_N)` and, for `:soffc`, the
-filter's innovation term `tr(K C P S)` are added for you.
+The solver expands the expected cost to second order about the mean.
+SOFFC accounts for uncertainty through the regulator and filter in
+`:cost_to_go`, or through the state covariance `P + Σ` and feedback effort
+in `:covariance`. See [The objective](@ref).
 
 ## Function signatures
 

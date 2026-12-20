@@ -2,7 +2,7 @@ function regulator_sample!(S,f,U,r,j,remaining)
     remaining == r.dt[j] && return copyto!(S,r.allS[j])
     c = r.nodes[j].c
     refresh_flow!(f,remaining,c.Ac',c.L,c.Qc)
-    step!(S,U,f,r.allS[j+1])
+    step!(S,U,f,step_weight(r,j))
 end
 
 # Public sign: u = ubar - K*xhat. Start from the Riccati solution at the
@@ -334,6 +334,11 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
             mul!(dK,work.BT,Σ̄,2h,1.)
             halfWP .= (h/2).*c.Q
             halfWΣ .= (h/2).*QK
+            # A node penalty depends on the sum of the two covariances.
+            if hasproperty(w,:chance)
+                ΛP .+= w.chance.prices[j+1]
+                ΛΣ .+= w.chance.prices[j+1]
+            end
             ΛP .+= halfWP
             ΛΣ .+= halfWΣ
             # A perturbation of the gain moves the next estimate by
@@ -399,13 +404,19 @@ function covariance_oracle(e,k,nom,meta,counts,w)
     HL = [zeros(n*m,n*m) for _ in 1:M]
     function forward!(v,Hu)
         try
-            cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
+            cost = cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
+            hasproperty(w,:chance) && isfinite(cost) ?
+                explicit_penalty!(w,e,v,Σ,cost) : cost
         catch err
             err isa Union{SingularException,PosDefException} || rethrow()
             Inf
         end
     end
-    pullback!(out,Hu) = cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
+    function pullback!(out,Hu)
+        cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
+        hasproperty(w,:chance) && add_mean_gradient!(out,e,w.chance,r.allP,Σ)
+        out
+    end
     (;cb,update!,invalidate!) = moment_callbacks(e,nom,meta.x0,forward!,pullback!;HL)
     function evaluate(v)
         cost = update!(v)

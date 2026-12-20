@@ -28,6 +28,7 @@ makedocs(;
         "Home" => "index.md",
         "Formulation" => "formulation.md",
         "User guide" => "guide.md",
+        "State chance constraints" => "chance.md",
         "API reference" => "api.md",
         "Backends" => "backends.md",
         "Internals" => "internals.md",

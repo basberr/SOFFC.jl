@@ -228,7 +228,8 @@ function _gain_signal(a,r,tx,tu,tm)
             for k in j:j+1
                 b += 1
                 t[b] = tm[k]
-                L[:,:,b] = F \ (c.B'*r.allS[k]+c.N')
+                S = k == j+1 && hasproperty(r,:ends) ? r.ends[j] : r.allS[k]
+                L[:,:,b] = F \ (c.B'*S+c.N')
                 if k == j && hasproperty(r,:L) && 2j+1 == lo+hi
                     b += 1
                     t[b] = tu[i]
@@ -238,6 +239,20 @@ function _gain_signal(a,r,tx,tu,tm)
         end
     end
     TrajectorySignal(t,L)
+end
+
+# At a chance node the regulator jumps. Interpolate each interval to
+# its own left limit, retaining the right limit at interior node times.
+function _regulator_signal(r,tm,n)
+    hasproperty(r,:allS) || return nothing
+    S = _pack_nodes(r.allS)
+    hasproperty(r,:ends) || return TrajectorySignal(tm,S;nx=n)
+    t = repeat(tm;inner=2)[2:end-1]
+    U = similar(S,size(S,1),length(t))
+    U[:,1:2:end] .= @view S[:,1:end-1]
+    U[:,2:2:end] .= _pack_nodes(r.ends)
+    S[:,end] .= @view U[:,end]
+    TrajectorySignal(tm,S;knots=(;t,U),nx=n)
 end
 
 function _reduced_trajectory(a,r,X,U,tf)
@@ -262,7 +277,7 @@ function _reduced_trajectory(a,r,X,U,tf)
     a.k.openloop && return ReducedTrajectory(xsignal,usignal,moment(r.allP),nothing,nothing,nothing,nodes)
     Σ = hasproperty(r,:allΣ) ? r.allΣ : Midpoint.estimate_snapshot(a.w)
     ReducedTrajectory(xsignal,usignal,
-        moment(r.allP),hasproperty(r,:allS) ? moment(r.allS) : nothing,
+        moment(r.allP),_regulator_signal(r,tm,e.nx),
         moment(Σ),_gain_signal(a,r,tx,tu,tm),nodes)
 end
 

@@ -142,9 +142,9 @@ function phi(x, t, p)
 end
 
 # ---- the initial state: the arm at rest, held still by its muscles ----------------
-# The minimum-norm activation a with zero muscle torque at (q0, qdot = 0), a in [0, 1]:
-# penalty continuation with a projected Newton step (the muscle torque is affine in a).
-function rest_activation(q0)
+# Minimize activation at zero torque by penalty continuation and projected Newton.
+# A positive lower bound here affects only the initial posture.
+function rest_activation(q0; lower=0.0)
     res(a) = muscletorque(vcat(q0, zeros(2), a, a, q0))
     a = fill(0.1, NU)
     w = 1.0
@@ -153,14 +153,14 @@ function rest_activation(q0)
         for _ in 1:200
             g = ForwardDiff.gradient(f, a)
             H = ForwardDiff.hessian(f, a)
-            free = [!((a[i] <= 1e-12 && g[i] > 0) || (a[i] >= 1 - 1e-12 && g[i] < 0)) for i in 1:NU]
+            free = [!((a[i] <= lower + 1e-12 && g[i] > 0) || (a[i] >= 1 - 1e-12 && g[i] < 0)) for i in 1:NU]
             any(free) || break
             d = zeros(NU)
             d[free] = -((H[free, free] + 1e-10 * norm(H) * I) \ g[free])
             norm(d) < 1e-14 && break
             α, f0 = 1.0, f(a)
             while true
-                an = clamp.(a .+ α .* d, 0.0, 1.0)
+                an = clamp.(a .+ α .* d, lower, 1.0)
                 (f(an) <= f0 - 1e-4 * α * dot(g, a .- an) || α < 1e-14) && (a = an; break)
                 α /= 2
             end
@@ -178,8 +178,8 @@ const X_LB = vcat([-pi, 0.0, -10.0, -10.0], zeros(2NU), [-pi, 0.0])
 const X_UB = vcat([pi, pi, 10.0, 10.0], ones(2NU), [pi, pi])
 
 const N = 376
-data(η, Apert) = ProblemData(; problem_name="planar_arm", nx=NX, nu=NU, nw=NW, ny=NY,
-    N=N, T=par.T, x0=X0, P0=1e-6 * Matrix(1.0I, NX, NX), Qf=diagm(QFD),
+data(η, Apert; x0=X0) = ProblemData(; problem_name="planar_arm", nx=NX, nu=NU, nw=NW, ny=NY,
+    N=N, T=par.T, x0, P0=1e-6 * Matrix(1.0I, NX, NX), Qf=diagm(QFD),
     x_lb=X_LB, x_ub=X_UB, xf=XF, u_lb=zeros(NU), u_ub=ones(NU), params=(η=η, Apert=Apert))
 
 const CASES = [(η, Apert) for Apert in (0.0, 300.0) for η in deg2rad.((5.0, 0.05))]
@@ -189,7 +189,7 @@ const OPTS = (; autoscale=true, tol=1e-8, max_iter=1000, max_wall_time=900.0)
 # cross-form objective agreement. Keep the original linear refinement target.
 const SOFFC_OPTS = merge(OPTS, (; tol=1e-10, richardson_tol=1e-10))
 
-@testset "planar arm (paper), N = $N" begin
+runtests() = @testset "planar arm (paper), N = $N" begin
     @test norm(muscletorque(X0)) < 1e-6                 # the arm starts at rest
     objectives = Dict{Any,Float64}()
     for (form, (f, mkw)) in pairs(FORMS), (η, Apert) in CASES
@@ -216,5 +216,7 @@ const SOFFC_OPTS = merge(OPTS, (; tol=1e-10, richardson_tol=1e-10))
             @test objectives[(:descriptor, η, Apert)] ≈ objectives[(:explicit, η, Apert)] rtol = 1e-5
     end
 end
+
+abspath(PROGRAM_FILE) == (@__FILE__) && runtests()
 
 end # module

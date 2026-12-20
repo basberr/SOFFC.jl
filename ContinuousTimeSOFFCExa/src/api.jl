@@ -400,7 +400,8 @@ function _finish(e::Engine, st, t, check_psd::Bool, check_weights::Bool=true)
     X, U, P, S, tf = _unflatten(e, st.solution)
     sol = Solution{typeof(e)}(e, X, U, P, S, tf, st.objective, Symbol(st.status),
         st.iter, t, st)
-    if _noise1(e.prob)
+    # An unconstrained gain correction can move active chance margins.
+    if _noise1(e.prob) && !hasproperty(e.cache[], :chance)
         # Generated oracles may have been compiled during this solve (`codegen=:eval`).
         sol = Base.invokelatest(_stabilize_initial_gain, sol)::typeof(sol)
     end

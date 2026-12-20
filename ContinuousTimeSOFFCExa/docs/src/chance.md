@@ -1,0 +1,72 @@
+# State chance constraints
+
+Use `solve_chance` with a fixed-time `SOFFCProblem` and `formulation=:covariance`. At `noise_order=0`, select this formulation explicitly. At `noise_order=1`, it is automatic. Both KKT methods use Float64.
+
+Supply at least one of the three options below. This call assumes the first two states of `p` are Cartesian coordinates.
+
+```julia
+position(x,t) = x[1:2]
+obstacle(x,t) = 0.15^2 - (x[1] - 0.45 - 0.1t)^2 - x[2]^2
+
+result = solve_chance(p;
+    chance_bounds = 0.95,
+    chance_path = obstacle, path_probability = 0.99,
+    chance_terminal = InRegion(position, Disk((1.0, 0.5), 0.1)),
+    terminal_probability = 0.95,
+)
+```
+
+If the problem declares parameters, use `position(x,t,params)` and `obstacle(x,t,params)`. Time is in physical units. All probabilities must be strictly between 0.5 and 1. Path and terminal probabilities default to 0.99.
+
+## State bounds
+
+`chance_bounds=0.95` uses the finite `x_lb` and `x_ub` in `ProblemData`. It requests at least 95% coverage **per state at each node**. With both limits finite, each tail gets 2.5% failure probability. With one finite limit, that tail gets 5%. The original bounds on the mean still apply. The terminal bounds `xf`, `xf_lb` and `xf_ub` constrain only the final mean.
+
+## Nonlinear path inequalities
+
+`chance_path` returns a scalar or vector of inequalities with feasible side `g(x,t) ≤ 0`. Set `path_probability` to a scalar or one probability per component. Bounds and path inequalities apply at all `N` state nodes, including both endpoints. Both solvers reject a violation at the fixed initial distribution. Increasing `substeps` refines the moment integration without adding constraint checks.
+
+To change an event at the final node, use `ifelse(t >= T - Δt/2, final_value, path_value)` with `Δt = T/(N-1)`. Julia's ternary operator requires a concrete Boolean during symbolic tracing. Both expressions must be defined and the component count must stay fixed.
+
+At each node, let ``\bar x`` be the mean, ``V=P+\Sigma`` the state covariance and ``a=\nabla_x g(\bar x,t)``. For a requested probability ``q``, the solver enforces
+
+```math
+g(\bar x,t) + \Phi^{-1}(q)\sqrt{a^\top V a + \varepsilon} \le 0.
+```
+
+Here ``\Phi^{-1}`` is the standard normal quantile and ``\varepsilon`` is `variance_floor` (default `1e-12`). The formula is exact for affine events under a Gaussian state up to this regularization. For nonlinear events the approximation can miss uncertainty where the gradient vanishes. Check the original event by simulation. Pointwise probabilities do not guarantee success over a trajectory or between nodes.
+
+## Terminal targets
+
+`chance_terminal=InRegion(map, region)` requests **one probability for the entire target**. Choose a region in the coordinates returned by the map.
+
+| Region | Map output |
+|---|---|
+| `Interval(lower, upper)` | One scalar. One endpoint may be infinite. |
+| `Disk(center, radius)` | Two coordinates. |
+| `Rectangle(lower, upper)` | Two coordinates. Supply opposite corners in increasing order. |
+
+For a reaching task, let the map ``h`` return hand position. The solver approximates its distribution by a Gaussian with mean ``h(\bar x_N)`` and covariance ``J V_N J^\top + \varepsilon I``, where ``J`` is the hand Jacobian at the final mean.
+
+For a bounded target, the constraint is ``q-P_{\rm hit}\le 0``. The solver computes the Gaussian probability inside the target analytically for a finite interval and by numerical integration for a disk or rectangle. This accounts for spread even at the center of a disk. A one-sided interval uses the equivalent scalar quantile formula above.
+
+Use maps that Symbolics can differentiate twice. Full KKT needs three derivatives for path inequalities and one-sided intervals. For a nonlinear map, verify the result with samples as in `test/experiments/planar_arm_regions.jl`.
+
+## Solver and result
+
+- `method=:reduced_kkt` (default) uses midpoint integration on CPU with `gain_policy=:eliminated` and `substeps=:auto`. Use `gain_policy=:explicit` for held or bounded gains. A positive integer `substeps` sets the same number of moment steps per interval.
+- `method=:full_kkt` uses implicit Euler and explicit gains. Direct solvers (`:mumps` by default on CPU) use native inequalities when there is no bounded target.
+
+Reduced KKT, full KKT with `:sweeps` and all solves with bounded targets warm-start successive subproblems. For scalar margins, `chance_update=:auto` starts by holding the spread fixed during each solve and updating it afterwards. It switches to Anderson mixing if the residual exceeds both previous values and `chance_tol`. Intermediate solves may use a relaxed tolerance. Success requires the requested final `tol`.
+
+Bounded targets require host evaluation. Their multiplier step adapts to the cost scale and progress toward the requested probability. Below 50% coverage, a temporary centering cost guides the endpoint toward the target. The stopping test uses the Gaussian probability and its derivatives.
+
+Check `result.status == :SOLVE_SUCCEEDED` and `psd_report(result.solution).ok`. The last inner solve can succeed while the outer iteration reaches `max_outer`. To restart, call `solve_chance` again with the same events and `guess=result.solution`.
+
+- `result.objective` excludes auxiliary costs. `result.solution.objective` is the last inner objective. `violation` is the largest positive margin or zero. The default `chance_tol` is `1e-6`.
+- `margins` and `multipliers` list finite lower bounds, finite upper bounds, then path components, each in node order, followed by the terminal event. For bounded regions the final margin is the requested probability minus the computed probability. Other margins are in event units.
+- `history` records each inner solve, including iterations, solver seconds, seconds per iteration and convergence residuals. For a bounded target, `last(result.history).hit` gives the final probability.
+
+## Physical actuator limits
+
+Use `saturation(u, lower, upper; ϵ=0.01)` in the dynamics to smooth a physical limit. Apply the same map in simulations and in noise that depends on delivered input. Penalizing the raw command discourages excessive commands beyond saturation.

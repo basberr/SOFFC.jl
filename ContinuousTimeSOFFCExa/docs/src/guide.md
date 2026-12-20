@@ -521,8 +521,10 @@ weight when mixed curvature is enabled in either SOFFC formulation.
 
 ## Terminal conditions
 
-The path boxes apply at every node, including the fixed initial state. Use
-`xf` or `xf_lb`/`xf_ub` to constrain the last node.
+The state bounds `x_lb` and `x_ub` apply to the mean at every node, including
+the fixed initial state. Use `xf` or `xf_lb`/`xf_ub` to constrain the final mean.
+To require a probability of landing inside a target, see
+[State chance constraints](chance.md).
 
 ```julia
 ProblemData(; ..., xf = [0.0, 0.7, NaN, 0.35])   # NaN ⇒ that component is free
@@ -587,6 +589,10 @@ but parameter **names** are, because the functions are traced against a
 `NamedTuple` built from them.
 
 ## Re-solving without rebuilding
+
+For a result from `solve_chance`, call `solve_chance` again with the same
+events and `guess=result.solution`. Its engine rejects `resolve!` because
+the chance constraints require separate feasibility checks and updates.
 
 `resolve!` runs MadNLP again on the same model, the same solver and the same KKT
 structure. Each call resets the restoration and sweep statistics.

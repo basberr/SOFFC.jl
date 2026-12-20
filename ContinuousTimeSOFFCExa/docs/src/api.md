@@ -46,6 +46,20 @@ SOFFCProblem
 kind_of
 ```
 
+## Experimental state chance constraints
+
+[`solve_chance`](@ref) requires a fixed-time `SOFFCProblem` with `formulation=:covariance`.
+See [State chance constraints](chance.md) for the probability model, solver choices and convergence checks.
+
+```@docs
+solve_chance
+InRegion
+Interval
+Disk
+Rectangle
+saturation
+```
+
 ## Solving
 
 ```@docs

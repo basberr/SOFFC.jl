@@ -130,6 +130,7 @@ end
 (k::CoefficientKernel)(out,z) = (k.f(out,z); nothing)
 (k::CoefficientKernel)(out,z,Γ) = (k.f(out,z,Γ); nothing)
 kernel(expr) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf))
+include("chance.jl")
 
 materialize(a::AbstractMatrix) = a
 function materialize(a)

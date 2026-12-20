@@ -143,25 +143,39 @@ function filter_steps!(w)
     end
 end
 
+# The right endpoint of an interval sees the cost at that node before
+# the regulator propagates backwards. S itself stores the post-jump value.
+step_weight(r,j) = hasproperty(r,:ends) ? r.ends[j] : r.allS[j+1]
+
 function regulator_steps!(w)
     r = w.r
     for j in reverse(eachindex(r.nodes))
-        step!(r.allS[j],r.V[j],r.nodes[j].fs,r.allS[j+1])
+        if hasproperty(r,:ends)
+            r.ends[j] .= r.allS[j+1] .+ r.prices[j+1]
+        end
+        step!(r.allS[j],r.V[j],r.nodes[j].fs,step_weight(r,j))
     end
 end
 
 function propagate!(w)
     riccati_pair!(filter_steps!, regulator_steps!, w)
+    feedback_cost(w)
+end
+
+function feedback_cost(w)
     r = w.r
     P, S = r.allP, r.allS
     N = length(r.nodes)
     P̄, S̄, tmp, innovation = w.seq
     # S_N = Qf. Each running correction uses the two endpoint averages.
     cost = dot(S[end], P[end])
+    if hasproperty(r,:prices)
+        cost += sum(dot(r.prices[j],P[j]) for j in eachindex(P))
+    end
     for i in 1:N
         c = r.nodes[i].c
         P̄ .= (P[i] .+ P[i+1]) ./ 2
-        S̄ .= (S[i] .+ S[i+1]) ./ 2
+        S̄ .= (S[i] .+ step_weight(r,i)) ./ 2
         mul!(tmp, P̄, c.D)
         mul!(innovation, tmp, P̄)
         cost += r.dt[i]*(dot(c.Q, P̄)+dot(S̄, innovation))

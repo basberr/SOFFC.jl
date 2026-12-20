@@ -274,18 +274,10 @@ function policy_gradient!(out,e,w,policy)
     scatter_gradient!(out,e,w.grads)
 end
 
-# The adjoint of a regulator impulse equals the covariance of the estimate.
-# In the discrete objective the innovation enters half on either side of
-# the regulator flow, so restore the right half to get each node value.
 function estimate_snapshot(w)
-    r = w.r
-    adjoints!(w)
-    Σ = [zero(r.P[1]) for _ in r.allP]
-    for j in eachindex(r.dt)
-        Z = (r.allP[j]+r.allP[j+1])/2
-        Σ[j+1] .= w.ls[j] + (r.dt[j]/2)*(Z*r.nodes[j].c.D*Z)
-        sym!(Σ[j+1])
-    end
+    hasproperty(w,:estimate) && return copy.(w.estimate)
+    Σ = zero.(w.r.allP)
+    regulator_adjoint!(w,Σ)
     Σ
 end
 

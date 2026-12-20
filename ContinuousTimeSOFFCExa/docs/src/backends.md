@@ -93,11 +93,15 @@ errors rather than letting it happen.
 
 ## Linear solvers
 
-The full KKT method accepts a solver symbol or a solver type. The default
+For `solve`, full KKT accepts a solver symbol or a solver type. The default
 `:auto` selects `:sweeps` with automatic moment scaling for Float64 CPU
 models with moments, the standard sparse KKT layout and `nlp_scaling=false`.
 Other CPU configurations use MUMPS. Metal retains `:sds`.
 For reduced KKT see [Full and reduced KKT systems](@ref).
+
+For [`solve_chance`](chance.md), full KKT accepts `:mumps` (CPU default),
+`:ma97`, `:cudss` (NVIDIA default) or `:sweeps`. A bounded terminal target
+requires host evaluation and uses an outer iteration with every solver.
 
 | symbol | solver |
 |---|---|
