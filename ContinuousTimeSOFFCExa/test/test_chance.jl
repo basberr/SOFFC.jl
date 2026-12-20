@@ -1,5 +1,3 @@
-include("experiments/chance_constraints.jl")
-
 @testset "State chance constraints" begin
     ct = ContinuousTimeSOFFCExa
     mid = ct.Midpoint
@@ -54,6 +52,23 @@ include("experiments/chance_constraints.jl")
         @test fine.status == :SOLVE_SUCCEEDED
         @test max(fine.residual,fine.price_residual,fine.violation) <= 1e-6
         @test fine.objective ≈ 1.29336 atol=1e-4
+    end
+
+    @testset "Fixed initial margin within tolerance" begin
+        p = ex.integrator(9)
+        p.data.P0 .= 0
+        # The variance floor gives a small positive, immutable margin.
+        path(x,t,p) = x[1] - 4t
+        for policy in (:eliminated,:explicit), update in (:auto,:anderson,:coupled)
+            r = solve_chance(p; chance_path=path,path_probability=.8,gain_policy=policy,
+                             chance_update=update,max_outer=3,warm_start=true,
+                             x_guess=zeros(1,9),u_guess=zeros(1,8))
+            @test r.status === :SOLVE_SUCCEEDED
+            @test length(r.history) == 1
+            @test 0 < r.margins[1] <= 1e-6
+            @test iszero(r.multipliers[1]) && iszero(r.price_residual)
+        end
+        @test_throws ArgumentError solve_chance(p;chance_path=path,path_probability=.95)
     end
 
     @testset "Feedback-sensitive path bound" begin

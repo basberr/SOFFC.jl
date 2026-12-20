@@ -389,6 +389,17 @@ speed-up on this path; no code change is required.
 set = Settings(dim; ..., T=2.0, Tmin=1.0, Tmax=5.0)
 ```
 
+### Choosing chance bounds
+
+| Backend | Disabled | Enabled | Bounds covered |
+|---|---|---|---|
+| Exa | `nothing` | Probability in `(0.5, 1)` for each state at each node | Physical states and uncertain parameters `ξ` |
+| JuMP | `false` | `:state`, `:control` or `true` for both, with margin factor `ocp.par.κ` | Physical states and controls |
+
+Exa computes the Gaussian margin from the requested probability. It splits
+the failure probability equally between two finite limits. For a physical
+actuator limit, apply `saturation` in the dynamics and in the simulation.
+
 ### State chance constraints with Exa
 
 For SOFFC with fixed or free final time, choose any combination of state bounds, path inequalities
@@ -412,7 +423,7 @@ is_solved(soffc) || error("Chance solve stopped with $(soffc.chance.status)")
 ```
 
 - `chance_bounds` applies to each finite state box (`smin/smax`, `ξmin/ξmax`) at
-  each node. Two finite limits share the failure probability equally. Terminal
+  each node. Terminal
   `sfmin/sfmax` still constrain the mean.
 - `obstacle(x,t)` returns one or more inequalities with feasible side `≤ 0`.
   `path_probability` can be a scalar or one probability per component. Bounds
@@ -437,8 +448,10 @@ KKT defaults to `gain_policy=:eliminated`. Set outer iteration options through
 `violation`, `margins`, `multipliers` and `history`. For bounded targets,
 `last(soffc.chance.history).hit` gives the final probability. Each history entry
 includes the inner solver time and seconds per iteration (`sec_per_iter`).
-`iterative=true` restarts from the last trajectory. Saved chance solutions
-also restart from the trajectory, without the previous inner solver's multipliers.
+`iterative=true` restarts from the last trajectory and its duration.
+For full KKT covariance solves, `init=previous_solution` also transfers the
+estimation and estimate covariances and the feedback gains. Each chance
+solve rebuilds its events and starts with fresh multipliers.
 
 ### Probabilistic constraint tightening with JuMP
 

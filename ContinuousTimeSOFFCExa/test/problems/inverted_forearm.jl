@@ -63,8 +63,11 @@ const DELTAS = [1 / 16, 1.0, 16.0]
 
 @testset "inverted forearm (paper), N = $N" begin
     sooc_prob = SOOCProblem(data, f_rhs, G_rhs, ell, phi)
-    sooc = solve(sooc_prob; guess=complete_guess(sooc_prob, 0.25), tol=1e-8)
+    # In physical units the open-loop solve matches MUMPS within the default
+    # iteration budget on both supported MadNLP versions.
+    sooc = solve(sooc_prob; guess=complete_guess(sooc_prob, 0.25), autoscale=false, tol=1e-8)
     @test sooc.status === :SOLVE_SUCCEEDED
+    @test sooc.objective ≈ 0.6335305993 rtol=1e-6
 
     prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
     guess = complete_guess(prob, states(sooc), controls(sooc))

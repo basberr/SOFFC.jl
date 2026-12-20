@@ -6,6 +6,7 @@ using MadNLP
 using ContinuousTimeSOFFCExa
 
 include("plant.jl")
+include("experiments/chance_constraints.jl")
 
 @testset "ContinuousTimeSOFFCExa" verbose=true begin
     include("test_problems.jl")

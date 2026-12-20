@@ -26,8 +26,7 @@ inside(d::Disk,y) = norm(collect(y)+Arm.CARTF-d.center) <= d.radius
 inside(r::Rectangle,y) = all(r.lower .<= collect(y)+Arm.CARTF .<= r.upper)
 
 function compare(base,p,shape)
-    warm = CT._warm_opts(true,nothing,opts.tol)
-    wall = @elapsed r = solve_chance(p;opts...,guess=base,substeps=2,warm...,
+    wall = @elapsed r = solve_chance(p;opts...,guess=base,substeps=2,warm_start=true,
         chance_terminal=InRegion(hand,shape),terminal_probability=.95)
     n = sum(h.iter for h in r.history)
     seconds = sum(h.time for h in r.history)

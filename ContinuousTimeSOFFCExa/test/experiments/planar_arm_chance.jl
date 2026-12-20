@@ -69,9 +69,8 @@ function compare(p0, p; update=:auto, penalty=10.0, max_outer=150)
     baseline_wall = seed_wall + wall
 
     # Start near the converged nominal trajectory and its active bounds.
-    warm = ContinuousTimeSOFFCExa._warm_opts(true, nothing, opts.tol)
     wall = @elapsed r = solve_chance(p; opts..., box_events()..., guess=base,
-        substeps=2, chance_update=update, chance_tol, penalty, max_outer, warm...)
+        substeps=2, chance_update=update, chance_tol, penalty, max_outer, warm_start=true)
     println((; r.violation, r.residual, r.price_residual,
              mixed=count(h -> h.update === :anderson, r.history),
              final_tol=last(r.history).inner_tol))

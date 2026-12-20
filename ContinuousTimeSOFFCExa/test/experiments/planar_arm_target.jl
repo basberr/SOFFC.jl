@@ -56,9 +56,8 @@ function coverage(s,inside; draws=100_000)
 end
 
 function compare(p,guess,r,probability)
-    warm = ContinuousTimeSOFFCExa._warm_opts(true,nothing,opts.tol)
     for (shape,event,q) in targets(r,probability)
-        wall = @elapsed result = solve_chance(p;opts...,guess,substeps=2,warm...,
+        wall = @elapsed result = solve_chance(p;opts...,guess,substeps=2,warm_start=true,
             chance_path=(x,t,p)->ifelse.(t >= Arm.par.T-Arm.par.T/(2*(Arm.N-1)),event(x,t,p),-1.),
             path_probability=q)
         n = sum(h.iter for h in result.history)

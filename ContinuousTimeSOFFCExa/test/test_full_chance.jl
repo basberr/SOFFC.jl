@@ -150,3 +150,14 @@ end
         @test r.objective ≈ direct.objective rtol=.01
     end
 end
+
+@testset "Generated CPU kernels with augmented chance rows" begin
+    # Compile and solve in the same world, including the accepted-point check.
+    p = ChanceExperiment.integrator(9)
+    r = solve_chance(p;method=:full_kkt,linear_solver=:sweeps,
+        backend=KernelAbstractions.CPU(),chance_path=(x,t,p)->x[1]-1-t,
+        path_probability=.8,max_outer=4)
+    @test r.status === :SOLVE_SUCCEEDED
+    @test iszero(r.multipliers[1])
+    @test all(isfinite,r.margins)
+end

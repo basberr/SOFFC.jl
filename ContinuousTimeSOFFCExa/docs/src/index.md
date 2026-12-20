@@ -77,8 +77,8 @@ x, u = states(sol), controls(sol)      # nx x N,  nu x (N-1)
 P    = psdstates_cov(sol, 501)         # the covariance at the last node, nx x nx
 ```
 
-For [state chance constraints](chance.md), use `solve_chance` with a fixed
-horizon and `formulation=:covariance`. It defaults to reduced KKT.
+For [state chance constraints](chance.md), use `solve_chance` with
+`formulation=:covariance`. It defaults to reduced KKT. Set `Tmin < Tmax` to optimize duration.
 
 ## What the caller writes, and what is derived
 

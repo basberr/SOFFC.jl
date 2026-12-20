@@ -132,7 +132,7 @@ end
 
 function obstacle_solve(policy,N)
     p,events = obstacle_case(N)
-    solve_chance(p;events...,solver_options(policy)...,
+    solve_chance(p;events...,solver_options(policy)...,guess=disk_start(N),
         max_iter=300,tol=1e-7,chance_tol=2e-6)
 end
 

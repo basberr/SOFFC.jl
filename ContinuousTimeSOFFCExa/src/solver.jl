@@ -184,12 +184,12 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
     structural_restoration::Bool=true, structural_order::Bool=true, gain_start::Symbol=:auto,
     sweep_dual_init::Symbol=:auto, _chance=nothing,
-    x_guess=nothing, u_guess=nothing, P_guess=nothing, S_guess=nothing,
+    x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     if method === :reduced_kkt
         e = _reduced_engine(prob;gain_policy,engine,code,verbose,backend,eval_on,codegen,eltype,use_cache,cache_dir)
         return _build_reduced_solver(e;guess,linear_solver,max_iter,tol,print_level,nlp_scaling,
-            autoscale,warm_start,mu_init,use_cache,cache_dir,x_guess,u_guess,L_guess,L_lb,L_ub,
+            autoscale,warm_start,mu_init,use_cache,cache_dir,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub,
             P_guess,S_guess,Σ_guess,kwargs...)
     end
     isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
@@ -225,9 +225,10 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     end
     # Keep explicit solver configurations and manually scaled engines unchanged.
     if autoscale === :auto
-        autoscale = auto_sweeps && isnothing(scale_P) && isnothing(scale_S) &&
+        autoscale = (auto_sweeps || (!isnothing(_chance) && linear_solver === :sweeps)) && isnothing(scale_P) && isnothing(scale_S) &&
                     all(isone, scales_P(e)) && all(isone, scales_S(e))
     end
+    isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
     # Zero gains and Σ = 0 give the gains no curvature (R ⊗ Σ): start instead from
     # the moments and Riccati gains completed along the guessed (or interior) controls.
     if _covariance(prob) && guess === nothing && warm_start !== false &&
@@ -269,7 +270,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     scales = gmode === :recursion && gain !== nothing ? _START_SCALES : (1.0,)
     for (i, a) in enumerate(scales)
         try
-            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug,
+            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug, tf_guess,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
                 L_guess=gain === nothing ? nothing : a .* gain, L_lb=L_lb, L_ub=L_ub)
             break

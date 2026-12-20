@@ -103,7 +103,7 @@ function _solve_reduced(p; gain_policy=nothing,engine=nothing,code=nothing,backe
     _finish(e,st,t,check_psd,check_weights)
 end
 
-function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing,
+function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         P_guess=nothing,S_guess=nothing,Σ_guess=nothing,
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,warm=nothing,warm_start=nothing,
@@ -125,7 +125,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         _covariance(e.prob) && e.gain_policy === :explicit && (L_guess = reshape(view(warm.x,n+1:e.nvar),e.nu,e.nx,e.M))
     end
     # autoscale applies to explicit moments only. Accept it for shared option sets.
-    tf_guess = isnothing(warm) || e.nominal.oclk == 0 ? nothing : warm.x[e.nominal.oclk+1]
+    !isnothing(warm) && e.nominal.oclk != 0 && (tf_guess = warm.x[e.nominal.oclk+1])
     # Only the Newton solver needs the full contracted coefficient Hessian.
     hessian = something(hessian, e.prob isa SOFFCProblem ? :approx : :exact)
     exact = hessian === :exact && !_covariance(e.prob)

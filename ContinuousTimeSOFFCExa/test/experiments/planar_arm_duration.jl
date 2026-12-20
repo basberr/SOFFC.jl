@@ -35,8 +35,7 @@ function reach(T;free=false)
     println((;free,T,base.status,base.tf,base.objective,prior,base.iter,base.time,sec_per_iter=base.time/max(1,base.iter)))
     flush(stdout)
     @assert base.status === :SOLVE_SUCCEEDED
-    warm = ContinuousTimeSOFFCExa._warm_opts(true,nothing,settings.tol)
-    r = solve_chance(p;settings...,guess=base,substeps=2,warm...,
+    r = solve_chance(p;settings...,guess=base,substeps=2,warm_start=true,
                      chance_terminal=target,terminal_probability=probability)
     s = r.solution
     n = sum(h.iter for h in r.history)

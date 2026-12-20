@@ -31,7 +31,9 @@ function _event_block(e,stages,c,w,par,native,split)
         df = df + y[3] .* Symbolics.gradient(last(values),vars)
     end
     I,J,V = _lower_nz(sparse(H))
-    cg = isnothing(e.backend) ? :rgf : :eval
+    # Augmented penalties and their scratch arrays live on the host. Only
+    # native constraint callbacks can launch a device kernel.
+    cg = native && !isnothing(e.backend) ? :eval : :rgf
     emit(args...) = _compile_expr(_emit_expr(:iip,args...),cg)
     jac! = native ? emit(df,w,par) : emit(df,w,y,par)
     _EventBlock(stages,emit(values,w,par),jac!,emit(V,w,y,par),cols,cols[I],cols[J])
@@ -113,7 +115,7 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
     s = _chance_state(length(initial),variance_floor,penalty,lagged,region)
     copyto!(s.c,initial)
     (;s...,native,blocks,ids,jrow,jcol,hrow,hcol,endpoint,par=e.par,width=e.nnode,
-      backend=e.backend,values=zeros((lagged ? 2 : 1)*length(ids)),jac=zeros(length(jcol)))
+      backend=native ? e.backend : nothing,values=zeros((lagged ? 2 : 1)*length(ids)),jac=zeros(length(jcol)))
 end
 
 @inline function _event_lane!(out,x,y,f,par,width,first_stage,nz,i)

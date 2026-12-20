@@ -20,6 +20,9 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test ExaBackend(b; method=:full_kkt).gain_policy === :explicit
     @test ExaBackend(b; noise_order=1).chance_path === path
     @test_throws ArgumentError ExaBackend(chance_bounds=true)
+    @test_throws ArgumentError ExaBackend(chance_path=path,path_probability=(.95,1.))
+    @test_throws ArgumentError ExaBackend(chance_path=path,path_probability=NaN)
+    @test_throws ArgumentError ExaBackend(terminal_probability=.5)
     @test_throws ArgumentError ExaBackend(chance_bounds=0.95, formulation=:cost_to_go)
     @test_throws ArgumentError ExaBackend(b; eltype=Float32)
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
@@ -96,5 +99,44 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 
     solve!(s,ExaBackend(); iterative=true, print_iter=false)
     @test is_solved(s) && isnothing(s.chance)
+end
+
+# A constant random drift ξ is inferred from noisy position measurements.
+drift_ξ(s,u,t,ξ,xr;ocp) = ([u[1]+ξ[1],0.],reshape([.05+.01u[1],0.],2,1))
+cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
+
+@testset "Free duration and partial observations with uncertain drift" begin
+    d = Dimensions(N=11,ns=1,nξ=1,nu=1,nw=1,ny=1,nn=1)
+    settings = Settings(d;T=1.5,Tmin=.4,Tmax=2.,s0=[0.],P0=fill(.001,1,1),
+                        Σ=fill(.01,1,1),ξmax=[.5],umin=[-5.],umax=[5.])
+    o = Ocp(d,(η=.2,),settings)
+    f = build_funcs(drift_ξ,cost_ξ,sensor,o)
+    b = ExaBackend(method=:full_kkt,noise_order=1,chance_bounds=.95)
+    s = build_soffc(o,f,b)
+    solve!(s;init=0.,print_iter=false)
+    @test is_solved(s)
+    prev = s.sol
+    @test abs(prev.T-o.T) > .1
+    @test length(s.chance.margins) == d.N
+    @test s.chance.margins[1] ≈ -.5+1.6448536269514722sqrt(.01+1e-12)
+    @test size(s.lqg.K[end]) == (2,1)
+    @test abs(s.lqg.K[end][2,1]) > 1e-5
+    @test prev.L == stack(s.lqg.L)
+    @test isfinite(first(simulate!(Traj(s;n=2),s;force_discretization=true,dt=prev.T/40)))
+
+    p = ext._exa_problem(:soffc,o,f,"";noise_order=1,formulation=:covariance)
+    build_iniguess(s,prev)
+    for ini in (prev,s.ini)
+        start = ext._exa_guess(p,ini,ext._to_exa_u(ini.u),false)
+        @test start.guess.tf ≈ prev.T
+        @test start.guess.P ≈ prev.p
+        @test start.guess.Σ ≈ prev.σ
+        @test start.L_guess ≈ prev.L[:,:,2:end]
+    end
+    for init in ((;iterative=true),(;init=prev))
+        solve!(s;init...,print_iter=false,warm_start=true)
+        @test is_solved(s)
+        @test s.sol.T ≈ prev.T atol=1e-4
+    end
 end
 end

@@ -4,8 +4,7 @@ module ChanceScaling
 include("chance_constraints.jl")
 using ContinuousTimeSOFFCExa, LinearAlgebra, Printf
 
-# The two cases of test_debug_continuous.jl. Use a deterministic start
-# independent of all solvers so the comparison also works outside the sandbox.
+# Use the same deterministic start for every solver.
 function box(N,k)
     x0,T,σ = k == 1 ? (.5,1.,.1) : (.6,.9,.2)
     d = ProblemData(;nx=2,nu=2,ny=1,nw=1,N,T,x0=[x0,0.],params=(;σ),

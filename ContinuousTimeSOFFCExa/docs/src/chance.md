@@ -40,7 +40,7 @@ Both solvers differentiate the map and its state Jacobian with respect to time.
 
 ## Nonlinear path inequalities
 
-`chance_path` returns a scalar or vector of inequalities with feasible side `g(x,t) ≤ 0`. Set `path_probability` to a scalar or one probability per component. Bounds and path inequalities apply at all `N` state nodes, including both endpoints. Both solvers reject an infeasible initial event before optimization unless it depends on the free duration through `params.tf`. In that case the event at time zero is also optimized. Increasing `substeps` refines the moment integration without adding constraint checks.
+`chance_path` returns a scalar or vector of inequalities with feasible side `g(x,t) ≤ 0`. Set `path_probability` to a scalar or one probability per component. Bounds and path inequalities apply at all `N` state nodes, including both endpoints. Both solvers reject an infeasible initial event before optimization unless it depends on the free duration through `params.tf`. In that case the event at time zero is also optimized. Fixed initial margins are reported with zero multipliers and excluded from outer updates. Increasing `substeps` refines the moment integration without adding constraint checks.
 
 To change an event at the final node, use `ifelse(t >= T - Δt/2, final_value, path_value)` with `Δt = T/(N-1)`. For free time, use `T = params.tf` inside the path function. Julia's ternary operator requires a concrete Boolean during symbolic tracing. Both expressions must be defined and the component count must stay fixed.
 
@@ -75,9 +75,13 @@ Use maps that Symbolics can differentiate twice. Full KKT needs three derivative
 
 Reduced KKT, full KKT with `:sweeps` and all solves with bounded targets warm-start successive subproblems. For scalar margins, `chance_update=:auto` starts by holding the spread fixed during each solve and updating it afterwards. It switches to Anderson mixing if the residual exceeds both previous values and `chance_tol`. Intermediate solves may use a relaxed tolerance. Success requires the requested final `tol`.
 
+With `linear_solver=:sweeps`, `autoscale=:auto` scales the full KKT moments unless manual scales were supplied. Set `autoscale=false` to disable scaling.
+
 Bounded targets require host evaluation. Their multiplier step adapts to the cost scale and progress toward the requested probability. Below 50% coverage, a temporary centering cost guides the endpoint toward the target. The stopping test uses the Gaussian probability and its derivatives.
 
-Check `result.status == :SOLVE_SUCCEEDED` and `psd_report(result.solution).ok`. The last inner solve can succeed while the outer iteration reaches `max_outer`. To restart, call `solve_chance` again with the same events and `guess=result.solution`.
+Check `result.status == :SOLVE_SUCCEEDED` and `psd_report(result.solution).ok`. The last inner solve can succeed while the outer iteration reaches `max_outer`. To restart, call `solve_chance` again with the same events and `guess=result.solution`. Both methods reuse the optimized duration. Full KKT can also reuse the moment trajectories and gains.
+
+Pass `x_guess`, `u_guess` or `tf_guess` to override individual starting values. Use `warm_start=true` for a nearly optimal start and `mu_init` to set the initial barrier. `use_cache`, `cache_dir` and `verbose` control coefficient compilation.
 
 - `result.objective` excludes auxiliary costs. `result.solution.objective` is the last inner objective. `violation` is the largest positive margin or zero. The default `chance_tol` is `1e-6`.
 - `margins` and `multipliers` list finite lower bounds, finite upper bounds, then path components, each in node order, followed by the terminal event. For bounded regions the final margin is the requested probability minus the computed probability. Other margins are in event units.

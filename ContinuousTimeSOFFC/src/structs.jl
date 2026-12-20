@@ -337,7 +337,8 @@ estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
 formulation. The same quantities as matrices, with gains `K` and `L`, are in
 `soffc.lqg`. Reduced Exa solutions also expose the native signals in
 `soffc.sol.nlp`, including the original midpoint controls and moment grid.
-All other methods leave `nlp` as `nothing`.
+All other methods leave `nlp` as `nothing`. Full KKT covariance solutions
+retain their feedback gains in `L` (nu×nx×N, sampled at the nodes) for restarts.
 """
 mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
@@ -348,9 +349,10 @@ mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     t::Vector{TY}
     T::TY
     nlp::Any
+    L::Union{Nothing,Array{TY,3}}
 end
-SoffcSolution(x,u,p,s,σ,t,T) = SoffcSolution(x,u,p,s,σ,t,T,nothing)
-SoffcSolution{TY}(x,u,p,s,σ,t,T) where {TY<:Real} = SoffcSolution{TY}(x,u,p,s,σ,t,T,nothing)
+SoffcSolution(x,u,p,s,σ,t,T,nlp=nothing) = SoffcSolution(x,u,p,s,σ,t,T,nlp,nothing)
+SoffcSolution{TY}(x,u,p,s,σ,t,T,nlp=nothing) where {TY<:Real} = SoffcSolution{TY}(x,u,p,s,σ,t,T,nlp,nothing)
 
 _placeholder_t(T, N) = collect(range(0.0, T; length=N))
 DetSolution(dim::Dimensions; T=1.0, N=dim.N) =

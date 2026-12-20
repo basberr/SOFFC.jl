@@ -61,6 +61,9 @@ end
     for opts in ((;method=:reduced_kkt), (;method=:reduced_kkt,gain_policy=:explicit),
                  (;method=:full_kkt), (;method=:full_kkt,linear_solver=:sweeps))
         @test_throws ArgumentError solve_chance(p;opts...,chance_path=(x,t)->x[1]+1-t)
+        # The terminal switch is always false at t=0 for positive durations.
+        switched(x,t,p) = ifelse(t >= p.tf-p.tf/20, x[1]-p.tf, x[1]+1)
+        @test_throws "fixed initial state" solve_chance(p;opts...,chance_path=switched)
         # min T+1/T, subject to T >= 1.2 + κ sqrt(ε) at the initial node.
         path(x,t,p) = 1.2-p.tf-t
         @test_throws "component 2, probability 0.9" solve_chance(p;opts...,
@@ -68,6 +71,13 @@ end
         r = solve_chance(p;opts...,chance_bounds=.95,chance_path=path,path_probability=.95)
         @test r.status === :SOLVE_SUCCEEDED
         @test r.solution.tf ≈ 1.2 atol=5e-6
+        if opts.method === :full_kkt
+            e = Engine(p)
+            build_solver(p;engine=e,guess=r.solution,linear_solver=:mumps)
+            x0 = e.cache[].model.meta.x0
+            @test x0[e.oclk+1] ≈ r.solution.tf
+            @test all(i -> x0[i*e.nnode+e.code.otf+1] ≈ r.solution.tf, 0:e.M-1)
+        end
         @test r.multipliers[d.N+1] > .2
         @test r.margins[d.N+1:end] ≈ 1.2 .- r.solution.tf .- times(r.solution) .+ 1.6448536269514722e-6 atol=2e-7
 

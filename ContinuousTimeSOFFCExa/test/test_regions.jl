@@ -1,5 +1,8 @@
 @testset "Terminal region integration" begin
     ct = ContinuousTimeSOFFCExa
+    tail = ct._mass(Interval(9.,10.),[0.],ones(1,1))[1]
+    @test tail > 0
+    @test tail == ct._mass(Interval(-10.,-9.),[0.],ones(1,1))[1]
     @test_throws ArgumentError Disk((0.,0.),0.)
     @test_throws ArgumentError Interval(-Inf,Inf)
     @test_throws ArgumentError Rectangle([0.,0.],[0.,1.])

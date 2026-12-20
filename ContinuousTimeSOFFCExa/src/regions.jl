@@ -105,6 +105,8 @@ function _terminal_event(p,event,q,floor)
 end
 
 _normal_cdf(z) = erfc(-z/sqrt(2.))/2
+# On the positive tail both ordinary CDFs can round to one.
+_normal_mass(a,b) = a > 0 ? _normal_cdf(-a)-_normal_cdf(-b) : _normal_cdf(b)-_normal_cdf(a)
 _normal_pdf(z) = exp(-z^2/2)/sqrt(2π)
 
 _rule(i::Interval) = i
@@ -112,7 +114,7 @@ function _mass(i::Interval,y,C)
     σ = sqrt(only(C))
     a,b = (i.lower-only(y))/σ,(i.upper-only(y))/σ
     u,v = _normal_pdf(a),_normal_pdf(b)
-    _normal_cdf(b)-_normal_cdf(a), [(u-v)/σ], fill((a*u-b*v)/(2σ^2),1,1)
+    _normal_mass(a,b), [(u-v)/σ], fill((a*u-b*v)/(2σ^2),1,1)
 end
 
 # Gauss–Legendre nodes on [-1,1]. Geometry is fixed during optimization.
@@ -179,7 +181,7 @@ function _conditional_mass(rule,μ,C)
         z = cuts[i-1]+half*(1+sinpi(t/2))
         height = disk ? sqrt(max(0.,h[1]^2-(a*z-d[1])^2)) : h[2]
         u,l = (d[2]-b*z+height)/c,(d[2]-b*z-height)/c
-        p = _normal_cdf(u)-_normal_cdf(l)
+        p = _normal_mass(l,u)
         du,dl = _normal_pdf(u),_normal_pdf(l)
         v += w*half*(π/2)*cospi(t/2)*_normal_pdf(z) *
              SVector(p,z*p,dl-du,(z^2-1)*p,z*(dl-du),l*dl-u*du)
@@ -245,7 +247,7 @@ function _region_scale(e,z)
     isfinite(scale) && scale > 0 ? scale : 1.
 end
 
-function _region_update(r,step,scale,prior,tol)
+function _region_update(r,step,scale,prior,tol,max_step)
     a = _region_margin(r)
     isnothing(a) && return nothing
     # A moving target can cross several standard deviations per second.
@@ -259,7 +261,7 @@ function _region_update(r,step,scale,prior,tol)
     if a.c*prior < 0 && abs(a.c) > max(tol,.8abs(prior))
         step *= .5
     elseif a.c*prior > 0 && .85abs(prior) < abs(a.c) < abs(prior)-tol
-        step *= 2
+        step = min(2step,max_step)
     end
     centering = a.hit < .5
     λ = max(0.,r.λ + (centering ? min(step,scale) : step)*a.c)

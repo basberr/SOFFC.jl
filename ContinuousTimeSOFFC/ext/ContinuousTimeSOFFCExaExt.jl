@@ -158,16 +158,19 @@ _covariance(prob) = prob isa CTE.SOFFCProblem && prob.formulation === :covarianc
 # Retain the native midpoint samples and the physical horizon on transfer.
 # Only full KKT needs initial values for the moment variables.
 function _exa_guess(prob, ini, u, reduced)
-    x = ini.x
-    reduced && return (;guess=(;x,u,tf=ini.t[end]))
-    guess = (;x_guess=x, u_guess=u)
+    x, tf = ini.x, ini.t[end]
+    reduced && return (;guess=(;x,u,tf))
+    guess = (;x_guess=x, u_guess=u, tf_guess=tf)
     prob isa CTE.DetProblem && return guess
     if _covariance(prob)
-        # Explicit covariance solutions have a zero placeholder for S.
         P,S = ini.p,ini.s
+        if !isnothing(P) && !isnothing(ini.σ) && !isnothing(ini.L) && (isnothing(S) || all(iszero,S))
+            # The first gain duplicates the first interval's right-endpoint gain.
+            return (;guess=(;x,u,tf,P,Σ=ini.σ), L_guess=ini.L[:,:,2:end])
+        end
         g = isnothing(P) || isnothing(S) || all(iszero,S) ?
             CTE.complete_guess(prob,x,u) : (;x,u,P,S)
-        return (;guess=g)
+        return (;guess=g, tf_guess=tf)
     end
     isnothing(ini.p) || (guess = merge(guess,(;P_guess=ini.p)))
     if prob isa CTE.SOFFCProblem && !isnothing(ini.s)
@@ -276,15 +279,9 @@ function _solve_chance(prob, b, opts, autoscale, options)
         target = CTE.InRegion(_event_map(target.map, prob.data), target.region)
     end
     tol = something(get(options, :tol, opts.tol), 1e-8)
-    # Reduced chance solves pass options straight to MadNLP. Full KKT handles
-    # scaling and barrier initialization in Exa's build_solver.
-    if _exa_method(b) === :reduced_kkt
-        warm = opts.warm_start ? (; CTE._warm_opts(true, nothing, tol)...) : (;)
-    else
-        warm = opts.warm_start ? (; warm_start=true, autoscale) : (; autoscale)
-    end
+    warm = opts.warm_start ? (;warm_start=true) : (;)
     CTE.solve_chance(prob; b.chance_bounds, chance_path=_event_map(b.chance_path, prob.data),
-        b.path_probability, chance_terminal=target, b.terminal_probability, warm..., options..., tol)
+        b.path_probability, chance_terminal=target, b.terminal_probability, autoscale, warm..., options..., tol)
 end
 
 function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, warm=nothing, guess...)
@@ -553,6 +550,9 @@ function _store_exa_soffc!(soffc, sol, save; result=sol)
         gains = _exa_gains(soffc, sol, tsopt, T_val, grid)
         _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
             save, gains, nlp=sol.nlp)
+        if isnothing(grid) && _covariance(sol.engine.prob)
+            soffc.sol.L = stack(first(gains))
+        end
         save && isnothing(soffc.chance) && _save_warm(soffc, sol)
     end
     soffc.cost = result.objective

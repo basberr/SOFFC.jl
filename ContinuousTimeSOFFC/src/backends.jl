@@ -131,10 +131,16 @@ struct ExaBackend <: AbstractBackend
         path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99)
         noise_order == 1 && formulation !== :covariance &&
             throw(ArgumentError("noise_order=1 requires formulation=:covariance"))
+        valid(q) = q isa Real && 0.5 < q < 1
+        probs = path_probability isa Real ? (path_probability,) : path_probability
+        probs isa Union{Tuple,AbstractVector} && !isempty(probs) && all(valid,probs) ||
+            throw(ArgumentError("path_probability must contain probabilities in (0.5, 1)"))
+        valid(terminal_probability) ||
+            throw(ArgumentError("terminal_probability must be a probability in (0.5, 1)"))
         if _exa_chance(chance_bounds, chance_path, chance_terminal)
             formulation === :covariance || throw(ArgumentError("chance constraints require formulation=:covariance"))
             eltype in (nothing, Float64) || throw(ArgumentError("chance constraints require Float64"))
-            isnothing(chance_bounds) || (chance_bounds isa Real && 0.5 < chance_bounds < 1) ||
+            isnothing(chance_bounds) || valid(chance_bounds) ||
                 throw(ArgumentError("ExaBackend chance_bounds must be a probability in (0.5, 1)"))
         end
         any(k -> haskey(kwargs, k), (:chance_bounds, :chance_path, :chance_terminal, :path_probability, :terminal_probability)) &&

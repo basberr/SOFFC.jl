@@ -64,7 +64,26 @@ end
 function _initial_clock(g,a,τ,tf)
     isnothing(tf) && return false
     atzero = Dict(τ=>0.)
-    any(y -> Symbolics.value(tf) in Symbolics.get_variables(Symbolics.substitute(y,atzero)), [g;a])
+    clock = Symbolics.value(tf)
+    function depends(y)
+        isequal(y,clock) && return true
+        Symbolics.iscall(y) || return false
+        args = Symbolics.arguments(y)
+        # At time zero a node selector such as t ≥ tf - Δt/2 compares
+        # two multiples of the same positive duration. Only one arm can run.
+        if Symbolics.operation(y) === ifelse && Symbolics.iscall(first(args))
+            cond,yes,no = args
+            op = Symbolics.operation(cond)
+            if op in (<, <=, >, >=)
+                left,right = Symbolics.arguments(cond)
+                ratio = Symbolics.simplify((Symbolics.Num(left)-Symbolics.Num(right))/tf)
+                k = Symbolics.value(ratio)
+                k isa Real && isfinite(k) && return depends(op(k,0) ? yes : no)
+            end
+        end
+        any(depends,args)
+    end
+    any(y -> depends(Symbolics.value(Symbolics.substitute(y,atzero))), [g;a])
 end
 
 function _chance_state(m,variance_floor,penalty,lagged=false,region=nothing)
@@ -109,8 +128,7 @@ function _chance_residual(s)
     s.lagged || return r,0.
     # A small mean residual can hide a change in the covariance price.
     price = 0.
-    for i in eachindex(s.c)
-        isnan(s.anchor[i]) && continue  # fixed initial row in full KKT
+    for i in s.ids
         r = max(r,abs(max(s.c[i],-s.λ[i]/s.ρ[])))
         old = s.λ[i]/(2s.anchor[i])
         new = s.μ[i]/(2s.spread[i])
@@ -160,7 +178,10 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
         chance_update=:auto,penalty=10.,chance_tol=1e-6,tol=1e-8,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
-        backend=nothing,eval_on=:auto,codegen=:auto,kwargs...)
+        backend=nothing,eval_on=:auto,codegen=:auto,verbose=false,
+        use_cache=true,cache_dir=DEFAULT_CACHE_DIR,autoscale=:auto,
+        x_guess=nothing,u_guess=nothing,tf_guess=nothing,
+        warm_start=nothing,mu_init=nothing,kwargs...)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
     max_outer isa Integer && max_outer>0 && isfinite(chance_tol) && chance_tol>0 ||
         throw(ArgumentError("max_outer and chance_tol must be positive"))
@@ -171,7 +192,8 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         throw(ArgumentError("chance_update must be :auto, :coupled, :lagged or :anderson"))
     side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor)
     events = (;chance_path,chance_terminal=side,path_probability,terminal_probability,variance_floor,penalty,region)
-    guesses = (;guess,L_guess,L_lb,L_ub)
+    guesses = (;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub)
+    engine_opts = (;backend,codegen,verbose,use_cache,cache_dir)
     if method === :full_kkt
         gain_policy in (nothing,:explicit) || throw(ArgumentError("full KKT uses explicit gains"))
         isnothing(substeps) || throw(ArgumentError("substeps requires reduced KKT"))
@@ -180,7 +202,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
             eval_on === :device && throw(ArgumentError("integrated targets require host evaluation"))
             eval_on = :host
         end
-        e = Engine(p;backend,eval_on,codegen)
+        e = Engine(p;engine_opts...,eval_on)
         # Sweeps needs the original moment rows. Bounded targets update
         # objective weights between solves even with direct factorization.
         ls = linear_solver === :auto ? (cpu ? :mumps : :cudss) : linear_solver
@@ -191,22 +213,23 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         lagged = !native && chance_update !== :coupled
         s = _full_chance(e,native,chance_tol;lagged,events...)
         # A small initial barrier keeps the start close to active bounds.
-        μ0 = (native || lagged) && !haskey(kwargs,:warm_start) ? 1e-3 : nothing
+        μ0 = isnothing(mu_init) && isnothing(warm_start) && (native || lagged) ? 1e-3 : mu_init
         # A large push away from zero can swamp the initial estimate variance
         # while the solver adjusts an infeasible duration.
         start = _free_time(p) ? (;bound_push=1e-8) : (;)
         ips = build_solver(p;engine=e,linear_solver=ls,tol,_chance=s,mu_init=μ0,
-                           structural_order=!native,guesses...,start...,kwargs...)
+                           structural_order=!native,autoscale,warm_start,guesses...,start...,kwargs...)
         native && return _solve_native(e,ips,s,chance_tol)
     elseif method === :reduced_kkt
-        e = _reduced_engine(p;gain_policy,backend,eval_on,codegen)
+        e = _reduced_engine(p;gain_policy,eval_on,engine_opts...)
         steps = something(substeps,:auto)
         grid = steps isa Integer ? fill(steps,e.M) : steps
-        base = _reduced_model(e;guesses...,substeps=grid)
+        base = _reduced_model(e;guesses...,substeps=grid,use_cache,cache_dir)
         a = Midpoint.chance_oracle(base,p;lagged=chance_update !== :coupled,events...)
         Midpoint.check_initial_chance(a,chance_tol,path_probability)
         s = a.w.chance
-        ca = Midpoint.solver_model(a;hessian=:approx,linear_solver,tol,kwargs...)
+        opts = _warm_opts(warm_start,mu_init,tol)
+        ca = Midpoint.solver_model(a;hessian=:approx,linear_solver,tol,opts...,kwargs...)
         e.cache[] = merge(ca,(;grid_data=nothing,chance=s))
     else
         throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
@@ -250,8 +273,7 @@ end
 # Anderson acceleration on the lagged fixed point. Scaling λ by ρ puts
 # both halves in margin units. Keep ρ fixed so past residuals are comparable.
 function _mix_chance!(past,s)
-    # Full KKT checks the fixed initial distribution before optimization.
-    ids = hasproperty(s,:ids) ? s.ids : eachindex(s.λ)
+    ids = s.ids
     ρ = s.ρ[]
     x = [s.λ[ids]/ρ; s.anchor[ids]]
     f = [s.μ[ids]/ρ; s.spread[ids]] - x
@@ -284,6 +306,8 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
     tol = e.cache[].solver.opt.tol
     mode = update === :auto ? :lagged : update
     r = s.region
+    # Limit growth relative to the initial penalty, preserving problem units.
+    max_penalty = s.ρ[] / sqrt(eps(Float64))
     step = 2s.ρ[]
     scale = 1.
     for outer in 1:max_outer
@@ -296,8 +320,10 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
         st,time = _chance_inner(e,outer,s.lagged,inner_tol)
         ok = st.status == MadNLP.SOLVE_SUCCEEDED
         # The last trial may have been rejected. Check the accepted point.
-        valid = all(isfinite,st.solution) && isfinite(e isa Engine ?
-            _full_penalty!(s,st.solution) : e.cache[].a.cb.obj(st.solution))
+        # Outside ExaModels, host evaluation needs its own device transfer.
+        z = st.solution isa Vector ? st.solution : Array(st.solution)
+        valid = all(isfinite,z) && isfinite(e isa Engine ?
+            _full_penalty!(s,z) : e.cache[].a.cb.obj(z))
         path_residual,price_residual = valid ? _chance_residual(s) : (Inf,Inf)
         residual = path_residual
         violation = valid ? maximum(s.c;init=0.) : Inf
@@ -305,10 +331,10 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
         if valid && !isnothing(r)
             prior = isempty(history) ? 0. : r.q-last(history).hit
             if outer == 1
-                scale = _region_scale(e,st.solution)
+                scale = _region_scale(e,z)
                 step *= scale
             end
-            a = _region_update(r,step,scale,prior,chance_tol)
+            a = _region_update(r,step,scale,prior,chance_tol,2max_penalty*scale)
             if isnothing(a)
                 valid = false
                 residual = violation = Inf
@@ -359,7 +385,7 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
             elseif e isa ReducedEngine && hasproperty(e.cache[].a.w,:start_prices)
                 foreach(copyto!,e.cache[].a.w.start_prices,s.prices)
             end
-            path_residual > max(chance_tol,0.65previous) && (s.ρ[] *= 4)
+            path_residual > max(chance_tol,0.65previous) && (s.ρ[] = min(4s.ρ[],max_penalty))
         end
     end
 end

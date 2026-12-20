@@ -50,7 +50,8 @@ function chance_workspace(a,p;chance_path=nothing,chance_terminal=nothing,
     z = copy(r.terminal)
     free && push!(z,p.data.T)
     indices = [free ? [first(ranges(a.e,i));clock(a.e,i)] : first(ranges(a.e,i)) for i in 1:a.e.M]
-    (;state...,rows,stages,indices,z,Va=zeros(n),
+    ids = findall(row -> row.node != 1 || row.moving_initial, rows)
+    (;state...,rows,ids,stages,indices,z,Va=zeros(n),
       curvature=[zeros(n+free,n+free) for _ in stages],
       prices=zero.(r.allP),target=zero.(r.allP))
 end
@@ -62,7 +63,8 @@ function chance_geometry!(w,e,v)
     if !isnothing(s.region)
         copyto!(s.region.x,view(v,s.indices[end]))
     end
-    for row in s.rows
+    for id in s.ids
+        row = s.rows[id]
         i = row.node-1
         x = i==0 ? e.x0c : view(v,first(ranges(e,i)))
         copyto!(s.z,1,x,1,n)
@@ -74,7 +76,8 @@ function chance_geometry!(w,e,v)
         # The price is fixed, but a nonlinear event's normal depends on x.
         foreach(W->fill!(W,0.),s.prices)
         isnothing(s.region) || copyto!(s.prices[end],CT._region_weight(s.region))
-        for (i,row) in enumerate(s.rows)
+        for i in s.ids
+            row = s.rows[i]
             s.λ[i] == 0 && continue
             a = view(row.data,2:n+1)
             mul!(s.prices[row.step],a,a',s.λ[i]*row.κ^2/(2s.anchor[i]),1.)
@@ -88,7 +91,8 @@ function chance_terms!(s,P,Σ)
     n = length(s.Va)
     s.lagged || foreach(W->fill!(W,0.),s.target)
     penalty = 0.
-    for (i,row) in enumerate(s.rows)
+    for i in s.ids
+        row = s.rows[i]
         j = row.step
         a = view(row.data,2:n+1)
         mul!(s.Va,P[j],a)
@@ -118,9 +122,9 @@ end
 function add_mean_gradient!(out,e,s,P,Σ)
     n = e.nx
     foreach(H->fill!(H,0.),s.curvature)
-    for (i,row) in enumerate(s.rows)
+    for i in s.ids
+        row = s.rows[i]
         μ = s.μ[i]
-        row.node == 1 && !row.moving_initial && continue
         μ == 0 && (!s.lagged || s.λ[i] == 0) && continue
         b = max(1,row.node-1)
         g = view(out,s.indices[b])
@@ -243,14 +247,15 @@ function check_initial_chance(a,tol,probability)
     copyto!(s.z,1,a.e.x0c,1,n)
     s.z[n+1] = 0.
     index = 0
-    for row in s.rows
+    for (i,row) in enumerate(s.rows)
         row.node == 1 || continue
         index += 1
         row.moving_initial && continue
         row.evaluate!(row.data,s.z)
         normal = view(row.data,2:n+1)
         σ = sqrt(dot(normal,r.P[1],normal) + s.variance_floor)
-        CT._check_initial_margin(row.data[1] + row.κ*σ,tol,index,probability)
+        s.c[i] = row.data[1] + row.κ*σ
+        CT._check_initial_margin(s.c[i],tol,index,probability)
     end
 end
 
