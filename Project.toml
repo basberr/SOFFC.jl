@@ -1,7 +1,7 @@
 name = "SOFFC"
 uuid = "50207f0d-0bac-4a4c-9a99-21358a958df9"
 authors = ["Bastien Berret"]
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 ContinuousTimeSOFFC = "df976a42-e64d-4264-82b9-7e30dd796114"
@@ -15,6 +15,6 @@ DiscreteTimeSOFFC = {path = "DiscreteTimeSOFFC"}
 
 [compat]
 julia = "1.13"
-ContinuousTimeSOFFC = "0.1"
-ContinuousTimeSOFFCExa = "0.1"
-DiscreteTimeSOFFC = "0.1"
+ContinuousTimeSOFFC = "0.2"
+ContinuousTimeSOFFCExa = "0.2"
+DiscreteTimeSOFFC = "0.2"

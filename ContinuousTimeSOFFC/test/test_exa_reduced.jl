@@ -1,0 +1,201 @@
+# From the repository root, julia --project=benchmarks ContinuousTimeSOFFC/test/test_exa_reduced.jl
+module ExaReducedTests
+using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+const CT = ContinuousTimeSOFFC
+const CTE = ContinuousTimeSOFFCExa
+const ext = Base.get_extension(CT, :ContinuousTimeSOFFCExaExt)
+
+drift(s,u,t,ξ,xr;ocp) = ([u[1]-0.2s[1]], fill(0.1+0.02u[1],1,1))
+cost(s,u,t,ξ,xr;ocp) = (5*(s[1]-xr[1])^2 + 0.5u[1]^2 + 1, 50*(s[1]-1)^2)
+sensor(s,t,ξ;ocp) = ([s[1]], fill(ocp.par.η + 0.01s[1],1,1))
+function setup(;free=false, r=1.0, costs=cost)
+    d = Dimensions(N=21,ns=1,nu=1,nw=1,ny=1,nn=1)
+    bounds = free ? (;Tmin=0.5,Tmax=4.0) : (;)
+    settings = Settings(d; umin=[-10.], umax=[10.], s0=[0.], P0=fill(0.01,1,1),
+        T=1.5, ref=(t,T)->[t/T], r, bounds...)
+    o = Ocp(d,(η=0.2,),settings)
+    o,build_funcs(drift,costs,sensor,o)
+end
+
+function check_cost(prob)
+    expected = prob.cost
+    prob.cost = NaN
+    @test compute_cost!(prob) === nothing
+    @test prob.cost ≈ expected rtol=1e-10
+end
+
+function check_reduced()
+    o,f = setup()
+    b = ExaBackend(method=:reduced_kkt)
+    opts = (;print_iter=false,tol=1e-8)
+    @test ExaBackend().method == :full_kkt
+    @test ExaBackend(b;cross_terms=true).method == :reduced_kkt
+    det = build_det(o,f,b;problem_name="midpoint_det")
+    sooc = build_sooc(o,f,b;problem_name="midpoint_sooc")
+    @test det.discretization == sooc.discretization == :implicit_midpoint
+    solve!(det; init=0.,save_inifile=true,opts...)
+    @test is_solved(det)
+    @test nominal_grid(det.sol).P === nothing
+    solve!(sooc;init=det.sol,save_inifile=true,opts...)
+    @test is_solved(sooc) && isnothing(sooc.ini.p)
+    @test sooc.ini.u_mid == det.sol.nlp.u.values
+    @test sooc.cost > det.cost
+    @test nominal_grid(sooc.sol).P == sooc.sol.nlp.P.values[:,sooc.sol.nlp.nodes]
+    for prob in (det,sooc)
+        check_cost(prob)
+        grid = nominal_grid(prob.sol)
+        @test grid.u == stack(prob.sol.nlp.u,grid.t)
+        @test isnothing(grid.S) && isnothing(grid.L) && isnothing(grid.Σ)
+        path = ext._warm_path(prob)
+        @test isfile(path)
+        if prob === sooc
+            # Old files stored the previous grid. It must not pin :auto.
+            saved = CTE.Serialization.deserialize(path)
+            CTE.Serialization.serialize(path,merge(saved,(;substeps=fill(7,20))))
+        end
+        grid_nodes = prob.sol.nlp.nodes
+        value = prob.cost
+        solve!(prob;init=:file,opts...)
+        @test is_solved(prob) && prob.cost ≈ value
+        @test prob.sol.nlp.nodes == grid_nodes
+        @test prob.engine.engine.cache[].solver.cnt.k == 0
+        engine = prob.engine.engine
+        solve!(prob;iterative=true,opts...)
+        @test is_solved(prob) && prob.engine.engine === engine
+    end
+    cold = build_det(o,f,ExaBackend(b;kwargs=(;warm_state=false));problem_name="no_restart")
+    solve!(cold;init=det.sol,save_inifile=true,opts...)
+    @test is_solved(cold)
+    @test !isfile(ext._warm_path(cold))
+    solve!(cold,JuMPBackend();save_inifile=false,opts...)
+    @test is_solved(cold) && isnothing(cold.sol.nlp)
+    @test ext._midpoint_controls(cold.sol) == ext._midpoint_controls(cold.sol.u)
+    solve!(cold,b;iterative=true,save_inifile=false,opts...)
+    @test is_solved(cold) && !isnothing(cold.sol.nlp)
+    tr_det = Traj(det)
+    @test isfinite(first(simulate!(tr_det,det;dt=det.sol.T/40)))
+    @test tr_det.ū[:,2:2:end] ≈ det.sol.nlp.u.values
+    tr = Traj(sooc;n=2)
+    @test isfinite(first(simulate!(tr,sooc;dt=sooc.sol.T/40)))
+    @test tr.ū[:,2:2:end] ≈ sooc.sol.nlp.u.values
+    s = build_soffc(o,f,b;problem_name="reduced_wrapper")
+    @test s.discretization == :implicit_midpoint
+    solve!(s; init=det.sol,autoscale=true,nlp_scaling=true,save_inifile=true,opts...)
+    @test is_solved(s)
+    @test isnothing(s.ini.p) && isnothing(s.ini.s)
+    nlp = s.sol.nlp
+    grid = nominal_grid(s.sol)
+    @test grid.t == nlp.x.t == nlp.P.t[nlp.nodes]
+    @test grid.P == nlp.P.values[:,nlp.nodes]
+    @test grid.S == nlp.S.values[:,nlp.nodes]
+    @test grid.Σ == nlp.Σ.values[:,nlp.nodes]
+    @test grid.u == stack(nlp.u,grid.t) && size(nlp.u.values)==(1,20)
+    @test s.lqg.L == map(nlp.L,grid.t)
+    @test s.lqg.Σ == map(nlp.Σ,grid.t)
+    @test any(!iszero,s.lqg.Σ)
+    @test_throws ArgumentError CT.solve_discrete_Σ!(s.lqg)
+    build_iniguess(s,sooc.sol)
+    @test s.ini.u_mid == sooc.sol.nlp.u.values
+    @test grid.L == stack(s.lqg.L)
+    @test isfile(ext._warm_path(s))
+    from_file = build_soffc(o,f,b;problem_name=s.problem_name)
+    solve!(from_file;init=:file,opts...)
+    @test is_solved(from_file)
+    @test from_file.engine.engine.cache[].solver.cnt.k == 0
+    @test from_file.cost ≈ s.cost rtol=1e-7
+    @test from_file.sol.nlp.u.values ≈ nlp.u.values rtol=1e-6
+    @test from_file.sol.nlp.nodes == nlp.nodes
+    e = from_file.engine.engine
+    bad = copy(e.cache[].last)
+    bad[1] = NaN
+    st = (;solution=bad,objective=Inf,status=CTE.MadNLP.MAXIMUM_ITERATIONS_EXCEEDED,iter=3)
+    failed = CTE._finish(e,st,0.,true,true)
+    ext._store_exa_soffc!(from_file,failed,false)
+    @test !is_solved(from_file) && isnothing(from_file.lqg)
+    @test isempty(from_file.sol.p) && isnothing(nominal_grid(from_file.sol).L)
+    traj = Traj(s;n=2)
+    @test isfinite(first(simulate!(traj,s;force_discretization=true,ff_control=true,dt=s.sol.T/40)))
+    @test traj.us[:,2:2:end,1] ≈ nlp.u.values
+    old = nlp.L(0.3)
+    engine = s.engine.engine
+    set_par!(s;η=0.21)
+    solve!(s;iterative=true,opts...)
+    @test is_solved(s) && s.engine.engine === engine
+    @test nlp.L(0.3) == old
+    reduced_cov = ExaBackend(b;noise_order=1)
+    @test reduced_cov.gain_policy === :eliminated
+    @test ExaBackend(method=:reduced_kkt,formulation=:covariance).gain_policy === :eliminated
+    @test ExaBackend(reduced_cov;method=:full_kkt).gain_policy === :explicit
+    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :explicit
+    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :eliminated
+    held = ExaBackend(reduced_cov;gain_policy=:explicit)
+    @test ExaBackend(held;linear_solver=:mumps).gain_policy === :explicit
+    for (policy,bc) in ((:explicit,held),(:eliminated,reduced_cov))
+        @test bc.formulation === :covariance
+        c = build_soffc(o,f,bc;problem_name=s.problem_name)
+        set_par!(c;η=0.21)
+        solve!(c;init=s.sol,opts...)
+        @test is_solved(c)
+        @test c.ini.u_mid == s.sol.nlp.u.values
+        @test c.engine.engine.gain_policy == policy
+        @test isnothing(c.sol.nlp.S) == (policy == :explicit)
+        @test iszero(c.sol.s) == (policy == :explicit)
+        @test c.sol.σ == c.sol.nlp.Σ.values[:,c.sol.nlp.nodes]
+        @test c.lqg.L == map(c.sol.nlp.L,c.sol.t)
+        replay = Traj(c;n=2)
+        @test isfinite(first(simulate!(replay,c;force_discretization=true,dt=c.sol.T/40)))
+        @test replay.t[2:2:end] == c.sol.nlp.u.t
+        for (i,t) in enumerate(c.sol.nlp.u.t)
+            xhat = replay.x̂s[:,2i,1]
+            command = c.sol.nlp.u(t) - c.sol.nlp.L(t)*(xhat-c.sol.nlp.x(t))
+            @test replay.us[:,2i,1] ≈ command
+        end
+    end
+    solve!(s,ExaBackend();opts...)
+    @test is_solved(s) && isnothing(s.sol.nlp)
+    @test s.engine.engine.cache[].solver.kkt.linear_solver isa CTE.SweepSolver
+    @test !all(isone,CTE.scales_P(s.engine.engine))
+    @test_throws ArgumentError nominal_grid(s.sol)
+    solve!(s,b;iterative=true,opts...)
+    @test is_solved(s) && s.discretization == :implicit_midpoint
+    @test_throws ArgumentError solve!(s,ExaBackend(b;gain_policy=:eliminated);opts...)
+    @test_throws ArgumentError solve!(s,ExaBackend(method=:bad);opts...)
+    of,ff = setup(free=true)
+    for build in (build_det,build_sooc)
+        prob = build(of,ff,b)
+        solve!(prob;init=0.5,opts...)
+        @test is_solved(prob)
+        @test 0.5 <= prob.sol.T <= 4.0 && prob.sol.T == prob.sol.nlp.x.t[end]
+        check_cost(prob)
+    end
+    @testset "Cost on unequal moment grids" begin
+        # Mean-only penalties contribute to the value but leave Q unchanged.
+        extra(s,u,t,ξ,xr;ocp) = (cost(s,u,t,ξ,xr;ocp)..., s[1]^2, 2s[1]^2)
+        om,fm = setup(r=2.0, costs=extra)
+        substeps = repeat([2,1,3,4],5)
+        prob = build_sooc(om,fm,ExaBackend(b;kwargs=(;substeps)))
+        solve!(prob;init=0.,save_inifile=false,opts...)
+        @test is_solved(prob)
+        check_cost(prob)
+        # The first interior sample contributes half of each adjacent step.
+        before = prob.cost
+        prob.sol.nlp.P.values[1,2] += 0.1
+        compute_cost!(prob)
+        @test prob.cost - before ≈ 0.1 * (2 * 5) * (prob.sol.T / 20) / substeps[1]
+    end
+    ft = build_soffc(of,ff,b)
+    solve!(ft;init=0.5,opts...)
+    @test is_solved(ft)
+    @test 0.5 <= ft.sol.T <= 4.0 && ft.sol.nlp.P.t[end] == ft.sol.T
+    @test_throws ArgumentError solve!(ft,ExaBackend(b;formulation=:covariance);opts...)
+end
+@testset "ExaBackend reduced KKT" begin
+    original = CT.DIR_REF[]
+    try
+        set_directories(mktempdir())
+        check_reduced()
+    finally
+        set_directories(original)
+    end
+end
+end

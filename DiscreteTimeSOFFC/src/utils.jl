@@ -299,21 +299,9 @@ function fix_psd_cols(M::AbstractMatrix{T}, epsilon::T=T(1e-8)) where {T<:Real}
     return out
 end
 
-# Type piracy, deliberate: JuMP.NonlinearExpr has no Base.copy method, which
-# breaks SparseArrays' sparse-transpose materialization (ftranspose/halfperm!)
-# whenever a folded constant/parameter entry is nonlinear in the parameters
-# (e.g. `1/γ`) and later needs `'` as part of a larger product — this package
-# transposes the assembled matrices all over the Riccati recursions
-# (`G[j]*G[j]'`, `A[j]'*S[j+1]`, `B[j]'`, `C[j]'`, `H[j]*H[j]'`).
-# NonlinearExpr is never mutated in place once built (unlike AffExpr/QuadExpr,
-# which MutableArithmetics mutates for efficiency), so returning the same
-# object is safe.
-# ContinuousTimeSOFFC defines the same identity for the concrete
-# `JuMP.NonlinearExpr`; this signature is deliberately different (any variable
-# type), so loading both packages (e.g. through SOFFC) does not overwrite a
-# method, which Julia refuses during precompilation.  Both are identity, so
-# whichever dispatch picks, the behaviour is the same.
-# TODO: remove this type piracy!
+# Sparse transposes copy folded JuMP parameter expressions. These nonlinear
+# expressions are never mutated. Keep this signature distinct from the one
+# in ContinuousTimeSOFFC to avoid overwriting a method during precompilation.
 Base.copy(e::JuMP.GenericNonlinearExpr{V}) where {V<:JuMP.AbstractVariableRef} = e
 
 
@@ -499,7 +487,7 @@ time grid `ti`.
 function interp(t, x, ti; type::Symbol=:cubicspline)
     itp_ctor = _itp_type(type)
 
-    if isa(x, AbstractArray) && ndims(x) == 2 # 2-D Array case
+    if x isa AbstractMatrix
         N      = length(ti)
         rows   = size(x, 1)
         result = zeros(rows, N)
@@ -511,7 +499,7 @@ function interp(t, x, ti; type::Symbol=:cubicspline)
         end
         return result
 
-    elseif isa(x, AbstractArray) && ndims(x) == 3 # 3-D Array case
+    elseif x isa AbstractArray{<:Any,3}
         rows, cols, _ = size(x)
         N      = length(ti)
         result = zeros(rows, cols, N)
@@ -520,58 +508,18 @@ function interp(t, x, ti; type::Symbol=:cubicspline)
         end
         return result
 
-    elseif isa(x, Vector{<:AbstractArray}) # Vector of 1-D or 2-D Arrays case
-        if isa(x[1], AbstractVector)
+    elseif x isa Vector{<:AbstractArray}
+        if x[1] isa AbstractVector
             rows  = length(x[1])
             x_mat = reshape(reduce(hcat, x), rows, :)
             return interp(t, x_mat, ti; type)
         else
-            rows, cols = size(x[1])
-            x_3d       = stack_to_3d(x)
-            return interp(t, x_3d, ti; type)
+            return interp(t, stack_to_3d(x), ti; type)
         end
 
     else
         throw(ArgumentError("Unsupported data shape for `interp`. " *
                             "Expected 2-D/3-D Array or Vector{<:AbstractArray}."))
-    end
-end
-
-"""
-    create_interp(t_data, x_mat; type=:linear) -> Vector of interpolators
-
-Return one interpolator per row of `x_mat`, evaluated with constant
-extrapolation outside the data range.
-"""
-function create_interp(t_data, x_mat; type::Symbol=:linear)
-    itp_ctor = _itp_type(type)
-    rows     = size(x_mat, 1)
-    return [itp_ctor(x_mat[i, :], t_data;
-                     extrapolation=ExtrapolationType.Constant) for i in 1:rows]
-end
-
-"""
-    get_interp(interpolators, t) -> Vector or Matrix
-
-Evaluate an array of interpolators at scalar or vector time `t`.
-
-Returns a `Vector` if `t` is a scalar, or a `(nrows × length(t))` `Matrix`
-if `t` is a vector.
-"""
-function get_interp(interpolators, t)
-    if t isa Number
-        return [itp(t) for itp in interpolators]
-    else
-        n_itp = length(interpolators)
-        n_t   = length(t)
-        result = Matrix{Float64}(undef, n_itp, n_t)
-        @inbounds for i in 1:n_itp
-            itp = interpolators[i]
-            @inbounds for j in 1:n_t
-                result[i, j] = itp(t[j])
-            end
-        end
-        return result
     end
 end
 

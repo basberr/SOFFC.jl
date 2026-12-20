@@ -13,6 +13,16 @@
     @test [s.params.q for s in sols] == [1.0, 2.0]
     @test [weights_report(s).Q.worst for s in sols] == [1.0, 2.0]
 
+    # Only a constant terminal weight may be frozen into a NodeCode.
+    base = plant(1.0)
+    varying = SOFFCProblem(base.data, base.f_rhs, base.G_rhs, base.g, base.H,
+        base.l, (x, t, p) -> p.q * x[1]^4)
+    live = Engine(varying)
+    @test isnothing(live.code.fixed_Qf)
+    update_boundary!(live; x0=[0.5])
+    update_params!(live; q=2.0)
+    @test ContinuousTimeSOFFCExa._terminal_S(live) ≈ [3.0;;]
+
     base = plant(2.0)
     timed = SOFFCProblem(base.data, base.f_rhs, base.G_rhs, base.g,
         (x, t, p) -> reshape([p.h - t], 1, 1), base.l, base.phi)

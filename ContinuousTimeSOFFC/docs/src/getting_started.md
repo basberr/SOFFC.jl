@@ -165,9 +165,10 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 `Σ(t)` is the covariance of the state estimate ``\hat x(t)`` about the mean
 trajectory; the closed-loop state covariance is ``\Sigma(t) + P(t)``, the quantity
 the state chance constraints bound.
-JuMP computes `Σ` with chance bounds. Exa computes and stores it with
-`formulation=:covariance`. In both cases it is available in `soffc.sol.σ` and
-`soffc.lqg.Σ`.
+JuMP computes `Σ` with chance bounds. Exa stores it for full KKT covariance
+and for both reduced SOFFC formulations. Read the stored values from
+`soffc.sol.σ` (packed) or `soffc.lqg.Σ` (matrices). For implicit midpoint,
+use these values directly when computing the closed-loop control variance.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last
@@ -267,7 +268,7 @@ Three places, one role each:
 | Where | What |
 |-------|------|
 | `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -415,11 +416,17 @@ JuMPBackend(optim=:madnlp)
 JuMPBackend(optim=:uno)
 JuMPBackend(optim=:madnlp, linear_solver=:ma97)   # HSL: `import MadNLPHSL` (Ipopt: a licensed HSL_jll in the environment)
 ExaBackend()                                      # ExaModels + MadNLP (`using ContinuousTimeSOFFCExa`)
-ExaBackend(formulation=:covariance, noise_order=1)  # free gains, noise expanded to first order (multiplicative noise)
+ExaBackend(noise_order=1)                         # first-order noise selects covariance
 ExaBackend(cross_terms=true)                       # include mixed state–control cost curvature
 ```
 
-With `ExaBackend(formulation=:covariance)`, the solve can be sensitive to the
+Order zero defaults to `:cost_to_go`. Use `ExaBackend(formulation=:covariance)`
+for order-zero covariance. Setting `noise_order=1` selects `:covariance` automatically,
+including when copying a backend. Switching back to `noise_order=0` selects
+`:cost_to_go` unless you request `:covariance`. The constructor rejects
+`noise_order=1` with `formulation=:cost_to_go`.
+
+With the covariance formulation, the solve can be sensitive to the
 initial trajectory, especially when observation noise depends on the state.
 If no guess has been set, `solve!` draws a constant control at random within
 each finite control interval. Use `solve!(soffc; init=det.sol)` to start from a
@@ -427,6 +434,108 @@ solved deterministic trajectory, or pass a known constant control vector as
 `init`. For `noise_order=0`, a solved `:cost_to_go` problem with the same model
 and parameters can also seed the covariance solve with
 `solve!(soffc; init=ctg.sol, warm_start=true)`.
+
+### Reduced KKT with Exa
+
+Choose `ExaBackend(method=:reduced_kkt)` to use implicit midpoint on a
+Float64 CPU. The same backend selects the Hessian for each problem.
+
+| Problem | What the solver optimizes | Hessian | Meaning of `P` |
+|---|---|---|---|
+| Det | Nominal trajectory cost | Exact Lagrangian Hessian | Absent |
+| SOOC | Nominal cost plus the cost of state uncertainty under open-loop control | `:exact` by default, or `:approx` with SR1 | State covariance |
+| SOFFC | Expected cost with feedback from the state estimate | `:approx` with SR1 by default, experimental `:exact` for cost-to-go | Estimation-error covariance |
+
+Solve any of the three independently, or transfer the nominal trajectory
+with `init`. For example, `solve!(sooc; init=0.0)` starts SOOC directly.
+The sequence below uses each solution to initialize the next problem.
+
+```julia
+using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+
+backend = ExaBackend(method=:reduced_kkt)
+det = build_det(ocp, fun, backend)
+solve!(det; init=0.0)
+
+sooc = build_sooc(ocp, fun, backend)
+solve!(sooc; init=det.sol)
+P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
+
+ctg = build_soffc(ocp, fun, backend)
+solve!(ctg; init=sooc.sol, tol=1e-8)
+
+feedback = ExaBackend(backend; noise_order=1)
+cov = build_soffc(ocp, fun, feedback)
+solve!(cov; init=ctg.sol, tol=1e-8)
+```
+
+Det, SOOC and SOFFC cost-to-go support fixed and free final time.
+With `linear_solver=:auto` all three use `:blocktridiag`. To compare with
+MUMPS, use `ExaBackend(backend; linear_solver=:mumps)` on the same grid.
+SOOC propagates `P` from the initial covariance and differentiates the
+cost with one backward pass. It requires no covariance guess or gains.
+
+Choose the Hessian through the backend's `kwargs` field. SOOC uses exact
+Hessian–vector products from the first evaluation. SOFFC defaults to an
+approximation with SR1 updates. The examples below override these defaults.
+
+```julia
+approx_sooc = ExaBackend(method=:reduced_kkt, kwargs=(; hessian=:approx))
+exact_ctg = ExaBackend(method=:reduced_kkt, kwargs=(; hessian=:exact))
+```
+
+Exact products can reduce the iteration count while increasing the work
+per iteration. They are experimental for cost-to-go SOFFC.
+
+The reduced SOFFC covariance formulation requires fixed final time
+and supports noise order zero or one. By default, `gain_policy=:eliminated`
+recovers unconstrained, time-varying feedback with `:blocktridiag`.
+Choose `gain_policy=:explicit` to hold one gain per interval, supply a gain
+guess or impose gain bounds. This selects `:mumps` automatically. Extra
+solver options such as `substeps` go in `ExaBackend(kwargs=(; substeps=counts))`,
+where `counts` contains one positive integer per nominal interval.
+This fixes the moment grid across solves. By default, reduced KKT checks
+the subdivisions again when parameters or initial conditions change,
+including on iterative solves. A saved warm start supplies the trajectory
+and multipliers. The current backend chooses the subdivisions.
+
+With standard Float64 CPU full KKT models, `ExaBackend()` selects sweeps
+and automatic moment scaling for stochastic problems. If you choose
+`linear_solver=:sweeps` explicitly, pass `autoscale=true` to `solve!` to
+scale moments. Reduced KKT eliminates the moments, so `autoscale` has no
+effect. Leave `nlp_scaling=false`. The wrapper warns and disables NLP
+scaling if requested for reduced KKT.
+
+All three models retain the optimized controls in `sol.nlp.u.values`.
+Passing a solution on the same grid via `init` preserves these midpoint
+controls. The usual solution fields and `nominal_grid(sol)` give samples
+at the N state nodes. Unavailable fields such as `grid.L` for SOOC are
+`nothing`.
+
+For reduced Det and SOOC, `compute_cost!` uses the native controls in
+`sol.nlp.u.values` at the interval midpoints. SOOC also integrates the
+covariance on every substep in `sol.nlp.P`, with one state weight per
+nominal interval. Keep `sol.nlp` when saving a solution for recomputation.
+The node table alone loses these samples.
+
+With `save_inifile=true`, reduced solves also save a primal-dual restart
+beside the trajectory. Set `ExaBackend(backend; kwargs=(; warm_state=false))`
+to skip both reading and writing this extra file.
+
+```julia
+grid = nominal_grid(ctg.sol)
+t = 0.37 * ctg.sol.T
+nlp = ctg.sol.nlp
+x, u, L = nlp.x(t), nlp.u(t), nlp.L(t)
+P, S = nlp.P(t), nlp.S(t)
+```
+
+For explicit covariance, `grid.S` and `nlp.S` are `nothing` and the legacy
+`sol.s` is zero. `simulate!` samples the stored x, u and L directly and
+interpolates K from node values. It keeps the split-step implicit
+Euler–Maruyama integrator for midpoint solutions. Use a sufficiently
+small simulation step to resolve feedback changes, and check terminal
+covariance as well as cost when refining the optimization grids.
 
 ### Feedback-gain inverses
 
@@ -437,8 +546,11 @@ lifted in the NLP as a symmetric `nu×nu` (resp. `ny×ny`) block per node, store
 vech in `Ri` (resp. `HHi`) and tied by `R·Ri + Ri·R = 2I` (resp. `HHᵀ·HHi + HHi·HHᵀ = 2I`).
 This is automatic.
 
-`ExaBackend(formulation=:covariance)` optimizes the control feedback gains `L`
-as NLP variables. The Kalman gain `K` is determined by the filter equations.
+With `ExaBackend(formulation=:covariance)`, full KKT optimizes the
+feedback gains `L` as NLP variables. Reduced KKT recovers time-varying
+gains internally by default. Choose `gain_policy=:explicit` for one gain
+per interval or for gain bounds. Both methods compute the Kalman gain
+`K` from the filter equations.
 
 ### Time discretization (`discretization`)
 
@@ -455,8 +567,9 @@ equation uses (``t = 0`` for `:gaussradau`, ``t = T`` for
 `:gaussradau_backward`, every mesh boundary for `:gausslegendre`) do not
 enter the dynamics; they are pinned to their nearest collocation node.
 
-The discretization is a field of `JuMPBackend` (`ExaBackend` always uses its own
-`:euler_implicit` scheme). A problem is built on the grid of its backend; solving
+The discretization is a field of `JuMPBackend`. Exa selects `:implicit_midpoint`
+for reduced KKT and `:euler_implicit` otherwise. A problem is built on the
+grid of its backend. Solving
 it with a backend of another discretization re-grids it, interpolating the current
 solution (or guess):
 

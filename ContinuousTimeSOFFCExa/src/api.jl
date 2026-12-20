@@ -30,13 +30,37 @@ Base.show(io::IO, w::WarmState) = print(io, "WarmState(", length(w.x), " variabl
     length(w.y), " constraints, mu = ", w.mu, ")")
 
 """
-    solve(prob; kwargs...) -> Solution
+    solve(prob; method=:full_kkt, kwargs...) -> Solution
 
 Define a problem, solve it, get a trajectory.
 
     prob = SOFFCProblem(data, f_rhs, G_rhs, g, H, l, phi)
     sol  = solve(prob)
     x, u = states(sol), controls(sol)
+
+The default `method=:full_kkt` uses implicit Euler. For Float64
+CPU models, `method=:reduced_kkt` uses implicit midpoint. Det uses the exact
+Lagrangian Hessian. SOOC propagates the open-loop covariance and reverses
+it for the gradient. Det, SOOC and SOFFC `:cost_to_go` support fixed and
+free final time. Reduced `:covariance` supports
+noise orders zero and one on fixed horizons. Its default `gain_policy=:eliminated`
+recovers unconstrained feedback via Riccati sweeps. It returns midpoint samples
+of a varying gain. Holding those samples constant can change the cost significantly.
+Choose `gain_policy=:explicit` to optimize one held gain per interval or to
+supply `L_guess`, `L_lb` or `L_ub`.
+For reduced KKT, `linear_solver=:auto` uses `:mumps` for explicit feedback
+gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
+Reduced Det and SOOC default to `hessian=:exact`. SOOC uses exact
+Hessian–vector products in a preconditioned Newton–Krylov solve.
+SOFFC defaults to `hessian=:approx`, combining local curvature with
+positive SR1 updates. SOOC also accepts `:approx` and cost-to-go SOFFC
+accepts `:exact` experimentally. Reduced covariance requires `:approx`.
+
+For reduced SOOC and SOFFC, `substeps=:auto` chooses a moment grid at
+the start of the solve. Pass one positive integer per nominal interval
+as a vector to fix it. Changing these counts leaves the nominal state
+and control grids unchanged. Reduced KKT requires `nlp_scaling=false`
+and ignores `autoscale`.
 
 The keyword arguments are all optional:
 
@@ -48,22 +72,25 @@ The keyword arguments are all optional:
               `S_guess`, `Σ_guess`, `L_guess` override `guess`; `L_lb`, `L_ub`
               bound `L` under `formulation = :covariance`.
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
-              `warm_start`, `mu_init`, and anything else, forwarded to MadNLP.
+              `warm_start`, `mu_init` and additional MadNLP options.
 
-`linear_solver` is `:mumps` by default; `:sweeps` is the package's structured solver
-for SOOC and SOFFC (P and S eliminated by Lyapunov sweeps; docs/src/backends.md).
+For `:full_kkt`, the default `linear_solver=:auto` selects `:sweeps` with
+moment scaling on standard Float64 CPU SOOC and SOFFC models. Deterministic
+problems, alternate KKT layouts and `nlp_scaling=true` use MUMPS on CPU.
+Explicit solver selection preserves the engine's scales unless requested otherwise.
 `engine` must be built for `prob` (up to `update_boundary!`/`update_params!`).
 `warm_start = true` claims the guess is essentially optimal; see `_warm_opts`.
-For a covariance problem on the same fixed grid, a converged cost-to-go guess can
+For full KKT covariance on the same fixed grid, a converged cost-to-go guess can
 also supply the mean and bound multipliers. The covariance multipliers come from
 the target's moment adjoint. This works with either noise order.
 `warm = ws` (a [`WarmState`](@ref), from `warm_state(sol)`, possibly saved to disk)
 starts from a previous solve's point WITH its multipliers and barrier, as a warm
 [`resolve!`](@ref) does: the fast start from a saved or neighbouring solution of the
 same problem structure (same `N`).  Its P/S scales are used (`autoscale` is ignored).
-`autoscale` divides `P` and `S` to O(1) (`true`, `:P` or `:S`); off by default.
+`autoscale` divides `P` and `S` to O(1) (`true`, `:P` or `:S`). The default
+`:auto` scales a fresh engine when `:auto` selects sweeps. Use `false` to skip scaling.
 
-After a converged CPU first-order covariance solve, a gain jump with
+After a converged full KKT CPU first-order covariance solve, a gain jump with
 `norm(L₁ - L₂) > norm(L₂)` is eligible for replacement with the second stage's gain.
 The returned policy uses the recomputed moments and cost if the candidate is
 feasible, has positive semidefinite covariances, and changes the objective by at
@@ -71,13 +98,19 @@ most `tol * max(1, abs(objective))`. `sol.stats` and warm restarts use the raw r
 
 See docs/src/guide.md for all of this at length.
 """
-function solve(prob::AbstractOptimalControlProblem; code=nothing, engine=nothing,
+function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, code=nothing, engine=nothing,
     check_psd::Bool=true, check_weights::Bool=true,
     guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
     backend=nothing, eval_on::Symbol=:auto,
     codegen::Symbol=:auto, eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     verbose::Bool=false,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR, kwargs...)
+    if method === :reduced_kkt
+        return _solve_reduced(prob; engine, code, guess, warm, backend, eval_on, codegen,
+            eltype, use_cache, cache_dir, verbose, check_psd, check_weights, kwargs...)
+    end
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
+    engine isa ReducedEngine && throw(ArgumentError("a reduced engine needs method=:reduced_kkt"))
     if engine === nothing
         e = Engine(prob; code=code,
             verbose=verbose, backend=backend, eval_on=eval_on, codegen=codegen,
@@ -105,6 +138,7 @@ function _can_seed_covariance_duals(e, guess, kw)
     _covariance(e.prob) && guess isa Solution && get(kw, :warm_start, false) === true ||
         return false
     src = guess.engine
+    src isa Engine || return false  # only full KKT has transferable moment multipliers
     src.prob isa SOFFCProblem && !_covariance(src.prob) && !_free_time(e.prob) &&
         e.backend === nothing && src.backend === nothing &&
         guess.status === :SOLVE_SUCCEEDED || return false
@@ -206,7 +240,7 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
     e.hasP && !isempty(ws.sP) && set_scales!(e; sP=ws.sP)
     e.hasW && !isempty(ws.sS) && set_scales!(e; sS=ws.sS)
     kw = (k => v for (k, v) in pairs(kwargs) if k ∉ (:autoscale, :scale_P, :scale_S))
-    ips = build_solver(prob; engine=e, guess=guess, dual_initialized=true, kw...)
+    ips = build_solver(prob; engine=e, guess=guess, autoscale=false, dual_initialized=true, kw...)
     ca = e.cache[]
     n = length(ca.model.meta.x0)
     (length(ws.x) == n && length(ws.y) == length(ips.y) &&
@@ -238,7 +272,7 @@ function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights
     copyto!(MadNLP.full(ips.zu), eltype(zu) === T ? zu : T.(zu))
     ips.mu = T(mu)
     ips.status = MadNLP.SOLVE_SUCCEEDED
-    e.cache[] = (model=model, solver=ips, last=copy(model.meta.x0))
+    e.cache[] = merge(e.cache[], (last=copy(model.meta.x0),))
     resolve!(e; warm=true, check_psd=check_psd, check_weights=check_weights)
 end
 
@@ -370,6 +404,10 @@ function _finish(e::Engine, st, t, check_psd::Bool, check_weights::Bool=true)
         # Generated oracles may have been compiled during this solve (`codegen=:eval`).
         sol = Base.invokelatest(_stabilize_initial_gain, sol)::typeof(sol)
     end
+    _check_solution(sol, check_psd, check_weights)
+end
+
+function _check_solution(sol, check_psd, check_weights)
     if check_psd
         r = psd_report(sol)
         r.ok || @warn(
@@ -377,7 +415,7 @@ function _finish(e::Engine, st, t, check_psd::Bool, check_weights::Bool=true)
             "causes, in order: too few time points for the covariance dynamics; " *
             "a solve that stopped before convergence; a P0 or Qpsi that is not " *
             "itself PSD.  See `psd_report`.",
-            status=sol.status, nodes=size(X, 2),
+            status=sol.status, nodes=size(sol.x, 2),
             moments=r)
     end
     if check_weights

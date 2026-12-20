@@ -181,18 +181,17 @@ function simulate!(traj::Traj, soffc::Soffc;
             # Observation at t+1
             ηt₊1 = randn(nn)
             yt₊1 = g_fun_aug(χi, t * dt, dt, par_plant) .+
-                   H_fun_aug(χi, t * dt, dt, par_plant) * ηt₊1 # next real observation
+                   H_fun_aug(χi, t * dt, dt, par_plant) * ηt₊1
 
             # Kalman update
-            χ̂i⁻  = f_fun_aug(χ̂i, ut, tval, xᵣt, dt, par_array) # next predicted estimate
-            ŷt₊1 = g_fun_aug(χ̂i⁻, t * dt, dt, par_array) # next predicted observation
+            χ̂i⁻  = f_fun_aug(χ̂i, ut, tval, xᵣt, dt, par_array)
+            ŷt₊1 = g_fun_aug(χ̂i⁻, t * dt, dt, par_array)
             χ̂i   .= χ̂i⁻ .+ Kt₊1 * (yt₊1 .- ŷt₊1)
 
             # Advance nominal trajectory history
             χ̄i    = circshift(χ̄i, nx)
             χ̄i[1:nx] .= x̄[:, t+1]
 
-            # Store
             xi[:, t+1]  .= χi[1:nx]
             x̂⁻i[:, t+1] .= χ̂i⁻[1:nx]
             x̂i[:, t+1]  .= χ̂i[1:nx]

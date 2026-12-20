@@ -23,61 +23,40 @@ const _ka_extension_loaded = Ref(false)
     0.0
 end
 
-"""
-    _weight_Q(prob, x, u, t, p) -> Q
-    _weight_R(prob, x, u, t, p) -> R
+_weight_Q(prob, x, u, t=0.0, p=prob.data.params, code=_weight_code(prob)) =
+    first(_running_weights(code, x, u, t, _pnum(prob.data, p)))
+_weight_R(prob, x, u, t=0.0, p=prob.data.params) =
+    _running_weights(_weight_code(prob), x, u, t, _pnum(prob.data, p))[2]
 
-Half the Hessian of `l` at one point -- `_auto_QR` evaluated numerically.
-"""
-_weight_Q(prob, x, u, t=0.0, p=prob.data.params) =
-    (uf = collect(float.(u));
-    p = _pnum(prob.data, p);
-    0.5 .* ForwardDiff.hessian(
-        z -> _u2(prob, prob.l, z, uf, t, p), collect(float.(x))))
-
-"""
-    _weight_N(prob, x, u, t, p) -> N
-
-The cross weight `N = 1/2 d2l/dxdu` (`nx x nu`) at one point, numerically: the
-off-diagonal block of the Hessian in `(x, u)`.  (Not a Jacobian of the x-gradient in
-`u`: where that gradient does not depend on `u`, ForwardDiff returns its result
-array uninitialised.)
-"""
-function _weight_N(prob, x, u, t=0.0, p=prob.data.params)
-    nx = length(x)
-    p = _pnum(prob.data, p)
-    H = ForwardDiff.hessian(z -> _u2(prob, prob.l, z[1:nx], z[nx+1:end], t, p),
-        vcat(collect(float.(x)), collect(float.(u))))
-    0.5 .* H[1:nx, nx+1:end]
+function _mass_drift(prob, x, u, t, p)
+    # All lifts at this point have the same left-hand side. Factor a private
+    # copy once, and use the identity operator for ordinary dynamics.
+    F = if prob.mass_matrix === nothing
+        I
+    else
+        M = Matrix(float.(_u1(prob, prob.mass_matrix, x, t, p)))
+        isdiag(M) ? Diagonal(M) : lu!(M)
+    end
+    fr = collect(float.(_u2(prob, prob.f_rhs, x, u, t, p)))
+    (F, F \ fr)
 end
 
-_weight_R(prob, x, u, t=0.0, p=prob.data.params) =
-    (xf = collect(float.(x));
-    p = _pnum(prob.data, p);
-    0.5 .* ForwardDiff.hessian(
-        z -> _u2(prob, prob.l, xf, z, t, p), collect(float.(u))))
-
 """
-    _lift_mean(prob, x, u, t, p) -> (M, xdot, A)
+    _lift_mean(prob, x, u, t, p) -> (mass factorization, xdot, A)
 
 The mean channel's lifting identities, solved numerically at one point:
 `M xdot = f_rhs` and `M A = df_rhs/dx - T` with `T[:, j] = (dM/dx_j) xdot`.
 """
-function _lift_mean(prob::AbstractOptimalControlProblem, x, u, t, p)
-    nx = prob.data.nx
+function _lift_mean(prob::AbstractOptimalControlProblem, x, u, t, p, code=_lift_code(prob))
     p = _pnum(prob.data, p)
-    Mm = prob.mass_matrix === nothing ? Matrix{Float64}(I, nx, nx) :
-         Matrix(float.(_u1(prob, prob.mass_matrix, x, t, p)))
-    fr = collect(float.(_u2(prob, prob.f_rhs, x, u, t, p)))
-    xdot = Mm \ fr
-    Jr = ForwardDiff.jacobian(z -> collect(_u2(prob, prob.f_rhs, z, u, t, p)), x)
-    T = prob.mass_matrix === nothing ? zeros(nx, nx) :
-        ForwardDiff.jacobian(z -> Matrix(_u1(prob, prob.mass_matrix, z, t, p)) * xdot, x)
-    (Mm, xdot, Mm \ (Jr .- T))
+    F, xdot = _mass_drift(prob, x, u, t, p)
+    J = zeros(length(x), length(x))
+    code.drift!(J, x, u, t, _point_args(p), xdot)
+    (F, xdot, F \ J)
 end
 
 """
-    _init_node(prob, x, u [, t, p]) -> (xdot, A, B, G, C, W, Ri, JG)
+    _init_node(prob, x, u [, t, p]) -> (xdot, A, B, G, C, W, Ri, JG, Q, N)
 
 The lifted quantities solved numerically at one point, so the lifted variables
 start consistent with the stored `(x, u)` instead of violating their rows by O(1).
@@ -85,69 +64,78 @@ start consistent with the stored `(x, u)` instead of violating their rows by O(1
 `(dG/dx, dG/du)` of `G = M^-1 G_rhs`, as `nx x (nx + nu) x nw`; else `nothing`.
 """
 function _init_node(prob::AbstractOptimalControlProblem, x, u,
-    t=0.0, p=prob.data.params)
+    t=0.0, p=prob.data.params, code=_stage_code(prob))
     d = prob.data
     p = _pnum(d, p)
     nx, nu, ny = d.nx, d.nu, d.ny
-    Mm, xdot, A = _lift_mean(prob, x, u, t, p)
-    B = Mm \ ForwardDiff.jacobian(z -> collect(_u2(prob, prob.f_rhs, x, z, t, p)), u)
+    par = _point_args(p)
+    F, xdot, A = _lift_mean(prob, x, u, t, p, code.lift)
+    B = zeros(nx, nu)
+    code.lift.input!(B, x, u, t, par)
+    B = F \ B
     G = _hasP(prob) ?
-        Mm \ Matrix(float.(_u2(prob, prob.G_rhs, x, u, t, p))) : zeros(nx, d.nw)
+        F \ Matrix(float.(_u2(prob, prob.G_rhs, x, u, t, p))) : zeros(nx, d.nw)
     JG = nothing
-    if _noise1(prob) && prob.mass_matrix !== nothing
-        Gr(z, w) = Matrix(_u2(prob, prob.G_rhs, z, w, t, p))
-        JG = zeros(nx, nx + nu, d.nw)
-        for k in 1:d.nw
-            Dx = ForwardDiff.jacobian(z -> Gr(z, u)[:, k], x)
-            Du = ForwardDiff.jacobian(w -> Gr(x, w)[:, k], u)
-            Tk = ForwardDiff.jacobian(z -> Matrix(_u1(prob, prob.mass_matrix, z, t, p)) * G[:, k], x)
-            JG[:, 1:nx, k] = Mm \ (Dx .- Tk)
-            JG[:, nx+1:nx+nu, k] = Mm \ Du
-        end
+    if !isnothing(code.lift.noise!)
+        rhs = zeros(nx, (nx+nu)*d.nw)
+        code.lift.noise!(vec(rhs), x, u, t, par, vec(G))
+        JG = reshape(F \ rhs, nx, nx+nu, d.nw)
     end
-    C0, W0, R0 = zeros(ny, nx), zeros(ny, ny), zeros(nu, nu)
+    C, W, Ri = zeros(ny, nx), zeros(ny, ny), zeros(nu, nu)
+    Q = N = nothing
     if _hasW(prob)
-        C0 = ForwardDiff.jacobian(z -> collect(_u1(prob, prob.g, z, t, p)), x)
+        code.lift.observation!(C, x, t, par)
         Hm = prob.H === nothing ? Matrix{Float64}(I, ny, ny) :
              Matrix(float.(_u1(prob, prob.H, x, t, p)))
         HH = Hm * transpose(Hm)
         prob.H === nothing || _check_HHt_pd(HH, ny, t, p)
-        Rw = _weight_R(prob, x, u, t, p)
-        W0 = inv(HH + _eps_shift(HH) * I)
-        R0 = inv(Rw + _eps_shift(Rw) * I)
+        Q, Rw, N = _running_weights(code.weights, x, u, t, p)
+        W = inv(HH + _eps_shift(HH) * I)
+        Ri = inv(Rw + _eps_shift(Rw) * I)
     end
-    (xdot, A, B, G, C0, W0, R0, JG)
+    (; xdot, A, B, G, C, W, Ri, JG, Q, N)
 end
 
+# Deterministic stages only need the drift. Avoid building A and B
+# at every node of the initial trajectory.
+function _init_lifts!(v, o, c, prob::DetProblem, x, u, t, p, code=nothing)
+    c.nxd == 0 && return v
+    _, xdot = _mass_drift(prob, x, u, t, _pnum(prob.data, p))
+    copyto!(v, o + c.oxd + 1, xdot, 1, c.nxd)
+    v
+end
+
+_init_lifts!(v, o, c, prob, x, u, t, p, code=_stage_code(prob)) =
+    _write_lifted!(v, o, c, _init_node(prob, x, u, t, p, code))
+
 """
-    _write_lifted!(v, o, c, (xdot, A, B, G, C, W, Ri))
+    _write_lifted!(v, o, c, node)
 
 Write the lifted quantities of `_init_node` into the node block at offset `o`,
 in the layout `c` declares.
 """
 function _write_lifted!(v, o, c, lifted)
-    xd0, A0, B0, G0, C0, W0, R0 = lifted
+    (; xdot, A, B, G, C, W, Ri, JG) = lifted
     if c.njg > 0
-        JG = lifted[8]
         nl = length(c.liftrows)
         for (q, (k, j)) in enumerate(c.jgcols), (kk, i) in enumerate(c.liftrows)
             v[o+c.ojg+(q-1)*nl+kk] = JG[i, j, k]
         end
     end
     for k in 1:c.nxd
-        v[o+c.oxd+k] = xd0[k]
+        v[o+c.oxd+k] = xdot[k]
     end
-    for (off, cols, X) in ((c.oa, c.colsA, A0), (c.ob, c.colsB, B0), (c.og, c.colsG, G0))
+    for (off, cols, X) in ((c.oa, c.colsA, A), (c.ob, c.colsB, B), (c.og, c.colsG, G))
         for (kk, i) in enumerate(c.liftrows), (m, j) in enumerate(cols)
             v[o+off+(kk-1)*length(cols)+m] = X[i, j]
         end
     end
     for (k2, ij) in enumerate(c.icC)
-        v[o+c.oc+k2] = C0[ij[1], ij[2]]
+        v[o+c.oc+k2] = C[ij[1], ij[2]]
     end
     # Lifted inverses are carried as vech (they are symmetric).
-    c.nw2 > 0 && (v[o+c.ow+1:o+c.ow+c.nw2] = pack_vech(W0))
-    c.nr2 > 0 && (v[o+c.oR+1:o+c.oR+c.nr2] = pack_vech(R0))
+    c.nw2 > 0 && (v[o+c.ow+1:o+c.ow+c.nw2] = pack_vech(W))
+    c.nr2 > 0 && (v[o+c.oR+1:o+c.oR+c.nr2] = pack_vech(Ri))
     v
 end
 
@@ -333,21 +321,9 @@ function _ka_callbacks(e::Engine{T}, inside) where T
        hvp=(h, x, u) -> obj_hprod!(fill!(h, zero(T)), x, u, e, one(T)))
 end
 
-"""
-    build_model(engine; x_guess, u_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
-
-Bounds, start values and the ExaModel itself.
-
-`x_guess`, `P_guess`, `S_guess`, `Σ_guess` are node-indexed (`nx x N`, `np x N`);
-`u_guess` and `L_guess` are stage-indexed (`nu x (N-1)`, `nu x nx x (N-1)`).
-Block `t` reads column `t+1` of `x`, `P`, and `Σ`, and column `t` of `u`, `S`,
-and `L`; column `N` of `S_guess` starts the tail.  `L_lb`/`L_ub` bound the
-feedback gain `L` under `formulation = :covariance` (passing `S_guess` there, or
-a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
-Lifted variables are never taken from a guess: `_init_node` recomputes them from
-the `(x, u)` actually stored.
-"""
-function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
+# Both discretizations need the same bounds and clamped start. Only the
+# reduced nominal engine uses midpoint lifts, at its chosen final time.
+function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothing,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing,
     L_lb=nothing, L_ub=nothing)
     prob = e.prob
@@ -375,7 +351,8 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
         L_guess === nothing || size(L_guess) == (nu, nx, M) || throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
         all(something(L_lb, -Inf) .<= something(L_ub, Inf)) || throw(ArgumentError("inconsistent gain bounds"))
     end
-    sT = hasW && !covform ? pack_vech(_terminal_S(prob, e.x0c, params(e))) : Float64[]
+    stage = hasP ? _stage_code(prob, c.trace_key) : nothing
+    sT = hasW && !covform ? pack_vech(_terminal_S(e, stage.weights)) : Float64[]
     # Σ is unboxed: its rows are linear Lyapunov steps with PSD forcing, so Σ is PSD
     # wherever they hold.
     Blb, Bub = _psd_box(nx)
@@ -387,7 +364,9 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     lv = fill(-Inf, e.nvar)
     uv = fill(Inf, e.nvar)
     sv = zeros(e.nvar)
-    xN = zeros(nx)
+    left = e.x0c
+    tf = something(midpoint_tf, d.T)
+    p = _with_tf(d, params(e), tf)
     for t in 1:M
         o = (t - 1) * e.nnode
         # The terminal box applies to block M (which holds x_N) only.
@@ -397,7 +376,6 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
         # matches the values actually stored.
         xs = [min(max(x_guess === nothing ? e.x0c[k] : x_guess[k, t+1], xlb[k]), xub[k])
               for k in 1:nx]
-        t == M && (xN .= xs)
         us = [u_guess === nothing ? _interior(d.u_lb[k], d.u_ub[k]) :
               min(max(u_guess[k, t], d.u_lb[k]), d.u_ub[k]) for k in 1:nu]
         ps = hasP ? [P_guess === nothing ? p0[k] : P_guess[k, t+1] for k in 1:np] : Float64[]
@@ -440,11 +418,16 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
             start = L_guess === nothing ? 0.0 : vec(.-view(L_guess, :, :, t) .* gain_scale)
             sv[gains] .= clamp.(start, view(lv, gains), view(uv, gains))
         end
-        _write_lifted!(sv, o, c, _init_node(prob, xs, us, t * nominal_step(d), params(e)))
+        if midpoint_tf !== nothing && c.nxd > 0
+            _init_lifts!(sv, o, c, prob, (left + xs) / 2, us, (t - 0.5) * tf / M, p, stage)
+        else
+            _init_lifts!(sv, o, c, prob, xs, us, t * nominal_step(d), p, stage)
+        end
+        left = xs
         if c.ntf > 0
             lv[o+c.otf+1] = d.Tmin
             uv[o+c.otf+1] = d.Tmax
-            sv[o+c.otf+1] = d.T
+            sv[o+c.otf+1] = tf
         end
     end
 
@@ -452,14 +435,15 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     if e.oclk != 0
         lv[e.oclk+1] = d.Tmin
         uv[e.oclk+1] = d.Tmax
-        sv[e.oclk+1] = d.T
+        sv[e.oclk+1] = tf
     end
 
     # The tail starts consistent with its own row, at the x_N stored in block M,
     # unless the guess carries an N-th column of S.
     if c.tail !== nothing
+        xN = left
         ot = M * e.nnode
-        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, d.T, params(e)))
+        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, d.T, p, stage.weights))
         for k in 1:np
             sv[ot+k] = sN[k] / scS[k]
             lv[ot+k] = Blb[k] / scS[k]
@@ -467,6 +451,25 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
         end
     end
 
+    (; x0=sv, lvar=lv, uvar=uv)
+end
+
+"""
+    build_model(engine; x_guess, u_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
+
+Bounds, start values and the ExaModel itself.
+
+`x_guess`, `P_guess`, `S_guess`, `Σ_guess` are node-indexed (`nx x N`, `np x N`);
+`u_guess` and `L_guess` are stage-indexed (`nu x (N-1)`, `nu x nx x (N-1)`).
+Block `t` reads column `t+1` of `x`, `P`, and `Σ`, and column `t` of `u`, `S`,
+and `L`; column `N` of `S_guess` starts the tail.  `L_lb`/`L_ub` bound the
+feedback gain `L` under `formulation = :covariance` (passing `S_guess` there, or
+a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
+Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
+the `(x, u)` actually stored.
+"""
+function build_model(e::Engine; guess...)
+    sv, lv, uv = _initial_values(e, nothing; guess...)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
     T = _eltype(e)
@@ -481,7 +484,7 @@ function build_model(e::Engine; x_guess=nothing, u_guess=nothing,
     # `adapt = Val(true)` when a device model is evaluated on the host: ExaModels
     # then hands the callbacks host copies and copies the values back.
     host_eval = e.backend === nothing && e.model_backend !== nothing
-    inside = covform ? _closed_loop_domain(e) : nothing
+    inside = _covariance(e.prob) ? _closed_loop_domain(e) : nothing
     if inside !== nothing && !inside(sv)
         throw(ArgumentError("the start is outside the closed-loop domain: some stage has an " *
                             "eigenvalue of h*(A - B*L) with real part >= 1/2.  Start from smaller gains " *

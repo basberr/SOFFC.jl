@@ -2,12 +2,21 @@
 
 ## Backend and code generation
 
-**`backend`** decides where the *oracle* runs — the residual, Jacobian and Hessian
-kernels.
+For full KKT, **`backend`** selects where the residual, Jacobian and Hessian
+kernels run.
 
 - `nothing` (default): `Polyester.@batch` over OS threads.
 - any `KernelAbstractions.Backend` — `CPU()`, `CUDABackend()`, `MetalBackend()`:
   the KA kernels in `oracle.jl`.
+
+Reduced KKT runs on the CPU in Float64. With `linear_solver=:auto`,
+reduced covariance with explicit gains uses `:mumps`. All other reduced
+problems select `:blocktridiag`, including those with free final time.
+Use `linear_solver=:mumps` to compare sparse factorization on the same
+midpoint problem. The moment integrator distributes work across intervals
+with `Threads.@threads`. SOFFC can also run independent Riccati sweeps
+concurrently with `Threads.@spawn`. The specialized block solver uses
+`Polyester.@batch` for stage elimination. See [Reduced CPU callbacks](@ref).
 
 `KA.CPU()` is not a performance option. It is how the device code path gets
 exercised on a machine with no device, and it is what the test suite uses to assert
@@ -84,11 +93,15 @@ errors rather than letting it happen.
 
 ## Linear solvers
 
-`linear_solver` takes a symbol or a solver type:
+The full KKT method accepts a solver symbol or a solver type. The default
+`:auto` selects `:sweeps` with automatic moment scaling for Float64 CPU
+models with moments, the standard sparse KKT layout and `nlp_scaling=false`.
+Other CPU configurations use MUMPS. Metal retains `:sds`.
+For reduced KKT see [Full and reduced KKT systems](@ref).
 
 | symbol | solver |
 |---|---|
-| `:mumps` | `MadNLP.MumpsSolver` (default) |
+| `:mumps` | `MadNLP.MumpsSolver` |
 | `:umfpack` | `MadNLP.UmfpackSolver` |
 | `:ldl` | `MadNLP.LDLSolver` |
 | `:cholmod` | `MadNLP.CHOLMODSolver` — **Cholesky, needs a POSITIVE-DEFINITE matrix; the default `SparseKKTSystem` is indefinite, so this is only usable with a `kkt_system` that condenses to one** |

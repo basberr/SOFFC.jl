@@ -34,25 +34,7 @@ C._ext_hsl_functional(::Val{:madnlphsl}) = MadNLPHSL.HSL.LIBHSL_isfunctional()
 const HSL = MadNLPHSL.HSL
 using SparseArrays: SparseMatrixCSC
 
-# A small pattern's METIS order through HSL itself: MA97's analyse returns the
-# order it used (no Metis.jl needed).  A permutation of the nodes.
-function _hsl_metis(G::SparseMatrixCSC)
-    n = Int32(size(G, 1))
-    Gi = SparseMatrixCSC{Float64,Int32}(G)
-    control = HSL.Ma97Control{Float64,Int32}()
-    HSL.ma97_default_control(Float64, Int32, control)
-    control.print_level = -1
-    control.f_arrays = 1
-    control.ordering = 3
-    info = HSL.Ma97Info{Float64,Int32}()
-    akeep, fkeep = [C_NULL], [C_NULL]
-    order = zeros(Int32, n)
-    HSL.ma97_analyse(Float64, Int32, Int32(1), n, Gi.colptr, Gi.rowval, C_NULL, akeep,
-        control, info, order)
-    HSL.ma97_finalise(Float64, Int32, akeep, fkeep)
-    info.flag < 0 && error("MA97 analyse of a stage graph: flag $(info.flag)")
-    sortperm(order)
-end
+_hsl_metis(G) = C._hsl_metis(HSL, G)
 
 # MadNLPHSL's Ma97Solver, analysed with the structural order instead of MA97's own
 # METIS (control.ordering = 0); MA97's own order if anything fails.

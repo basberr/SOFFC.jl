@@ -24,9 +24,13 @@ include("plant.jl")
     include("test_sweeps.jl")
     include("test_restoration.jl")
     include("test_float32.jl")
+    include("test_reduced_chain.jl")
+    include("test_reduced.jl")
+    include("test_reduced_grid.jl")
+    include("problems/double_cartpole.jl")
     if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true"
         @testset "problems" begin
-            for f in ("inverted_forearm.jl", "cartpole.jl", "double_cartpole.jl", "planar_arm.jl")
+            for f in ("inverted_forearm.jl", "cartpole.jl", "planar_arm.jl")
                 include(joinpath("problems", f))
             end
         end

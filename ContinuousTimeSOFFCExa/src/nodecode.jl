@@ -37,6 +37,7 @@ Base.@kwdef struct NodeLayout
     ntf::Int          # 1 when the horizon is free
     npar::Int         # declared scalar parameters
     cross::Bool = false   # SOFFC with an x-u cross weight N = 1/2 d2l/dxdu in `l`
+    fixed_Qf::Union{Nothing,Matrix{Float64}} = nothing  # constant Riccati boundary in physical units
     liftrows::Vector{Int}
     colsA::Vector{Int}
     colsB::Vector{Int}

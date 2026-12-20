@@ -27,7 +27,7 @@
 # carry one, so it works with every linear solver.
 
 """
-    _Restorer(engine, inner) <: MadNLP.AbstractUserCallback
+    _Restorer(engine, inner, gmap, gain_start) <: MadNLP.AbstractUserCallback
 
 MadNLP's intermediate callback for a toolbox solve: forwards to `inner` (the
 user's callback, or MadNLP's no-op) and carries the engine for the structural
@@ -40,8 +40,9 @@ mutable struct _Restorer{CB} <: MadNLP.AbstractUserCallback
     accepted::Int              # ... and accepted
     last_k::Int                # the iteration of the last accepted projection
     gmap::Any                  # noise_order = 1: the moment Newton's _GainMap, built on first use
+    gain_start::Union{Nothing,NamedTuple}
 end
-_Restorer(e::Engine, inner) = _Restorer(e, inner, 0, 0, typemin(Int) ÷ 2, nothing)
+_Restorer(e::Engine, inner, gm, stats) = _Restorer(e, inner, 0, 0, -3, gm, stats)
 (r::_Restorer)(solver, status::MadNLP.AbstractUserCallbackStatus) = r.inner(solver, status)::Bool
 
 # The moment Newton's stage blocks for the projections under noise_order = 1 (built once).
@@ -75,56 +76,10 @@ structural projection was installed (no `P`, or `structural_restoration = false`
 """
 function restoration_stats(e::Engine)
     c = e.cache[]
-    c === nothing && return nothing
+    (c === nothing || c.solver === nothing) && return nothing
     r = c.solver.intermediate_callback
     r isa _Restorer || return nothing
-    (tried=r.tried, accepted=r.accepted, gain_start=get(_GAIN_START, e.cache, nothing))
-end
-
-# ---- the state weight Q of every stage, from the generated residual ---------------
-# The S row of stage b is (S_b - dt (A'S_b + S_b A - S_b BRB S_b + Q)) / s_S - S_{b+1} / s_S,
-# so with every S set to zero its residual is -dt vech(Q) / s_S: one evaluation of the
-# compiled residual gives the Q of all stages, the very one the rows use.  Natively
-# Q is half the Hessian of the user's `l` in x, nested ForwardDiff at every stage, most
-# of the cost of a projection's linearisation.  The last stage (its neighbour S_N can be a constant) is taken
-# natively, and one random stage is checked against the native value at every call:
-# an engine whose rows do not have that form (a mismatch) keeps the native path.
-# (keyed by the engine's `cache` Ref: an Engine is immutable, which a WeakKeyDict refuses)
-const _STAGE_Q = WeakKeyDict{Any,Any}()       # engine.cache => (layout, ok::Ref{Bool}, rng)
-function _stage_Q(e::Engine, v, X, U, dts, p, scS)
-    st = get!(_STAGE_Q, e.cache) do
-        (L=sweep_layout(e), ok=Ref(true), rng=Random.Xoshiro(0x51a9e))
-    end
-    # (the dictionary's values are untyped: the work is behind a function barrier)
-    _stage_Q(e, v, X, U, dts, p, scS, st.L::SweepLayout, st.ok::Base.RefValue{Bool}, st.rng::Random.Xoshiro)
-end
-function _stage_Q(e::Engine, v, X, U, dts, p, scS, L::SweepLayout, ok::Base.RefValue{Bool},
-    rng::Random.Xoshiro)
-    ok[] || return nothing
-    prob, M, nx, npx = e.prob, e.M, e.nx, e.npx
-    (length(L.rS) == M && all(r -> length(r) == npx, L.rS)) || (ok[] = false; return nothing)
-    w = Vector{Float64}(Array(v))
-    @inbounds for b in 1:M, i in L.vS[b]; w[i] = 0.0; end
-    @inbounds for i in L.vT; w[i] = 0.0; end
-    r = _host_residual(w, e)
-    Qs = Vector{Matrix{Float64}}(undef, M)
-    q = Vector{Float64}(undef, npx)
-    for b in 1:M-1
-        o = first(L.rS[b]) - L.nvar - 1
-        s = -1 / dts[b]
-        @inbounds for k in 1:npx; q[k] = s * r[o+k] * scS[k]; end
-        Qs[b] = unpack_P(q, nx)
-    end
-    Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M], _stage_params(prob.data, p, dts[M]))
-    if M > 1
-        b = rand(rng, 1:M-1)
-        Qn = _weight_Q(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))
-        if !(all(isfinite, Qs[b]) && isapprox(Qs[b], Qn; rtol=1e-7, atol=1e-9 * max(1.0, norm(Qn))))
-            ok[] = false
-            return nothing
-        end
-    end
-    Qs
+    (tried=r.tried, accepted=r.accepted, gain_start=r.gain_start)
 end
 
 # ---- the whole linearisation of a projection from the generated kernels -----------
@@ -133,10 +88,9 @@ end
 #   A, B     the x rows are x_t - dt f(x_t, u_t) - x_{t-1}: their Jacobian in x_t is
 #            I - dt A, in u_t it is -dt B (one compiled Jacobian evaluation)
 #   G G', Q  the P and S rows with every P and S set to zero are -dt vech(G G') / s_P
-#            and -dt vech(Q) / s_S (one compiled residual evaluation; `_stage_Q`)
+#            and -dt vech(Q) / s_S (one compiled residual evaluation)
 #   C'WC, R^-1   constant in (x, u): taken natively once per parameter set and step
-# so the user's maps are not called (natively, ForwardDiff on them is most of what a
-# projection costs).
+# so the projection reuses the oracle's evaluations across the horizon.
 # The first stage's G G' (its neighbour P_0 is a constant) and the last stage's Q are
 # native, and one random stage is checked against the native linearisation at every
 # call: a mismatch keeps the native path for that engine.
@@ -154,25 +108,21 @@ const _STAGE_LIN = WeakKeyDict{Any,_LinCache}()      # engine.cache => its cache
 function _lin_cache(e::Engine)
     c = e.code
     M, nx, nu, nnode, nrow = e.M, e.nx, e.nu, e.nnode, e.nrow
-    supported = e.hasP && e.backend === nothing && c.nxd == 0 && isempty(c.icC) &&
-                c.nw2 == 0 && c.nr2 == 0
     posA, posB = zeros(Int32, nx, nx, M), zeros(Int32, nx, nu, M)
-    ok = supported
-    if supported
-        I, J = Int[], Int[]
-        jac_structure!(I, J, e)
-        for k in eachindex(I)
-            t, i = fldmod1(I[k], nrow)
-            (t <= M && i <= nx) || continue
-            tc, jc = fldmod1(J[k], nnode)
-            tc == t || continue
-            if c.ox < jc <= c.ox + nx
-                posA[i, jc-c.ox, t] == 0 || (ok = false)       # a duplicate entry
-                posA[i, jc-c.ox, t] = k
-            elseif c.ou < jc <= c.ou + nu
-                posB[i, jc-c.ou, t] == 0 || (ok = false)
-                posB[i, jc-c.ou, t] = k
-            end
+    ok = true
+    I, J = Int[], Int[]
+    jac_structure!(I, J, e)
+    for k in eachindex(I)
+        t, i = fldmod1(I[k], nrow)
+        (t <= M && i <= nx) || continue
+        tc, jc = fldmod1(J[k], nnode)
+        tc == t || continue
+        if c.ox < jc <= c.ox + nx
+            posA[i, jc-c.ox, t] == 0 || (ok = false)       # a duplicate entry
+            posA[i, jc-c.ox, t] = k
+        elseif c.ou < jc <= c.ou + nu
+            posB[i, jc-c.ou, t] == 0 || (ok = false)
+            posB[i, jc-c.ou, t] = k
         end
     end
     _LinCache(ok, posA, posB, Float64[], Matrix{Float64}[], Matrix{Float64}[],
@@ -180,7 +130,10 @@ function _lin_cache(e::Engine)
         Random.Xoshiro(0x11a), sweep_layout(e))
 end
 
-function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS)
+function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS, stage=_stage_code(e.prob, e.code.trace_key))
+    c = e.code
+    e.hasP && e.backend === nothing && c.nxd == 0 && isempty(c.icC) &&
+        c.nw2 == 0 && c.nr2 == 0 || return nothing
     lc = get!(() -> _lin_cache(e), _STAGE_LIN, e.cache)
     lc.ok || return nothing
     length(v) == e.nvar || return nothing
@@ -192,16 +145,15 @@ function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS)
         lc.ok = false
         return nothing
     end
+    at(t) = _init_node(prob, X[:, t+1], U[:, t], t * dts[t],
+        _stage_params(prob.data, p, dts[t]), stage)
     if key != lc.key
         CWs = Vector{Matrix{Float64}}(undef, M)
         Ris = Vector{Matrix{Float64}}(undef, M)
-        # (names of its own: C0, W0, R0 are also assigned below, at function scope, which
-        # would make these the function's locals, one captured variable raced on by all
-        # threads -- a stage then got another stage's C'WC and R^-1)
         Threads.@threads :dynamic for t in 1:M
-            _, _, _, _, Ct, Wt, Rt = _init_node(prob, X[:, t+1], U[:, t], t * dts[t], _stage_params(prob.data, p, dts[t]))
-            CWs[t] = hasW ? transpose(Ct) * Wt * Ct : zeros(nx, nx)
-            Ris[t] = Rt
+            node = at(t)
+            CWs[t] = hasW ? transpose(node.C) * node.W * node.C : zeros(nx, nx)
+            Ris[t] = node.Ri
         end
         lc.CWs, lc.Ris, lc.key = CWs, Ris, key
     end
@@ -250,17 +202,19 @@ function _stage_lin(e::Engine, v, X, U, dts, p, scP, scS)
             end
         end
     end
-    # native at the two ends, and at one random stage as a check of everything
-    _, _, _, G1, _, _, _ = _init_node(prob, X[:, 2], U[:, 1], dts[1], _stage_params(prob.data, p, dts[1]))
+    # Evaluate the physical coefficients at the boundaries and check one sample.
+    G1 = at(1).G
     GGs[1] = G1 * transpose(G1)
-    hasW && (Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M], _stage_params(prob.data, p, dts[M])))
+    hasW && (Qs[M] = _weight_Q(prob, X[:, M+1], U[:, M], M * dts[M],
+        _stage_params(prob.data, p, dts[M]), stage.weights))
     b = M > 2 ? rand(lc.rng, 2:M-1) : 1
-    _, An, Bn, Gn, C0, W0, R0 = _init_node(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))
+    sample = at(b)
     close(a, c) = all(isfinite, a) && isapprox(a, c; rtol=1e-6, atol=1e-8 * max(1.0, norm(c)))
-    good = close(As[b], An) && close(GGs[b], Gn * transpose(Gn))
+    good = close(As[b], sample.A) && close(GGs[b], sample.G * transpose(sample.G))
     if good && hasW
-        good = close(BRs[b], Bn * R0 * transpose(Bn)) && close(lc.CWs[b], transpose(C0) * W0 * C0) &&
-               (b == M || close(Qs[b], _weight_Q(prob, X[:, b+1], U[:, b], b * dts[b], _stage_params(prob.data, p, dts[b]))))
+        good = close(BRs[b], sample.B * sample.Ri * transpose(sample.B)) &&
+               close(lc.CWs[b], transpose(sample.C) * sample.W * sample.C) &&
+               (b == M || close(Qs[b], sample.Q))
     end
     if !good
         lc.ok = false
@@ -297,31 +251,33 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
     c = e.code
     M, nnode, np = e.M, e.nnode, e.npx
     N = M + 1
-    X, U, _, _, _ = _unflatten(e, v)
-    dts = c.ntf > 0 ? [Float64(v[(t-1)*nnode+c.otf+1]) / M for t in 1:M] : fill(nominal_step(d), M)
+    # Project on the host. Read the free-time clocks from the same host copy.
+    w = Vector{Float64}(Array(v))
+    X, U, _, _, _ = _unflatten(e, w)
+    dts = c.ntf > 0 ? [w[(t-1)*nnode+c.otf+1] / M for t in 1:M] : fill(nominal_step(d), M)
     tN = c.ntf > 0 ? M * dts[M] : d.T
     # the live parameter values; `nothing` when none are declared (what the maps take)
     p = _npar(d) == 0 ? d.params : params(e)
+    stage = _stage_code(prob, c.trace_key)
     nroll = 0
     if roll
-        X, nroll = _mean_roll(prob, U, dts; p=p, x0=e.x0c)
+        X, nroll = _mean_roll(prob, U, dts; p=p, x0=e.x0c, lift=stage.lift)
     end
     scP, scS = scales_P(e), scales_S(e)
     P0 = unpack_P(e.p0c .* scP, e.nx)
-    # (after a roll the mean has moved: the weights are then taken natively, at the new x)
-    # (with a cross weight, the residual at S = 0 gives Q - N R^-1 N', not Q, and the
-    # Riccati needs A - B R^-1 N': the weights are then taken natively too)
-    cross = e.code.cross && !_covariance(prob)
-    lin = roll || cross || _covariance(prob) ? nothing : _stage_lin(e, v, X, U, dts, p, scP, scS)
-    Qs = (lin !== nothing || roll || cross || !e.hasW || _covariance(prob)) ? nothing : _stage_Q(e, v, X, U, dts, p, scS)
-    P, S, nfell = _complete_moments(prob, X, U, dts, p, P0, tN; Qs=Qs, lin=lin,
-        regulator=e.hasW && !_covariance(prob), cross=cross)
-    w = Vector{Float64}(Array(v))
+    # A roll changes x. With a cross term the S residual contains Q − N R⁻¹ Nᵀ.
+    # Both cases need the physical coefficients at the current stage.
     covariance = _covariance(prob)
+    cross = c.cross && !covariance
+    nodes = roll || covariance ? Vector{NamedTuple}(undef, M) : nothing
+    lin = isnothing(nodes) && !cross ? _stage_lin(e, w, X, U, dts, p, scP, scS, stage) : nothing
+    P, S, nfell = _complete_moments(prob, X, U, dts, p, P0, tN;
+        lin, nodes, regulator=e.hasW && !covariance, cross, stage)
     if covariance
         stages = reshape(view(w, 1:M*nnode), nnode, M)
         gains = reshape(view(stages, c.ou+e.nu+1:c.oxd, :), e.nu, e.nx, M)
-        S = _feedback_roll(prob, X, U, P, S, dts, p; L=gains ./ _gain_column_scales(scS, e.nx)).Σ
+        S = _feedback_roll(prob, X, U, P, S, dts, p;
+            L=gains ./ _gain_column_scales(scS, e.nx), stage, nodes).Σ
     end
     for t in 1:M
         o = (t - 1) * nnode
@@ -329,7 +285,7 @@ function _project_mean(e::Engine, v::AbstractVector; roll::Bool)
             for k in 1:e.nx
                 w[o+c.ox+k] = X[k, t+1]
             end
-            _write_lifted!(w, o, c, _init_node(prob, X[:, t+1], U[:, t], t * dts[t], _stage_params(prob.data, p, dts[t])))
+            _write_lifted!(w, o, c, nodes[t])
         end
         for k in 1:np
             w[o+c.oP+k] = P[k, t+1] / scP[k]

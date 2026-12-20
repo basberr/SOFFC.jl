@@ -1,11 +1,10 @@
 # Scaling: the exact power-of-two congruence, and the envelope extension that
 # widens it using an LQG (Newton-Sylvester Riccati) trajectory.
 
-@testset "autoscale!: identity by default, exact and reversible when asked" begin
+@testset "autoscale!: unit scales on a fresh engine" begin
     prob = build_soffc(11)
 
-    # No call at all is the identity change of variables -- "OFF by default...
-    # which is what you get unless you ask" (scaling.jl's own header comment).
+    # Automatic scaling happens in build_solver, after the guess is available.
     e0 = Engine(prob)
     @test all(==(1.0), scales_P(e0))
     @test all(==(1.0), scales_S(e0))
@@ -77,6 +76,32 @@ end
     @test r.ok
 end
 
+@testset "Full KKT automatic solver and moment scales" begin
+    ct = ContinuousTimeSOFFCExa
+    p = build_soffc(11)
+    s = solve(p)
+    @test s.status == :SOLVE_SUCCEEDED
+    @test s.engine.cache[].solver.kkt.linear_solver isa ct.SweepSolver
+    ref = autoscale!(Engine(p))
+    @test scales_P(s.engine) == ref.sP != ones(3)
+    @test scales_S(s.engine) == ref.sS != ones(3)
+    @test build_solver(build_sooc(11)).kkt.linear_solver isa ct.SweepSolver
+    @test is_mumps(build_solver(build_det(11)).kkt.linear_solver)
+    @test is_mumps(build_solver(p; nlp_scaling=true).kkt.linear_solver)
+    e = Engine(p)
+    @test is_mumps(build_solver(p; engine=e, linear_solver=:mumps).kkt.linear_solver)
+    @test all(isone, scales_P(e)) && all(isone, scales_S(e))
+    plain = solve(p; method=:full_kkt, autoscale=false)
+    @test plain.status == :SOLVE_SUCCEEDED
+    @test all(isone, scales_P(plain.engine)) && all(isone, scales_S(plain.engine))
+    restarted = solve(p; warm=warm_state(plain))
+    @test restarted.status == :SOLVE_SUCCEEDED
+    @test all(isone, scales_P(restarted.engine)) && all(isone, scales_S(restarted.engine))
+    set_scales!(e; sP=fill(4.,3))
+    build_solver(p; engine=e)
+    @test scales_P(e) == fill(4.,3)
+end
+
 @testset "set_scales!: explicit factors round-trip" begin
     prob = build_soffc(11)
     e = Engine(prob)
@@ -95,4 +120,33 @@ end
     @test sfd([1e-5, 1.0], 2)[1] == 2.0^round(log2(sqrt(1e-5)))           # small but real
     @test sfd([0.0, 4.0], 2) == [1.0, 2.0] && all(==(1.0), sfd([0.0, 0.0], 2))
     @test sfd([NaN, 1.0], 2)[1] == 1.0 && sfd([Inf, 1.0], 2)[1] == 1.0
+end
+
+@testset "Scale changes and per-solve restart state" begin
+    ct = ContinuousTimeSOFFCExa
+    p = build_soffc(11)
+    sol = solve(p; linear_solver=:sweeps, autoscale=false)
+    e = sol.engine
+    ca = e.cache[]
+    r = ca.solver.intermediate_callback
+    S = ct._unwrap_ls(ca.solver.kkt.linear_solver)
+    r.tried = r.accepted = 1000
+    r.last_k = 1
+    S.cnt.nsolve = 1000
+    set_scales!(e; sP=scales_P(e))
+    @test e.cache[] === ca
+    again = resolve!(e)
+    @test again.status == :SOLVE_SUCCEEDED
+    @test restoration_stats(e).tried == restoration_stats(e).accepted == 0
+    @test r.last_k < 0 && sweep_stats(e).solves < 1000
+    @test_throws ErrorException set_scales!(e; sP=fill(4.,3), sS=zeros(3))
+    @test all(isone, scales_P(e)) && e.cache[] !== nothing
+    set_scales!(e; sP=fill(4.,3))
+    @test_throws ErrorException resolve!(e)
+    @test_throws ErrorException warm_state(e)
+    rebuilt = solve(p; engine=e, autoscale=false)
+    @test rebuilt.P ≈ sol.P rtol=1e-5
+    set_scales!(e; sS=[1.,2.,1.])
+    @test_throws ArgumentError build_solver(p; engine=e, linear_solver=:sweeps)
+    @test is_mumps(build_solver(p; engine=e).kkt.linear_solver)
 end

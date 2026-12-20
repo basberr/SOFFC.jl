@@ -54,8 +54,10 @@ JuMPBackend(b::JuMPBackend; kw...) =
         discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
 
 """
-    ExaBackend(; linear_solver=:auto, device=nothing, eval_on=:auto, eltype=nothing,
-               formulation=:cost_to_go, noise_order=0, cross_terms=false, kwargs=(;))
+    ExaBackend(; method=:full_kkt, gain_policy, linear_solver=:auto,
+               device=nothing, eval_on=:auto, eltype=nothing,
+               noise_order=0, formulation=(noise_order == 1 ? :covariance : :cost_to_go),
+               cross_terms=false, kwargs=(;))
 
 Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
 loaded as an extension: `using ContinuousTimeSOFFCExa` must precede `solve!`). Given to
@@ -64,44 +66,85 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `linear_solver` | MadNLP linear solver symbol: `:auto` (default: `:sds` on `MetalBackend()`, `:mumps` otherwise); `:mumps`; `:sweeps`; `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`); `:ma27`/`:ma57`/`:ma86`/`:ma97` (`import MadNLPHSL`, licensed HSL); `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`); `:sds` (Apple Metal GPU, `import SparseDirectSolver`) |
+| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
+| `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
+| `linear_solver` | The default `:auto` delegates to ContinuousTimeSOFFCExa. Standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
-| `formulation` | SOFFC only. `:cost_to_go` (default) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Under `noise_order = 0` the two formulations have the same optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields. |
-| `noise_order` | SOFFC only. `0` (default): the noise maps `G`, `H` are evaluated along the mean. `1` (needs `formulation = :covariance`): expanded to first order around it, so the noise the feedback injects (e.g. `σ·u` with `u - ū = -L (x̂ - x̄)`) enters the moments and the optimiser trades feedback against it; the Kalman gain is then `K = P C' E[HHᵀ]⁻¹` |
+| `formulation` | SOFFC only. `:cost_to_go` (default at order zero) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. For unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
+| `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
-| `kwargs` | Solver-native keywords, passed verbatim to `ContinuousTimeSOFFCExa.solve` and on to MadNLP (e.g. `(; kkt_system=MadNLP.SparseCondensedKKTSystem)`), for anything the generic `solve!` options do not cover; they are applied last, so they override a `solve!` option with the same effect |
+| `kwargs` | Additional Exa and MadNLP options. For reduced SOFFC, `(; hessian=:approx, substeps=counts)` fixes the moment grid with one positive integer per nominal interval. Omit `substeps` for automatic selection. |
 
-Scope: Exa's scheme is `:euler_implicit` (a problem built on another grid is
-re-gridded by `solve!`); no `chol`, `chance_bounds`, or `xref_mean = true`. The initial state is fixed: free (`NaN`)
+With full KKT, `solve!` lets Exa scale moments automatically when it selects
+sweeps. Pass `autoscale=true` when selecting `:sweeps` explicitly. Reduced KKT
+eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
+It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
+including free-time cost-to-go problems. Reduced covariance needs fixed time
+and `hessian=:approx`. For reduced KKT leave `device=nothing` and use
+Float64. The wrapper disables NLP scaling for this method.
+
+Both methods exclude `chol`, `chance_bounds` and `xref_mean = true`. Free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds
 `cmin`/`cmax` and `hessian_approx` are ignored with a warning. A free horizon is
 supported: the reference is traced as `ref(t, tf)` on the horizon variable (`tf`
 is then a reserved parameter name).
-Its backward Riccati for `S` evaluates the flow one node later than the JuMP
+The full KKT backward Riccati for `S` evaluates the flow one node later than the JuMP
 scheme, so SOFFC results agree with JuMP to O(dt); SOOC results agree to solver
 tolerance.
 
-`ExaBackend(b; kw...)` copies `b` with some fields changed.
+`ExaBackend(b; kw...)` copies `b` with some fields changed. Changing the
+noise order selects the new order's default formulation unless you supply
+one explicitly. Order one requires `:covariance`. Entering or leaving reduced
+covariance selects the corresponding default gain policy. Within reduced
+covariance a copy keeps the selected policy unless you override it.
 """
-Base.@kwdef struct ExaBackend <: AbstractBackend
-    linear_solver::Symbol = :auto
-    device::Any = nothing
-    eval_on::Symbol = :auto
-    eltype::Union{Nothing,Type{<:AbstractFloat}} = nothing
-    formulation::Symbol = :cost_to_go
-    noise_order::Int = 0
-    cross_terms::Bool = false
-    kwargs::NamedTuple = (;)
+struct ExaBackend <: AbstractBackend
+    linear_solver::Symbol
+    device::Any
+    eval_on::Symbol
+    eltype::Union{Nothing,Type{<:AbstractFloat}}
+    formulation::Symbol
+    noise_order::Int
+    cross_terms::Bool
+    kwargs::NamedTuple
+    method::Symbol
+    gain_policy::Symbol
+
+    function ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order,
+        cross_terms, kwargs, method, gain_policy)
+        noise_order == 1 && formulation !== :covariance &&
+            throw(ArgumentError("noise_order=1 requires formulation=:covariance"))
+        new(linear_solver, device, eval_on, eltype, formulation, noise_order,
+            cross_terms, kwargs, method, gain_policy)
+    end
 end
+_exa_formulation(noise_order) = noise_order == 1 ? :covariance : :cost_to_go
+_exa_default_policy(method, formulation, kwargs) =
+    get(kwargs, :method, method) === :reduced_kkt && formulation === :covariance ? :eliminated : :explicit
+ExaBackend(; method=:full_kkt, linear_solver=:auto, device=nothing, eval_on=:auto,
+    eltype=nothing, noise_order=0, formulation=_exa_formulation(noise_order),
+    cross_terms=false, kwargs=(;),
+    gain_policy=_exa_default_policy(method, formulation, kwargs)) =
+    ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
+        kwargs, method, gain_policy)
+ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs) =
+    ExaBackend(; linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, false, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
-ExaBackend(b::ExaBackend; kw...) =
+function ExaBackend(b::ExaBackend; method=b.method, noise_order=b.noise_order, kwargs=b.kwargs,
+    formulation=(noise_order == b.noise_order ? b.formulation : _exa_formulation(noise_order)), kw...)
+    # Preserve the selected policy within reduced covariance. Recompute the
+    # default when entering or leaving it, including through a noise-order change.
+    previous = _exa_default_policy(b.method, b.formulation, b.kwargs)
+    default = _exa_default_policy(method, formulation, kwargs)
+    policy = previous == default ? b.gain_policy : default
     ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
-        formulation=b.formulation, noise_order=b.noise_order, cross_terms=b.cross_terms, kwargs=b.kwargs, kw...)
+        formulation, noise_order, cross_terms=b.cross_terms, kwargs, method, gain_policy=policy, kw...)
+end
 
 # Error of a solve with a backend whose package extension is not loaded (the
 # `_solve_*!` fallbacks, solvers.jl)
@@ -184,10 +227,14 @@ end
     _discretization(backend) -> Symbol
 
 Time discretization a backend solves on: `b.discretization` for `JuMPBackend`,
-Exa's implicit Euler scheme for `ExaBackend`.
+Exa uses midpoint for reduced KKT and implicit Euler otherwise.
 """
 _discretization(b::JuMPBackend) = b.discretization
-_discretization(::ExaBackend) = :euler_implicit
+_exa_method(b::ExaBackend) = get(b.kwargs, :method, b.method)
+_exa_policy(b::ExaBackend) = get(b.kwargs, :gain_policy, b.gain_policy)
+_discretization(b::ExaBackend) = _exa_method(b) === :reduced_kkt ? :implicit_midpoint : :euler_implicit
+_default_autoscale(::AbstractBackend) = false
+_default_autoscale(::ExaBackend) = :auto
 _discretization(::AbstractBackend) = :euler_implicit
 
 """

@@ -32,7 +32,10 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            interpolation. A spline through gains that jump
                            between nodes (e.g. K right after t = 0 with very
                            precise sensors) can overshoot to unstable values.
-                           Collocation keeps `itp_type`.
+                           Collocation keeps `itp_type`. Reduced Exa always
+                           samples x, u and L from `sol.nlp` and uses the
+                           default split-step SDE integrator. Forcing the
+                           discretization selects linear interpolation for K.
 - `fix_bounds`           : if `true`, clamp the true physical state `x` to
                            `[xmin, xmax]` and the control `u` to `[umin, umax]`
                            during simulation (`:state` / `:control`: only one).
@@ -105,29 +108,31 @@ function simulate!(traj::Traj, soffc::Soffc;
     Nsim = length(ts)
     adaptive && @warn "simulate!: `adaptive = true` is deprecated and ignored; using fixed-step integration with `dt = $dt_sim`. Pass a smaller `dt` if finer resolution is needed." maxlog = 1
 
-    x̄_nom = @view sol.x[1:nx, :]
-    ū_nom = sol.u
-
-    # ---- Pre-evaluated grid tables (thread-safe, evaluated once) ----------------
-    # States use `itp_type`; the step inputs ū, K, L follow the NLP scheme when
-    # force_discretization (see _input_itp).
+    # Reduced Exa solutions own the control midpoints and one-sided gains.
+    # Sampling the node table again would smooth jumps and lose substeps.
     in_type, in_data = _input_itp(soffc.discretization, force_discretization, itp_type)
-    x̄_itp = create_interp(sol.t, x̄_nom; type=itp_type)
-    ū_itp = create_interp(sol.t, in_data(ū_nom); type=in_type)
     K_itp = create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.K), nx * ny, :)); type=in_type)
-    L_itp = ff_control ? nothing :
-            create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.L), nu * nx, :)); type=in_type)
+    K_at_ts = [reshape(get_interp(K_itp, t), nx, ny) for t in ts]
+    if isnothing(sol.nlp)
+        x̄_itp = create_interp(sol.t, @view(sol.x[1:nx, :]); type=itp_type)
+        ū_itp = create_interp(sol.t, in_data(sol.u); type=in_type)
+        L_itp = ff_control ? nothing :
+                create_interp(sol.t, in_data(reshape(reduce(hcat, lqg.L), nu * nx, :)); type=in_type)
+        x̄_at_ts = [get_interp(x̄_itp, t) for t in ts]
+        ū_at_ts = [get_interp(ū_itp, t) for t in ts]
+        L_at_ts = ff_control ? [zeros(nu, nx) for _ in ts] :
+                  [reshape(get_interp(L_itp, t), nu, nx) for t in ts]
+    else
+        x̄_at_ts = map(sol.nlp.x, ts)
+        ū_at_ts = map(sol.nlp.u, ts)
+        L_at_ts = ff_control ? [zeros(nu, nx) for _ in ts] : map(sol.nlp.L, ts)
+    end
 
     par_array = get_par_array(par)
     # true plant (dynamics, process noise, sensors): par, or par updated with sim_par;
     # the controller (policy, K, estimator's internal model) always uses par
     par_plant = isnothing(sim_par) ? par_array : get_par_array(update_par(par; sim_par...))
 
-    x̄_at_ts = [get_interp(x̄_itp, ts[k]) for k in 1:Nsim]
-    ū_at_ts = [get_interp(ū_itp, ts[k]) for k in 1:Nsim]
-    K_at_ts = [reshape(get_interp(K_itp, ts[k]), nx, ny) for k in 1:Nsim]
-    L_at_ts = ff_control ? [zeros(nu, nx) for _ in 1:Nsim] :
-              [reshape(get_interp(L_itp, ts[k]), nu, nx) for k in 1:Nsim]
     xr_at_ts = [_xr(fun, ref, x̄_at_ts[k], ts[k], T) for k in 1:Nsim]
     xr = reduce(hcat, xr_at_ts)
 
@@ -394,10 +399,15 @@ function simulate!(traj::Traj, sooc::Sooc;
     adaptive && @warn "simulate!: `adaptive = true` is deprecated and ignored; using fixed-step integration with `dt = $dt_sim`. Pass a smaller `dt` if finer resolution is needed." maxlog = 1
 
     # ---- Pre-evaluated grid tables (thread-safe, evaluated once) ----------------
-    # ū follows the NLP scheme when force_discretization (see _input_itp)
-    in_type, in_data = _input_itp(sooc.discretization, force_discretization, itp_type)
-    ū_itp = create_interp(sol.t, in_data(sol.u); type=in_type)
-    x̄_itp = create_interp(sol.t, sol.x; type=itp_type)
+    if isnothing(sol.nlp)
+        in_type, in_data = _input_itp(sooc.discretization, force_discretization, itp_type)
+        ū_itp = create_interp(sol.t, in_data(sol.u); type=in_type)
+        x̄_itp = create_interp(sol.t, sol.x; type=itp_type)
+        ū = [get_interp(ū_itp,t) for t in ts]
+        x̄ = [get_interp(x̄_itp,t) for t in ts]
+    else
+        ū, x̄ = map(sol.nlp.u,ts), map(sol.nlp.x,ts)
+    end
 
     par_array = get_par_array(par)
 
@@ -408,8 +418,8 @@ function simulate!(traj::Traj, sooc::Sooc;
     fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
     fix_x = clamp_state ? x -> clamp.(x, xmin, xmax) : identity
 
-    u_at_ts = [fix_u(get_interp(ū_itp, ts[k])) for k in 1:Nsim]
-    xr_at_ts = [_xr(fun, ref, get_interp(x̄_itp, ts[k]), ts[k], T) for k in 1:Nsim]
+    u_at_ts = map(fix_u,ū)
+    xr_at_ts = [_xr(fun, ref, x̄[k], ts[k], T) for k in 1:Nsim]
     xr = reduce(hcat, xr_at_ts)
 
     # ---- Drift and diffusion (state x only, no filter) --------------------------
@@ -549,8 +559,11 @@ function simulate!(traj::Traj, det::Det;
     Nsim = length(ts)
     par_array = get_par_array(ocp.par)
 
-    ū_itp = let itp = create_interp(sol.t, sol.u; type=itp_type)
+    ū_itp = if isnothing(sol.nlp)
+        itp = create_interp(sol.t, sol.u; type=itp_type)
         s -> get_interp(itp, s)
+    else
+        sol.nlp.u
     end
     xmin, xmax = vcat(smin, ξmin), vcat(smax, ξmax)
     fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
@@ -604,7 +617,7 @@ function _input_itp(disc::Symbol, force::Bool, itp_type::Symbol)
     force || return itp_type, identity
     disc == :euler_implicit && return :hold_right, M -> (M = copy(M); M[:, 1] .= M[:, 2]; M)
     disc == :euler && return :hold_left, identity
-    disc == :trapz && return :linear, identity
+    disc in (:trapz, :implicit_midpoint) && return :linear, identity
     return itp_type, identity
 end
 

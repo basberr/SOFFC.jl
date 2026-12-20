@@ -1,6 +1,6 @@
 name = "DiscreteTimeSOFFC"
 uuid = "993fe976-0782-4418-af43-f93b519b4374"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Bastien Berret"]
 
 [deps]

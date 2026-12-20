@@ -44,7 +44,11 @@ end
     Hc(x, t) = reshape([0.02 + 0 * x[1]], 1, 1)
     mk(G, H, o) = SOFFCProblem(data, f, G, g, H, l, phi; formulation=:covariance, noise_order=o)
 
-    @test_throws ArgumentError SOFFCProblem(data, f, Gm, g, Hm, l, phi; noise_order=1)
+    @test SOFFCProblem(data, f, Gm, g, Hm, l, phi).formulation === :cost_to_go
+    auto = SOFFCProblem(data, f, Gm, g, Hm, l, phi; noise_order=1)
+    @test CTC._same_problem(auto, mk(Gm, Hm, 1))
+    @test_throws ArgumentError SOFFCProblem(data, f, Gm, g, Hm, l, phi;
+        noise_order=1, formulation=:cost_to_go)
     @test_throws ArgumentError SOFFCProblem(data, f, Gm, g, Hm, l, phi;
         formulation=:covariance, noise_order=2)
     @test !CTC._engine_fits(mk(Gm, Hm, 0), Engine(mk(Gm, Hm, 1)))

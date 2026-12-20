@@ -22,20 +22,16 @@ end
 # Steps on a kept form after the tolerance is met (see `_riccati_step!`): each one takes
 # the P/S rows' residual down by about two orders, and two leave it below Newton's.
 const _RIC_POLISH = 2
-# Work space of `_riccati_step!`: one per recurrence (P, S), n x n each, and the real
-# Schur form of the last `L` that was decomposed (`form`: there is one), kept from one
-# step to the next within a stage.
+# Each recurrence keeps its own Schur factors within a stage.
 struct _RicWork
     X::Matrix{Float64}; Xn::Matrix{Float64}; R::Matrix{Float64}; L::Matrix{Float64}
     D::Matrix{Float64}; t1::Matrix{Float64}; t2::Matrix{Float64}; At::Matrix{Float64}
     T::Matrix{Float64}; Tt::Matrix{Float64}; Q::Matrix{Float64}
     Mi::Vector{Float64}; st::Vector{Int}; sz::Vector{Int}
     sw::_SchurWork
-    form::Base.RefValue{Bool}
-    nschur::Base.RefValue{Int}            # Schur forms computed (diagnostics)
 end
 _RicWork(n::Int) = _RicWork((zeros(n, n) for _ in 1:11)..., zeros(2n * (n + 2)), zeros(Int, n),
-    zeros(Int, n), _SchurWork(n), Ref(false), Ref(0))
+    zeros(Int, n), _SchurWork(n))
 
 # R = Z - Xref - dt * (A Z + Z A' - Z Mq Z + Cst); returns norm(R).
 function _ric_res!(W::_RicWork, Z, Xref, dt, A, Mq, Cst)
@@ -49,22 +45,24 @@ function _ric_res!(W::_RicWork, Z, Xref, dt, A, Mq, Cst)
     norm(R)
 end
 
-# The Schur form of L = I/2 - dt (A - X Mq) into the work space; false if it fails.
-function _ric_form!(W::_RicWork, X, dt, A, Mq)
-    L, T, Tt, Q = W.L, W.T, W.Tt, W.Q
+# L = I/2 - dt (A - X Mq) is overwritten with its real Schur form.
+function _ric_schur!(W::_RicWork, X, dt, A, Mq)
+    L = W.L
     n = size(X, 1)
     mul!(L, X, Mq)
     @inbounds for j in 1:n, i in 1:n
         L[i, j] = (i == j ? 0.5 : 0.0) - dt * (A[i, j] - L[i, j])
     end
-    W.form[] = false
-    _schur!(W.sw, L) || return false
+    _schur!(W.sw, L)
+end
+
+function _ric_form!(W::_RicWork, X, dt, A, Mq)
+    _ric_schur!(W, X, dt, A, Mq) || return false
+    L, T, Tt, Q = W.L, W.T, W.Tt, W.Q
     copyto!(T, L)
     transpose!(Tt, L)
     copyto!(Q, W.sw.vs)
-    _small_invs!(W.Mi, T, false, W.st, W.sz) || return false
-    W.nschur[] += 1
-    W.form[] = true
+    _small_invs!(W.Mi, T, false, W.st, W.sz)
 end
 
 # D solves L D + D L' + R = 0 for the L of the kept Schur form (R symmetric).
@@ -95,6 +93,21 @@ function _ric_try!(W::_RicWork, alpha, Xref, dt, A, Mq, Cst)
     _ric_res!(W, Xn, Xref, dt, A, Mq, Cst)
 end
 
+function _ric_backtrack!(W::_RicWork, nR, Xref, dt, A, Mq, Cst)
+    alpha = 1.0
+    for _ in 1:25
+        nn = _ric_try!(W, alpha, Xref, dt, A, Mq, Cst)
+        if isfinite(nn) && nn < nR
+            copyto!(W.X, W.Xn)
+            return nn
+        end
+        alpha /= 2
+    end
+    # Rejected trials overwrite W.R. Restore the residual at the current X.
+    _ric_res!(W, W.X, Xref, dt, A, Mq, Cst)
+    nothing
+end
+
 """
     _riccati_step!(W, Xref, dt, A, Mq, Cst; rtol, maxit) -> converged
 
@@ -114,7 +127,6 @@ iteration and LAPACK's scaled triangular solve runs from the start.
 """
 function _riccati_step!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float64=1e-11, maxit::Int=60)
     _riccati_kept!(W, Xref, dt, A, Mq, Cst; rtol=rtol, maxit=maxit) && return true
-    W.form[] = false
     _riccati_newton!(W, Xref, dt, A, Mq, Cst; rtol=rtol, maxit=maxit)
 end
 
@@ -123,15 +135,13 @@ function _riccati_kept!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float6
     copyto!(X, Xref)
     tol = rtol * max(1.0, norm(Xref))
     nR = _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-    # every stage starts with its own form: Newton's first step from Xref is what
-    # picks the root next to it (see `_riccati_step!`)
     fresh = true
     it = 0
     while it < maxit
         if nR <= tol
             # steps on a kept form stop just under the tolerance, where Newton's last one
             # lands far below it: a few more, as long as each halves the residual
-            if !fresh && W.form[]
+            if !fresh
                 for _ in 1:_RIC_POLISH
                     _ric_dir!(W) || break
                     nn = _ric_try!(W, 1.0, Xref, dt, A, Mq, Cst)
@@ -164,21 +174,9 @@ function _riccati_kept!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float6
             end
             continue
         end
-        # Newton's step, backtracking on the residual
-        alpha, moved = 1.0, false
-        for _ in 1:25
-            nn = _ric_try!(W, alpha, Xref, dt, A, Mq, Cst)
-            if isfinite(nn) && nn < nR
-                copyto!(X, Xn)
-                nR, moved = nn, true
-                break
-            end
-            alpha /= 2
-        end
-        if !moved
-            _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-            break
-        end
+        nn = _ric_backtrack!(W, nR, Xref, dt, A, Mq, Cst)
+        isnothing(nn) && break
+        nR = nn
         fresh = false
     end
     nR <= tol
@@ -188,19 +186,14 @@ end
 # triangular Sylvester solve for the Newton correction.  What `_riccati_step!` falls
 # back to.
 function _riccati_newton!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Float64=1e-11, maxit::Int=60)
-    X, Xn, R, L, D, t1 = W.X, W.Xn, W.R, W.L, W.D, W.t1
-    n = size(X, 1)
+    X, R, L, D, t1 = W.X, W.R, W.L, W.D, W.t1
     copyto!(X, Xref)
     tol = rtol * max(1.0, norm(Xref))
     nR = _ric_res!(W, X, Xref, dt, A, Mq, Cst)
     for _ in 1:maxit
         nR <= tol && return true
-        mul!(L, X, Mq)                                # L = I/2 - dt (A - X Mq)
-        @inbounds for j in 1:n, i in 1:n
-            L[i, j] = (i == j ? 0.5 : 0.0) - dt * (A[i, j] - L[i, j])
-        end
         ok = try
-            _schur!(W.sw, L) || error("no Schur form")        # L = Q T Q', T in L
+            _ric_schur!(W, X, dt, A, Mq) || return false
             T, Q = L, W.sw.vs
             mul!(t1, transpose(Q), R)
             mul!(D, t1, Q)
@@ -215,26 +208,9 @@ function _riccati_newton!(W::_RicWork, Xref, dt::Float64, A, Mq, Cst; rtol::Floa
             false
         end
         (ok && all(isfinite, D)) || return false
-        alpha, moved = 1.0, false
-        for _ in 1:25
-            @inbounds @simd for i in eachindex(Xn); Xn[i] = X[i] + alpha * D[i]; end
-            @inbounds for j in 1:n, i in 1:j-1
-                m = (Xn[i, j] + Xn[j, i]) / 2
-                Xn[i, j] = m; Xn[j, i] = m
-            end
-            # the residual of Xn lands in W.R; on a rejected trial it is recomputed below
-            nn = _ric_res!(W, Xn, Xref, dt, A, Mq, Cst)
-            if isfinite(nn) && nn < nR
-                copyto!(X, Xn)
-                nR, moved = nn, true
-                break
-            end
-            alpha /= 2
-        end
-        if !moved
-            _ric_res!(W, X, Xref, dt, A, Mq, Cst)
-            break
-        end
+        nn = _ric_backtrack!(W, nR, Xref, dt, A, Mq, Cst)
+        isnothing(nn) && break
+        nR = nn
     end
     nR <= tol
 end
@@ -281,13 +257,16 @@ function complete_guess(prob::AbstractOptimalControlProblem, x, u;
     X = _spread(x, nx, N, "x")
     U = _spread(u, nu, M, "u")
     _hasP(prob) || return (x=X, u=U, P=zeros(0, 0), S=zeros(0, 0))
-    P, S, fell_back = _complete_moments(prob, X, U, fill(nominal_step(d), M), d.params,
-        Matrix(float.(d.P0)), d.T; rtol=rtol, maxit=maxit, safety=safety, project=project)
+    stage = _stage_code(prob)
+    dts = fill(nominal_step(d), M)
+    nodes = _covariance(prob) ? Vector{NamedTuple}(undef, M) : nothing
+    P, S, fell_back = _complete_moments(prob, X, U, dts, d.params,
+        Matrix(float.(d.P0)), d.T; rtol, maxit, safety, project, stage, nodes)
     fell_back == 0 || @warn("complete_guess: Newton did not reach its tolerance on " *
                             "$fell_back step(s), which fell back to the " *
                             "substepped flow.  Check the residual at the guess.")
     if _covariance(prob)
-        feedback = _feedback_roll(prob, X, U, P, S, fill(nominal_step(d), M), d.params)
+        feedback = _feedback_roll(prob, X, U, P, S, dts, d.params; stage, nodes)
         return (; x=X, u=U, P, Σ=feedback.Σ, L=.-feedback.L)   # public sign: u = ū - L (x̂ - x̄)
     end
     (x=copy(X), u=copy(U), P=P, S=S)
@@ -302,12 +281,13 @@ The second moments that satisfy the flow rows at the mean trajectory `(X, U)`:
 `tN`) by the control Riccati.  Stage `t` takes the step `dts[t]`, its node at time
 `t * dts[t]`, with parameters `p`.  `fell_back` counts the steps where Newton
 stalled and the substepped flow was used.  What `complete_guess` and the
-structural restoration (restoration.jl) share.
+structural restoration (restoration.jl) share. When supplied, `nodes` retains
+the physical coefficients for feedback and lift recovery on this trajectory.
 """
 function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0, tN;
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false,
-    Qs::Union{Nothing,Vector{Matrix{Float64}}}=nothing, lin=nothing, regulator=_hasW(prob),
-    cross::Bool=regulator && _cross_terms(prob))
+    lin=nothing, nodes=nothing, regulator=_hasW(prob),
+    cross::Bool=regulator && _cross_terms(prob), stage=_stage_code(prob))
     d = prob.data
     nx, np, N = d.nx, _np(d.nx), d.N
     M = N - 1
@@ -321,40 +301,33 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
 
     # One linearisation per stage, at the node the flow rows read.  The stages are
     # independent, so they run on all threads (the problem's functions are pure).
-    As = Vector{Matrix{Float64}}(undef, M)
-    GGs = Vector{Matrix{Float64}}(undef, M)
-    CWs = Vector{Matrix{Float64}}(undef, M)
-    BRs = Vector{Matrix{Float64}}(undef, M)
-    # `Qs` given: the state weights already known (`_stage_Q`, from the generated code)
-    Qgiven = Qs !== nothing
-    Qv = Qgiven ? Qs : Vector{Matrix{Float64}}(undef, M)
-    zz = zeros(nx, nx)
-    # `lin` given: the whole linearisation already known (`_stage_lin`)
-    if lin !== nothing
-        As, GGs, CWs, BRs = lin.As, lin.GGs, lin.CWs, lin.BRs
-        regulator && (Qv = lin.Qs)
+    if lin === nothing
+        As, GGs, CWs, BRs, Qv = ntuple(_ -> Vector{Matrix{Float64}}(undef, M), 5)
+    else
+        (cross || nodes !== nothing) && error("physical stage coefficients required")
+        As, GGs, CWs, BRs, Qv = lin.As, lin.GGs, lin.CWs, lin.BRs, lin.Qs
     end
-    # With a cross weight N the control Riccati is the plain one in A - B R^-1 N' and
-    # Q - N R^-1 N' (`cross`: look for N; where it is zero, A and Q are kept as they are).
-    cross && (lin !== nothing || Qgiven) &&
-        error("_complete_moments: a cross weight needs the native linearisation and Q from `l`")
+    zz = zeros(nx, nx)
+    # With a cross weight, use A − B R⁻¹ Nᵀ and Q − N R⁻¹ Nᵀ in the control Riccati.
     ARs = cross ? Vector{Matrix{Float64}}(undef, M) : As
     lin === nothing && Threads.@threads :dynamic for t in 1:M
         xt, ut = X[:, t+1], U[:, t]
-        _, A, B, Gm, C0, W0, R0 = _init_node(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t]))
-        As[t] = A
-        GGs[t] = Gm * transpose(Gm)
-        CWs[t] = hasW ? transpose(C0) * W0 * C0 : zz
+        node = _init_node(prob, xt, ut, t * dts[t],
+            _stage_params(prob.data, p, dts[t]), stage)
+        nodes === nothing || (nodes[t] = node)
+        As[t] = node.A
+        GGs[t] = node.G * transpose(node.G)
+        CWs[t] = hasW ? transpose(node.C) * node.W * node.C : zz
         if regulator
-            Qgiven || (Qv[t] = _weight_Q(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t])))
-            BRs[t] = B * R0 * transpose(B)
+            Qv[t] = node.Q
+            BRs[t] = node.B * node.Ri * transpose(node.B)
             if cross
-                Nt = _weight_N(prob, xt, ut, t * dts[t], _stage_params(prob.data, p, dts[t]))
+                Nt = node.N
                 if iszero(Nt)
-                    ARs[t] = A
+                    ARs[t] = node.A
                 else
-                    RNt = R0 * transpose(Nt)
-                    ARs[t] = A - B * RNt
+                    RNt = node.Ri * transpose(Nt)
+                    ARs[t] = node.A - node.B * RNt
                     Qv[t] = Qv[t] - Nt * RNt
                 end
             end
@@ -393,7 +366,7 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
     if regulator
         # The terminal weight at the trajectory's own x_N, which is what the tail asks.
         WS = _RicWork(nx)
-        St = Matrix{Float64}(_qf_at(prob, X[:, N], tN, p))
+        St = _qf_at(prob, X[:, N], tN, p, stage.weights)
         S[:, N] = pack_vech(St)
         for t in M:-1:1
             A, BRB, Qm, dt = ARs[t], BRs[t], Qv[t], dts[t]
@@ -424,7 +397,7 @@ mean rows impose, `x_{t+1} - dt*f(x_{t+1}, u_t) - x_t = 0`, one small Newton
 solve (Jacobian `I - dt*A`) per step.  `dt` is a number, or one step per stage.
 """
 function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
-    p=prob.data.params, x0=prob.data.x0)
+    p=prob.data.params, x0=prob.data.x0, lift=_lift_code(prob))
     d = prob.data
     nx, N = d.nx, d.N
     X = Matrix{Float64}(undef, nx, N)
@@ -435,7 +408,7 @@ function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
         u, xp = U[:, t], X[:, t]
         z, ok = copy(xp), false
         for _ in 1:maxit
-            _, xd, A = _lift_mean(prob, z, u, t * h, _stage_params(d, p, h))
+            _, xd, A = _lift_mean(prob, z, u, t * h, _stage_params(d, p, h), lift)
             r = z .- h .* xd .- xp
             if norm(r, Inf) <= rtol * max(1.0, norm(z, Inf))
                 ok = true
@@ -479,23 +452,23 @@ complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
 # Works in the NLP's sign, u = ū + L (x̂ - x̄) (closed loop A + B L): the public gain
 # (`Solution.L`, `feedback_gain_cov`, `L_guess`) is its negative.
 # lyap(D, V) solves D*Σ + Σ*D' + V = 0.
-function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, cross::Bool=_cross_terms(prob),
-    propagate_covariance::Bool=true)
+function _feedback_roll(prob, X, U, P, S, dts, p; L=nothing, nodes=nothing, cross::Bool=_cross_terms(prob),
+    propagate_covariance::Bool=true, stage=_stage_code(prob))
     nx, nu, M = prob.data.nx, prob.data.nu, length(dts)
     gain = L === nothing ? zeros(nu, nx, M) : L
     Σ = propagate_covariance ? zeros(_np(nx), M + 1) : zeros(0, 0)
     prev = zeros(nx, nx)
     for k in 1:M
         h = dts[k]
-        _, A, B, _, C, W, Ri = _init_node(prob, X[:, k+1], U[:, k],
-            k * h, _stage_params(prob.data, p, h))
+        node = nodes === nothing ? _init_node(prob, X[:, k+1], U[:, k],
+            k * h, _stage_params(prob.data, p, h), stage) : nodes[k]
+        (; A, B, C, W, Ri) = node
         Lk = view(gain, :, :, k)
         if L === nothing
             # the Riccati gain -R^-1 (B'S + N'), N the cross weight
             Lk .= -Ri * B' * unpack_P(S[:, k], nx)
             if cross
-                Nk = _weight_N(prob, X[:, k+1], U[:, k], k * h, _stage_params(prob.data, p, h))
-                iszero(Nk) || (Lk .-= Ri * transpose(Nk))
+                iszero(node.N) || (Lk .-= Ri * transpose(node.N))
             end
         end
         if propagate_covariance
@@ -541,7 +514,8 @@ function _guess_from(e::Engine, g)
         elseif hasproperty(g, :S) && !isempty(g.S) && hasproperty(g, :P) && !isempty(g.P)
             h = g isa Solution ? g.tf / e.M : nominal_step(e.prob.data)
             p = g isa Solution ? g.params : params(e)
-            f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p)
+            f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p;
+                stage=_stage_code(e.prob, e.code.trace_key))
             return merge(nt, (Σ_guess=f.Σ, L_guess=.-f.L))   # public sign
         end
         return nt

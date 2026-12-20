@@ -47,9 +47,10 @@ end
     mktempdir() do dir
         code = build_node_code(prob; cache_dir=dir)
         @test build_node_code(prob; cache_dir=dir) === code
-        delete!(CT._SESSION_CODE, (CT.compute_cache_key(prob), :rgf))
+        @test pop!(CT._SESSION_CODE, (CT.compute_cache_key(prob), :rgf, Float64)) === code
         @test isfile(CT.cache_filepath(prob; cache_dir=dir))
         cached = build_node_code(prob; cache_dir=dir)
+        @test cached !== code && cached.times.defining == code.times.defining
         moved = make_prob("another_problem_name", (a=5.0, b=10.0))
         @test Engine(moved; code=cached).code === cached
         @test_throws ErrorException Engine(make_prob("reordered", (b=2.0, a=1.0)); code=cached)

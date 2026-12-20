@@ -92,7 +92,11 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
     e.model_backend === e.backend ? "" : " model=" * string(e.model_backend), ")")
 
 """
-    Engine(prob; backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+    Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
+
+For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
+CPU engine. Pass the same method to [`solve`](@ref) when reusing the engine.
+The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary
 data and the kernel parameter vector.  Traces the node code unless handed one.
@@ -110,11 +114,15 @@ A supplied `code` must match the problem's traced maps, dimensions, clock layout
 and parameter names in order. The horizon grid, boundary values, boxes and
 numerical parameter values may differ.
 """
-function Engine(prob::AbstractOptimalControlProblem;
+function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, gain_policy=nothing,
     code::Union{Nothing,NodeCode}=nothing,
     verbose::Bool=false, backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
+    method === :reduced_kkt && return _reduced_engine(prob;gain_policy,code,verbose,backend,eval_on,
+        codegen,eltype,use_cache,cache_dir)
+    isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
+    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
     d = prob.data
     _check_initial_state_box(d.x0, d.x_lb, d.x_ub)
     M = d.N - 1
@@ -155,7 +163,7 @@ function Engine(prob::AbstractOptimalControlProblem;
 
     nx, nu, np = d.nx, d.nu, _np(d.nx)
     hasP, hasW = _hasP(prob), _hasW(prob)
-    qc = hasW ? _qf_const(prob) : nothing      # nothing = S_N is a variable
+    qc = cd.fixed_Qf
     # A NodeCode bakes in the problem's shape; reusing it on another shape reads
     # the wrong slots or integrates the wrong horizon, silently.
     cd.kind === kind_of(prob) ||
@@ -197,7 +205,14 @@ function Engine(prob::AbstractOptimalControlProblem;
 
     x0c = Vector{T}(d.x0)
     p0c = hasP ? Vector{T}(pack_vech(float.(d.P0))) : T[]
-    sTc = _covariance(prob) ? zeros(T, np) : hasW ? Vector{T}(pack_vech(qc === nothing ? _qf_at(prob, d.x0) : qc)) : T[]
+    sTc = if _covariance(prob)
+        zeros(T, np)
+    elseif hasW
+        initial = isnothing(qc) ? _qf_at(prob, d.x0, d.T, d.params, _weight_code(prob, cd.trace_key)) : qc
+        Vector{T}(pack_vech(initial))
+    else
+        T[]
+    end
     x0d, p0d, sTd = _to_backend(backend, x0c), _to_backend(backend, p0c),
                     _to_backend(backend, sTc)
     nsc = (hasP ? np : 0) + (hasW ? np : 0)       # the scales, initialised to 1
@@ -307,7 +322,7 @@ See also [`params`](@ref), [`resolve!`](@ref).
 """
 update_params!(e::Engine; kw...) = _update_params!(e, e.x0c, kw)
 
-function _update_params!(e::Engine{T}, x0, kw) where {T}
+function _update_params!(e::Engine{T}, x0, kw, prob=e.prob) where {T}
     d = e.prob.data
     _npar(d) == 0 && error(
         "this problem declares no parameters; add `params = (...)` to ProblemData " *
@@ -320,7 +335,7 @@ function _update_params!(e::Engine{T}, x0, kw) where {T}
         v = Base.setindex(v, T(val), 2 + i)
     end
     p = NamedTuple{ks}(ntuple(i -> Float64(v[2+i]), length(ks)))
-    _check_observation(e.prob, Float64.(x0), 0.0, _pnum(d, p))
+    _check_observation(prob, Float64.(x0), 0.0, _pnum(d, p))
     e.par[] = v
     e
 end
@@ -332,12 +347,14 @@ Overwrite the initial condition, with nothing rebuilt: `x0` and `P0` are data
 read by the residual, not generated code.  The model's start values are not
 touched; see `resolve!`.
 """
-function update_boundary!(e::Engine{T}; x0=nothing, P0=nothing) where {T}
+update_boundary!(e::Engine; x0=nothing, P0=nothing) = _update_boundary!(e,e.prob,x0,P0)
+
+function _update_boundary!(e::Engine{T}, prob, x0, P0) where {T}
     x = if x0 !== nothing
         v = collect(float.(x0))
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
         _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
-        _check_observation(e.prob, v, 0.0, _pnum(e.prob.data, params(e)))
+        _check_observation(prob, v, 0.0, _pnum(prob.data, params(e)))
         Vector{T}(v)
     end
     p = if P0 !== nothing
@@ -375,8 +392,10 @@ end
     resolve!(engine; warm = true, warm_barrier = true, x0 = nothing, check_psd = true,
              check_weights = true) -> Solution
 
-Solve again with NOTHING rebuilt: same ExaModel, same MadNLP solver, only
-different numbers (after `update_params!`, `update_boundary!` or `set_scales!`).
+Solve again with the same ExaModel and MadNLP solver after `update_params!`
+or `update_boundary!`. Reduced KKT rechecks automatic moment subdivisions
+when the data change and resizes moment storage if needed. A change of
+scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
 `warm = true` restarts at the previous solution; `x0` is a full primal start of
 length `nvar` (not the initial state -- that is `update_boundary!`).
 
@@ -392,6 +411,12 @@ MadNLP's counters are reset first, so every call gets the full `max_iter` and
 """
 function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
     check_psd::Bool=true, check_weights::Bool=true)
+    _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+end
+
+_prepare_restart!(e::Engine, v) = nothing
+
+function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
     ca = e.cache[]
     ca === nothing && error(
         "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
@@ -407,6 +432,7 @@ function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothin
         copyto!(ca.model.meta.x0, ca.last)
     end
     _check_observation_trajectory(e, ca.model.meta.x0)
+    _prepare_restart!(e, ca.model.meta.x0)
     warmb = warm_barrier && warm && x0 === nothing && ca.last !== nothing
     # A second `solve!` broadcasts the model's full x0 into MadNLP's primal
     # vector, which fails if `MakeParameter` removed the fixed variables (hence
@@ -419,6 +445,18 @@ function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothin
         "Re-run the first `solve` without overriding `fixed_variable_treatment`.")
     _reset_counters!(ca.solver.cnt)
     mu0 = warmb ? _warm_barrier(ca.solver) : nothing
+    r = ca.solver.intermediate_callback
+    if r isa _Restorer
+        r.tried = r.accepted = 0
+        r.last_k = -3  # outside the two-iteration cooldown
+        r.gain_start = nothing
+    end
+    S = _unwrap_ls(ca.solver.kkt.linear_solver)
+    if S isa SweepSolver
+        S.cnt = _SweepCounts()
+        S.dM_last = 0.0
+        S.inner isa BlockTridiagSolver && (S.inner.nfallback = 0)
+    end
     t = @elapsed st = if mu0 === nothing
         Base.invokelatest(MadNLP.solve!, ca.solver)
     else
@@ -509,14 +547,16 @@ function _check_engine_problem(prob, e::Engine)
 end
 
 "Can `e`'s traced code and layout solve `prob`?  (See `_check_engine_problem`.)"
-function _engine_fits(prob, e::Engine)
-    prob === e.prob && return true
-    q = e.prob
+_engine_fits(prob, e::Engine) = _same_problem(prob, e.prob)
+function _same_problem(prob, q)
+    prob === q && return true
     a, b = prob.data, q.data
     _covariance(prob) == _covariance(q) || return false
     _noise1(prob) == _noise1(q) || return false
+    _cross_terms(prob) == _cross_terms(q) || return false
     same_fns = typeof(prob) == typeof(q) &&
-        all(f -> f in (:data, :formulation, :noise_order) || _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
+        all(f -> f in (:data, :formulation, :noise_order, :cross_terms) ||
+                 _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
     same_field(f) = f in (:x0, :P0, :params) || isequal(getfield(a, f), getfield(b, f)) ||
                     (a.Qf isa Function && f === :Qf && _same_fn(a.Qf, b.Qf))
     same_data = all(same_field, fieldnames(ProblemData)) &&

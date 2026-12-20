@@ -325,12 +325,9 @@ function fix_psd_cols(M::AbstractMatrix{T}, epsilon::T=T(1e-8)) where {T<:Real}
     return out
 end
 
-# JuMP.NonlinearExpr has no Base.copy method, which breaks SparseArrays'
-# sparse-transpose materialization when transposing folded parameter expressions.
-# Because NonlinearExpr is not mutated in place once built, returning the expression itself is safe.
-# DiscreteTimeSOFFC defines the same identity with a different signature (any variable
-# type), so loading both packages does not overwrite a method: keep the two signatures distinct.
-# TODO: remove this type piracy
+# Sparse transposes copy folded JuMP parameter expressions. These nonlinear
+# expressions are never mutated. Keep this signature distinct from the one
+# in DiscreteTimeSOFFC to avoid overwriting a method during precompilation.
 Base.copy(e::JuMP.NonlinearExpr) = e
 
 
@@ -497,7 +494,7 @@ time grid `ti`.
 function interp(t, x, ti; type::Symbol=:cubicspline)
     itp_ctor = _itp_type(type)
 
-    if isa(x, AbstractArray) && ndims(x) == 2 # 2-D Array case
+    if x isa AbstractMatrix
         N = length(ti)
         rows = size(x, 1)
         result = zeros(rows, N)
@@ -509,7 +506,7 @@ function interp(t, x, ti; type::Symbol=:cubicspline)
         end
         return result
 
-    elseif isa(x, AbstractArray) && ndims(x) == 3 # 3-D Array case
+    elseif x isa AbstractArray{<:Any,3}
         rows, cols, _ = size(x)
         N = length(ti)
         result = zeros(rows, cols, N)
@@ -518,15 +515,13 @@ function interp(t, x, ti; type::Symbol=:cubicspline)
         end
         return result
 
-    elseif isa(x, Vector{<:AbstractArray}) # Vector of 1-D or 2-D Arrays case
-        if isa(x[1], AbstractVector)
+    elseif x isa Vector{<:AbstractArray}
+        if x[1] isa AbstractVector
             rows = length(x[1])
             x_mat = reshape(reduce(hcat, x), rows, :)
             return interp(t, x_mat, ti; type)
         else
-            rows, cols = size(x[1])
-            x_3d = stack_to_3d(x)
-            return interp(t, x_3d, ti; type)
+            return interp(t, stack_to_3d(x), ti; type)
         end
 
     else
