@@ -105,7 +105,7 @@ This work is inspired by a series of previous works using statistical linearizat
 
 ## Authorship
 
-SOFFC.jl is developed by Bastien Berret with assistance from frontier AI models (such as Claude, Gemini, and ChatGPT). The `DiscreteTimeSOFFC` and `ContinuousTimeSOFFC` packages were initially developed manually, with AI used for code improvements. Note that the `ContinuousTimeSOFFCExa` package was entirely vibe-coded and should be considered experimental.
+SOFFC.jl is developed by Bastien Berret with assistance from frontier AI models (such as Claude Opus 5.5, Gemini Neon, and ChatGPT Astra 6.3). The `DiscreteTimeSOFFC` and `ContinuousTimeSOFFC` packages were initially developed manually, with AI used for code improvements. Note that the `ContinuousTimeSOFFCExa` package was entirely vibe-coded and should be considered experimental.
 
 ## Licence
 
