@@ -56,8 +56,10 @@ JuMPBackend(b::JuMPBackend; kw...) =
 """
     ExaBackend(; method=:full_kkt, gain_policy, linear_solver=:auto,
                device=nothing, eval_on=:auto, eltype=nothing,
-               noise_order=0, formulation=(noise_order == 1 ? :covariance : :cost_to_go),
-               cross_terms=false, kwargs=(;))
+               noise_order=0, formulation,
+               cross_terms=false, chance_bounds=nothing, chance_path=nothing,
+               path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99,
+               kwargs=(;))
 
 Model the NLP with ExaModels and solve it with MadNLP (package `ContinuousTimeSOFFCExa`,
 loaded as an extension: `using ContinuousTimeSOFFCExa` must precede `solve!`). Given to
@@ -72,31 +74,38 @@ backends, as the ExaModels path traces the user functions itself.
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
-| `formulation` | SOFFC only. `:cost_to_go` (default at order zero) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. For unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
+| `formulation` | SOFFC only. `:cost_to_go` (default at order zero without chance constraints) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Without chance constraints, for unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
 | `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
 | `cross_terms` | SOFFC only. Set to `true` to include the mixed state–control cost curvature in the feedback approximation and in `simulate!(...; cost_approx=true)`. Defaults to `false`. The full nominal running cost is always evaluated. |
+| `chance_bounds` | Probability per state and node for the finite state bounds in Settings. |
+| `chance_path` | Scalar or vector of inequalities `g(x,t[,params]) ≤ 0` at each node. Set `path_probability` per component or once for all components. |
+| `chance_terminal` | `InRegion(map, region)` from ContinuousTimeSOFFCExa. One `terminal_probability` applies to the whole interval, disk or rectangle. |
 | `kwargs` | Additional Exa and MadNLP options. For reduced SOFFC, `(; hessian=:approx, substeps=counts)` fixes the moment grid with one positive integer per nominal interval. Omit `substeps` for automatic selection. |
 
 With full KKT, `solve!` lets Exa scale moments automatically when it selects
 sweeps. Pass `autoscale=true` when selecting `:sweeps` explicitly. Reduced KKT
 eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
 It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
-including free-time cost-to-go problems. Reduced covariance needs fixed time
-and `hessian=:approx`. For reduced KKT leave `device=nothing` and use
+including free-time problems. Reduced covariance needs `hessian=:approx`. For reduced KKT leave `device=nothing` and use
 Float64. The wrapper disables NLP scaling for this method.
 
-Both methods exclude `chol`, `chance_bounds` and `xref_mean = true`. Free (`NaN`)
+A state bound probability, path or terminal target selects `:covariance` for Float64 SOFFC with fixed or free time. Use
+`soffc.chance` for the overall status, margins, multipliers and iteration history.
+Det and SOOC ignore the SOFFC chance options. Full KKT chance solves default to
+`:mumps` on CPU and `:cudss` on NVIDIA GPUs.
+
+Both methods exclude `chol` and `xref_mean = true`. Free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds
 `cmin`/`cmax` and `hessian_approx` are ignored with a warning. A free horizon is
 supported: the reference is traced as `ref(t, tf)` on the horizon variable (`tf`
 is then a reserved parameter name).
-The full KKT backward Riccati for `S` evaluates the flow one node later than the JuMP
-scheme, so SOFFC results agree with JuMP to O(dt); SOOC results agree to solver
-tolerance.
+For the same unconstrained cost-to-go problem, the full KKT backward Riccati
+equation evaluates the flow one node later than the JuMP scheme. Expect O(dt)
+differences in the SOFFC results.
 
 `ExaBackend(b; kw...)` copies `b` with some fields changed. Changing the
-noise order selects the new order's default formulation unless you supply
-one explicitly. Order one requires `:covariance`. Entering or leaving reduced
+noise order or switching chance constraints on or off selects the default
+formulation unless you supply one explicitly. Order one requires `:covariance`. Entering or leaving reduced
 covariance selects the corresponding default gain policy. Within reduced
 covariance a copy keeps the selected policy unless you override it.
 """
@@ -111,24 +120,44 @@ struct ExaBackend <: AbstractBackend
     kwargs::NamedTuple
     method::Symbol
     gain_policy::Symbol
+    chance_bounds::Union{Nothing,Float64}
+    chance_path::Any
+    path_probability::Union{Real,AbstractVector,Tuple}
+    chance_terminal::Any
+    terminal_probability::Float64
 
     function ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order,
-        cross_terms, kwargs, method, gain_policy)
+        cross_terms, kwargs, method, gain_policy, chance_bounds=nothing, chance_path=nothing,
+        path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99)
         noise_order == 1 && formulation !== :covariance &&
             throw(ArgumentError("noise_order=1 requires formulation=:covariance"))
+        if _exa_chance(chance_bounds, chance_path, chance_terminal)
+            formulation === :covariance || throw(ArgumentError("chance constraints require formulation=:covariance"))
+            eltype in (nothing, Float64) || throw(ArgumentError("chance constraints require Float64"))
+            isnothing(chance_bounds) || (chance_bounds isa Real && 0.5 < chance_bounds < 1) ||
+                throw(ArgumentError("ExaBackend chance_bounds must be a probability in (0.5, 1)"))
+        end
+        any(k -> haskey(kwargs, k), (:chance_bounds, :chance_path, :chance_terminal, :path_probability, :terminal_probability)) &&
+            throw(ArgumentError("pass chance constraints and probabilities directly to ExaBackend, outside kwargs"))
         new(linear_solver, device, eval_on, eltype, formulation, noise_order,
-            cross_terms, kwargs, method, gain_policy)
+            cross_terms, kwargs, method, gain_policy, chance_bounds, chance_path,
+            path_probability, chance_terminal, terminal_probability)
     end
 end
-_exa_formulation(noise_order) = noise_order == 1 ? :covariance : :cost_to_go
+_exa_chance(bounds, path, terminal) = !(isnothing(bounds) && isnothing(path) && isnothing(terminal))
+_exa_chance(b::ExaBackend) = _exa_chance(b.chance_bounds, b.chance_path, b.chance_terminal)
+_exa_formulation(noise_order, chance) = noise_order == 1 || chance ? :covariance : :cost_to_go
 _exa_default_policy(method, formulation, kwargs) =
     get(kwargs, :method, method) === :reduced_kkt && formulation === :covariance ? :eliminated : :explicit
 ExaBackend(; method=:full_kkt, linear_solver=:auto, device=nothing, eval_on=:auto,
-    eltype=nothing, noise_order=0, formulation=_exa_formulation(noise_order),
+    eltype=nothing, noise_order=0, chance_bounds=nothing, chance_path=nothing,
+    path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99,
+    formulation=_exa_formulation(noise_order, _exa_chance(chance_bounds, chance_path, chance_terminal)),
     cross_terms=false, kwargs=(;),
     gain_policy=_exa_default_policy(method, formulation, kwargs)) =
     ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms,
-        kwargs, method, gain_policy)
+        kwargs, method, gain_policy, chance_bounds, chance_path, path_probability,
+        chance_terminal, terminal_probability)
 ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(; linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, kwargs)
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
@@ -136,14 +165,22 @@ ExaBackend(linear_solver, device, eval_on, formulation, noise_order, kwargs) =
 ExaBackend(linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs) =
     ExaBackend(linear_solver, device, eval_on, nothing, formulation, noise_order, cross_terms, kwargs)
 function ExaBackend(b::ExaBackend; method=b.method, noise_order=b.noise_order, kwargs=b.kwargs,
-    formulation=(noise_order == b.noise_order ? b.formulation : _exa_formulation(noise_order)), kw...)
+    chance_bounds=b.chance_bounds, chance_path=b.chance_path, chance_terminal=b.chance_terminal,
+    formulation=nothing, kw...)
+    chance = _exa_chance(chance_bounds, chance_path, chance_terminal)
+    if isnothing(formulation)
+        formulation = noise_order == b.noise_order && chance == _exa_chance(b) ?
+            b.formulation : _exa_formulation(noise_order, chance)
+    end
     # Preserve the selected policy within reduced covariance. Recompute the
     # default when entering or leaving it, including through a noise-order change.
     previous = _exa_default_policy(b.method, b.formulation, b.kwargs)
     default = _exa_default_policy(method, formulation, kwargs)
     policy = previous == default ? b.gain_policy : default
     ExaBackend(; linear_solver=b.linear_solver, device=b.device, eval_on=b.eval_on, eltype=b.eltype,
-        formulation, noise_order, cross_terms=b.cross_terms, kwargs, method, gain_policy=policy, kw...)
+        formulation, noise_order, cross_terms=b.cross_terms, kwargs, method, gain_policy=policy,
+        chance_bounds, chance_path, chance_terminal, path_probability=b.path_probability,
+        terminal_probability=b.terminal_probability, kw...)
 end
 
 # Error of a solve with a backend whose package extension is not loaded (the
@@ -240,8 +277,8 @@ _discretization(::AbstractBackend) = :euler_implicit
 """
     _chance_bounds(backend) -> Union{Bool,Symbol}
 
-Chance constraints of the SOFFC model: `b.chance_bounds` for `JuMPBackend`,
-none for other backends.
+JuMP bound tightening flag for the model and LQG initialization.
+Exa reads its probabilities directly from `ExaBackend`.
 """
 _chance_bounds(b::JuMPBackend) = b.chance_bounds
 _chance_bounds(::AbstractBackend) = false

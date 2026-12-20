@@ -269,7 +269,7 @@ end
 function policy_gradient!(out,e,w,policy)
     r = w.r
     if !(r.weight isa AbstractMatrix)
-        terminal_pullback!(view(out,first(ranges(e,e.M))),r,policy.terminal)
+        terminal_pullback!(out,e,r,policy.terminal)
     end
     scatter_gradient!(out,e,w.grads)
 end

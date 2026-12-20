@@ -9,7 +9,7 @@ using ContinuousTimeSOFFC: Det, Sooc, Soffc, Ocp, Funcs, ExaBackend,
     DetSolution, SoocSolution,
     _resolve, free_time, get_par_array, update_par, compute_cost!, saveload,
     get_filename, build_iniguess, check_psd, fix_psd_cols,
-    _chance_any, _store_soffc_solution!, SolveOptions, _exa_method, _exa_policy
+    _exa_chance, _store_soffc_solution!, SolveOptions, _exa_method, _exa_policy
 using LinearAlgebra
 
 const MadNLP = ContinuousTimeSOFFC.MadNLP
@@ -260,6 +260,33 @@ function _load_warm(cfg, b::ExaBackend, xg, ug)
     return d.ws
 end
 
+# A map independent of the model parameters may omit the third argument.
+function _event_map(f, data)
+    if isnothing(f) || isnothing(data.params) || applicable(f, data.x0, 0., data.params)
+        return f
+    end
+    return (x, t, p) -> f(x, t)
+end
+
+function _solve_chance(prob, b, opts, autoscale, options)
+    isdefined(CTE, :solve_chance) || throw(ArgumentError("update ContinuousTimeSOFFCExa to use chance constraints"))
+    target = b.chance_terminal
+    if !isnothing(target)
+        target isa CTE.InRegion || throw(ArgumentError("use chance_terminal=InRegion(map, region)"))
+        target = CTE.InRegion(_event_map(target.map, prob.data), target.region)
+    end
+    tol = something(get(options, :tol, opts.tol), 1e-8)
+    # Reduced chance solves pass options straight to MadNLP. Full KKT handles
+    # scaling and barrier initialization in Exa's build_solver.
+    if _exa_method(b) === :reduced_kkt
+        warm = opts.warm_start ? (; CTE._warm_opts(true, nothing, tol)...) : (;)
+    else
+        warm = opts.warm_start ? (; warm_start=true, autoscale) : (; autoscale)
+    end
+    CTE.solve_chance(prob; b.chance_bounds, chance_path=_event_map(b.chance_path, prob.data),
+        b.path_probability, chance_terminal=target, b.terminal_probability, warm..., options..., tol)
+end
+
 function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, warm=nothing, guess...)
     # mu_adaptive: same MadNLP barrier as the JuMP MadNLP path; monotone (the
     # default) is left to Exa, which then applies its own warm-start barrier.
@@ -269,6 +296,12 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
     reduced = method === :reduced_kkt
     extra = Base.structdiff(b.kwargs, (;warm_state=nothing, fast_completion=nothing,
         method=nothing, gain_policy=nothing))
+    chance = prob isa CTE.SOFFCProblem && _exa_chance(b)
+    if !chance
+        # A deterministic or open-loop solve may share the SOFFC backend.
+        extra = Base.structdiff(extra, (;chance_update=nothing, chance_tol=nothing,
+            max_outer=nothing, penalty=nothing, variance_floor=nothing))
+    end
     if reduced
         if get(extra, :nlp_scaling, opts.nlp_scaling)
             @warn "Reduced KKT requires nlp_scaling=false. Disabling NLP scaling." maxlog=1
@@ -279,12 +312,14 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
         policy = prob isa CTE.SOFFCProblem ? _exa_policy(b) : :explicit
         extra = merge(extra, (;gain_policy=policy, nlp_scaling=false))
     end
-    sol = CTE.solve(prob; method, backend=b.device, eval_on=b.eval_on, eltype=b.eltype,
-        linear_solver=b.linear_solver, autoscale=autoscale,
-        max_iter=opts.max_iter, tol=opts.tol, nlp_scaling=opts.nlp_scaling,
-        warm_start=opts.warm_start ? true : nothing,
+    options = (; method, backend=b.device, eval_on=b.eval_on, linear_solver=b.linear_solver,
+        max_iter=opts.max_iter, nlp_scaling=opts.nlp_scaling,
         print_level=opts.print_iter ? MadNLP.INFO : MadNLP.ERROR,
-        (warm === nothing ? (;) : (; warm=warm))..., barrier..., guess..., extra...)
+        barrier..., guess..., extra...)
+    chance && return _solve_chance(prob, b, opts, autoscale, options)
+    sol = CTE.solve(prob; eltype=b.eltype, autoscale, tol=opts.tol,
+        warm_start=opts.warm_start ? true : nothing,
+        (warm === nothing ? (;) : (; warm=warm))..., options...)
     _solved(sol) || @warn "ExaBackend: MadNLP returned status $(sol.status)."
     @info "ExaBackend: $(sol.status) in $(sol.iter) iterations, $(round(sol.time, digits=3)) s, " *
           "objective $(sol.objective)"
@@ -311,6 +346,8 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     prob = _exa_problem(kind, cfg.ocp, cfg.fun, cfg.problem_name;
         x0_fill=ini.x[:,1],
         (kind === :soffc ? (; b.formulation, b.noise_order, b.cross_terms) : (;))...)
+    chance = kind === :soffc && _exa_chance(b)
+    chance && (cfg.engine = nothing)
     d = prob.data
     key = _exa_key(kind, d, cfg.fun, b, opts, autoscale)
     c = cfg.engine
@@ -326,8 +363,11 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
             @info "ExaBackend: structure or solver options changed since the last solve; rebuilding."
         reduced = cfg.discretization === :implicit_midpoint
         u = reduced ? _midpoint_controls(ini) : _to_exa_u(ini.u)
-        ws = _load_warm(cfg, b, ini.x, u)
         guess = _exa_guess(prob, ini, u, reduced)
+        # Rebuild events and check the new initial distribution. The last
+        # inner solver and its duals belong to the previous chance problem.
+        chance && return _exa_solve(prob, b, opts; autoscale, guess...)
+        ws = _load_warm(cfg, b, ini.x, u)
         sol = nothing
         if ws !== nothing
             sol = try
@@ -480,13 +520,19 @@ end
 function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOptions; chol, autoscale)
 
     _check_common(soffc, opts; chol)
-    _chance_any(soffc.chance_bounds) && error("ExaBackend does not support chance_bounds yet.")
-
-    sol = _exa_run!(soffc, :soffc, b, opts; autoscale)
-    _store_exa_soffc!(soffc, sol, _solved(sol) && opts.save_inifile)
+    result = _exa_run!(soffc, :soffc, b, opts; autoscale)
+    if _exa_chance(b)
+        soffc.chance = Base.structdiff(result, (; solution=nothing))
+        _solved(result) || @warn "ExaBackend: chance solve returned $(result.status), violation $(result.violation)"
+        sol = result.solution
+    else
+        sol = result
+    end
+    _store_exa_soffc!(soffc, sol, _solved(result) && opts.save_inifile; result)
+    return nothing
 end
 
-function _store_exa_soffc!(soffc, sol, save)
+function _store_exa_soffc!(soffc, sol, save; result=sol)
     grid = isnothing(sol.nlp) ? nothing : CTE.nominal_grid(sol)
     xopt = sol.x
     uopt = isnothing(grid) ? _from_exa_u(sol.u) : grid.u
@@ -507,11 +553,10 @@ function _store_exa_soffc!(soffc, sol, save)
         gains = _exa_gains(soffc, sol, tsopt, T_val, grid)
         _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
             save, gains, nlp=sol.nlp)
-        save && _save_warm(soffc, sol)
+        save && isnothing(soffc.chance) && _save_warm(soffc, sol)
     end
-    soffc.cost = sol.objective
-    soffc.solved = _solved(sol)
-
+    soffc.cost = result.objective
+    soffc.solved = _solved(result)
     @info "Total cost $(soffc.cost) with direct SOFFC solving (ExaBackend)"
     return nothing
 end

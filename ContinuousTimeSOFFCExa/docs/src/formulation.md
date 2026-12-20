@@ -247,8 +247,23 @@ the lifted drift stays in physical units. Multiplying drift, input,
 observation and running weights by `tf` and both noise amplitudes by
 `sqrt(tf)` scales the Riccati equations and running cost by `tf`.
 The gradient includes this scaling, the physical sampling time, explicit
-dependence on `p.tf` and the terminal weight at `t = tf`. Reduced covariance
-requires fixed time.
+dependence on `p.tf` and the terminal weight at `t = tf`. This applies to
+both covariance gain policies and to both noise orders.
+
+A probability is a node quantity, so it has no integration factor.
+For a path event at phase ``τ``, let ``g=g(x,τT,T)``, ``a=∇_x g``,
+``V=P+Σ`` and ``σ=\sqrt{a^\top V a + ε}``. At fixed state and covariance,
+the duration derivative of its margin is
+
+```math
+D_T(g + κσ) = D_T g + κ (D_T a)^\top V a / σ,
+\qquad D_T = τ\partial_t + \partial_T .
+```
+
+The first term moves the boundary. The second accounts for a change
+in its normal. The covariance adjoints already account for changes in
+``V``. At the endpoint the same separation applies to the target map
+and its state Jacobian, with ``τ=1``.
 
 ### Eliminating unconstrained feedback
 

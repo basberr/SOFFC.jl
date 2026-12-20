@@ -30,7 +30,6 @@ end
 function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, eval_on=:auto,
         codegen=:auto, eltype=nothing, engine=nothing, verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
-    _free_time(p) && _covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     policy = Midpoint.check_gain_policy(p,
         something(gain_policy, Midpoint.default_gain_policy(p,engine)))
     isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&

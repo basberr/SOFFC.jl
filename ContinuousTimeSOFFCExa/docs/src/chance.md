@@ -1,6 +1,6 @@
 # State chance constraints
 
-Use `solve_chance` with a fixed-time `SOFFCProblem` and `formulation=:covariance`. At `noise_order=0`, select this formulation explicitly. At `noise_order=1`, it is automatic. Both KKT methods use Float64.
+Use `solve_chance` with a fixed- or free-time `SOFFCProblem` and `formulation=:covariance`. At `noise_order=0`, select this formulation explicitly. At `noise_order=1`, it is automatic. Both KKT methods use Float64.
 
 Supply at least one of the three options below. This call assumes the first two states of `p` are Cartesian coordinates.
 
@@ -18,15 +18,31 @@ result = solve_chance(p;
 
 If the problem declares parameters, use `position(x,t,params)` and `obstacle(x,t,params)`. Time is in physical units. All probabilities must be strictly between 0.5 and 1. Path and terminal probabilities default to 0.99.
 
+## Free final time
+
+Set `Tmin < Tmax` in `ProblemData` to optimize duration. `T` is the starting
+value. Read `final_time(result.solution)` for the chosen duration. The same
+probability thresholds apply at every trial duration.
+
+The maps receive physical time `t`. A third argument gives access to
+`params.tf`, even when the problem declares no other parameters. At the final
+node `t == params.tf`. To follow a moving target, return hand position
+relative to the target center at time `t` and use a disk centered at the origin.
+Use `t / params.tf` for a path specified by movement phase.
+
+The optimized duration is deterministic. A terminal map can depend on it,
+but the task covariance uses only the state columns of the map Jacobian.
+Both solvers differentiate the map and its state Jacobian with respect to time.
+
 ## State bounds
 
 `chance_bounds=0.95` uses the finite `x_lb` and `x_ub` in `ProblemData`. It requests at least 95% coverage **per state at each node**. With both limits finite, each tail gets 2.5% failure probability. With one finite limit, that tail gets 5%. The original bounds on the mean still apply. The terminal bounds `xf`, `xf_lb` and `xf_ub` constrain only the final mean.
 
 ## Nonlinear path inequalities
 
-`chance_path` returns a scalar or vector of inequalities with feasible side `g(x,t) ≤ 0`. Set `path_probability` to a scalar or one probability per component. Bounds and path inequalities apply at all `N` state nodes, including both endpoints. Both solvers reject a violation at the fixed initial distribution. Increasing `substeps` refines the moment integration without adding constraint checks.
+`chance_path` returns a scalar or vector of inequalities with feasible side `g(x,t) ≤ 0`. Set `path_probability` to a scalar or one probability per component. Bounds and path inequalities apply at all `N` state nodes, including both endpoints. Both solvers reject an infeasible initial event before optimization unless it depends on the free duration through `params.tf`. In that case the event at time zero is also optimized. Increasing `substeps` refines the moment integration without adding constraint checks.
 
-To change an event at the final node, use `ifelse(t >= T - Δt/2, final_value, path_value)` with `Δt = T/(N-1)`. Julia's ternary operator requires a concrete Boolean during symbolic tracing. Both expressions must be defined and the component count must stay fixed.
+To change an event at the final node, use `ifelse(t >= T - Δt/2, final_value, path_value)` with `Δt = T/(N-1)`. For free time, use `T = params.tf` inside the path function. Julia's ternary operator requires a concrete Boolean during symbolic tracing. Both expressions must be defined and the component count must stay fixed.
 
 At each node, let ``\bar x`` be the mean, ``V=P+\Sigma`` the state covariance and ``a=\nabla_x g(\bar x,t)``. For a requested probability ``q``, the solver enforces
 
@@ -46,11 +62,11 @@ Here ``\Phi^{-1}`` is the standard normal quantile and ``\varepsilon`` is `varia
 | `Disk(center, radius)` | Two coordinates. |
 | `Rectangle(lower, upper)` | Two coordinates. Supply opposite corners in increasing order. |
 
-For a reaching task, let the map ``h`` return hand position. The solver approximates its distribution by a Gaussian with mean ``h(\bar x_N)`` and covariance ``J V_N J^\top + \varepsilon I``, where ``J`` is the hand Jacobian at the final mean.
+For a reaching task, let the map ``h`` return hand position at the final time. The solver approximates its distribution by a Gaussian with mean ``h(\bar x_N)`` and covariance ``J V_N J^\top + \varepsilon I``, where ``J`` is the hand Jacobian at the final mean.
 
 For a bounded target, the constraint is ``q-P_{\rm hit}\le 0``. The solver computes the Gaussian probability inside the target analytically for a finite interval and by numerical integration for a disk or rectangle. This accounts for spread even at the center of a disk. A one-sided interval uses the equivalent scalar quantile formula above.
 
-Use maps that Symbolics can differentiate twice. Full KKT needs three derivatives for path inequalities and one-sided intervals. For a nonlinear map, verify the result with samples as in `test/experiments/planar_arm_regions.jl`.
+Use maps that Symbolics can differentiate twice. Full KKT needs three derivatives for path inequalities and one-sided intervals. For a nonlinear map, verify the result with samples as in `test/experiments/planar_arm_regions.jl`. See `test/experiments/planar_arm_duration.jl` for a free-time reach and a comparison with fixed durations.
 
 ## Solver and result
 

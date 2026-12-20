@@ -862,6 +862,7 @@ Container for the Stochastic Optimal Feedback-Feedforward Control problem.
 Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
 matrices with the gains in `soffc.lqg` (`P`, `S`, `Σ`, `K`, `L`).
 The `lqg` field is `nothing` until an initial guess or a solve builds it.
+The `chance` field holds diagnostics for the last Exa chance solve and is `nothing` otherwise.
 """
 mutable struct Soffc{TY<:Real}
     problem_name::String
@@ -879,7 +880,8 @@ mutable struct Soffc{TY<:Real}
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend, ExaBackend)
     discretization::Symbol    # grid the problem is built on (from its backend)
-    chance_bounds::Union{Bool,Symbol}  # of the last solve! (from its backend, see JuMPBackend)
+    chance_bounds::Union{Bool,Symbol}  # JuMP bound tightening
+    chance::Union{Nothing,NamedTuple}  # Exa chance diagnostics from the last solve!
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)
     chol::Bool

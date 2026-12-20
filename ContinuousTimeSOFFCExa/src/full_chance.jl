@@ -1,5 +1,5 @@
 # One scalar event, evaluated at successive full-KKT stages or only at T.
-# The fixed initial distribution is checked separately and has no NLP row.
+# Only initial events that depend on the duration need an NLP row.
 struct _EventBlock
     stages::UnitRange{Int}
     value!::Function
@@ -52,40 +52,59 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
     blocks = _EventBlock[]
     ids,jrow,jcol,hrow,hcol = Int[],Int[],Int[],Int[],Int[]
     initial = Float64[]
-    _foreach_chance_event(e.prob,x,par[2],p,chance_path,chance_terminal,
-                           path_probability,terminal_probability) do g,a,κ,nodes
-        b = dot(a,V*a)
+    tf = e.oclk == 0 ? nothing : w[e.code.otf+1]
+    t = isnothing(tf) ? par[2] : par[2]*tf
+    p = _with_tf(d,p,tf)
+    function add_block!(g,b,κ,stages)
         # Trial covariances can be indefinite during line search.
-        c = g + κ*sqrt(ifelse(b < 0,0.,b) + variance_floor)
-        if first(nodes) == 1
-            z = zeros(e.nnode)
-            z[e.code.ox .+ (1:n)] .= e.x0c
-            z[e.code.oP .+ (1:np)] .= e.p0c
-            margin = _compile_expr(_emit_expr(:scalar,c,w,par),:rgf)(z,_at(e.par[],0))
-            _check_initial_margin(margin,tol,length(blocks)+1,path_probability)
-            push!(initial,margin)
-        end
-        stages = max(1,first(nodes)-1):e.M
-        split = lagged ? [g,κ^2*(ifelse(b < 0,0.,b)+variance_floor)] : nothing
+        variance = ifelse(b < 0,0.,b) + variance_floor
+        c = g + κ*sqrt(variance)
+        split = lagged ? [g,κ^2*variance] : nothing
         block = _event_block(e,stages,c,w,par,native,split)
         push!(blocks,block)
-        for t in stages
+        for i in stages
             push!(initial,0.)
             push!(ids,length(initial))
-            offset = (t-1)*e.nnode
+            offset = (i-1)*e.nnode
             append!(jrow,fill(length(ids),length(block.cols)))
             append!(jcol,offset .+ block.cols)
             append!(hrow,offset .+ block.hrow)
             append!(hcol,offset .+ block.hcol)
         end
     end
+    component = 0
+    _foreach_chance_event(e.prob,x,t,p,chance_path,chance_terminal,
+                           path_probability,terminal_probability) do g,a,κ,nodes
+        if first(nodes) == 1
+            component += 1
+            if _initial_clock(g,a,par[2],tf)
+                # Attach the initial event to the first stage's clock.
+                fixed = Dict([x;par[2]] .=> [e.x0c;0.])
+                g0 = Symbolics.substitute(g,fixed)
+                a0 = [Symbolics.substitute(y,fixed) for y in a]
+                add_block!(g0,dot(a0,d.P0*a0),κ,1:1)
+            else
+                z = zeros(e.nnode)
+                z[e.code.ox .+ (1:n)] .= e.x0c
+                z[e.code.oP .+ (1:np)] .= e.p0c
+                isnothing(tf) || (z[e.code.otf+1] = d.T)
+                b = dot(a,V*a)
+                c = g + κ*sqrt(ifelse(b < 0,0.,b) + variance_floor)
+                margin = _compile_expr(_emit_expr(:scalar,c,w,par),:rgf)(z,_at(e.par[],0))
+                _check_initial_margin(margin,tol,component,path_probability)
+                push!(initial,margin)
+            end
+        end
+        add_block!(g,dot(a,V*a),κ,max(1,first(nodes)-1):e.M)
+    end
     endpoint = if !isnothing(region)
         o = (e.M-1)*e.nnode
         ix = (o+e.code.ox) .+ (1:n)
         ip = (o+e.code.oP) .+ (1:np)
         iz = (o+e.code.oS) .+ (1:np)
+        isnothing(tf) || (ix = [ix;o+e.code.otf+1])
         append!(jcol,ix,ip,iz)
-        for j in ix, i in j:last(ix)
+        for (k,j) in enumerate(ix), i in view(ix,k:length(ix))
             push!(hrow,i)
             push!(hcol,j)
         end
@@ -168,7 +187,7 @@ function _full_penalty!(s,x)
         np = length(ip)
         par = s.par[]
         V = x[ip].*par[end-2np+1:end-np] + x[iz].*par[end-np+1:end]
-        cost += _region_cost!(s.region,view(x,ix),unpack_P(V,length(ix)))
+        cost += _region_cost!(s.region,view(x,ix),unpack_P(V,size(s.region.V,1)))
     end
     s.outer_cost[] = cost
 end
@@ -195,7 +214,8 @@ function _penalty_derivative!(out,s,x,hessian)
             out[offset+1:end] .= 2 .* pack_vech(W)
         else
             # Packed off-diagonal entries change both halves of V.
-            v = pack_vech(2W-Diagonal(W))
+            B = _region_weight(s.region)
+            v = pack_vech(2B-Diagonal(B))
             par = s.par[]
             out[offset+1:end] .= [_region_gradient(s.region); [v;v].*par[end-2length(v)+1:end]]
         end

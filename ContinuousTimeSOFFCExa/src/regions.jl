@@ -89,14 +89,18 @@ function _terminal_event(p,event,q,floor)
         return side,nothing
     end
     n = p.data.nx
-    x = Symbolics.variables(:endpoint,1:n)
-    y = Num.(_coordinates(p,event,x,p.data.T,p.data.params))
-    J = Symbolics.jacobian(y,x)
-    H = [Symbolics.hessian(c,x) for c in y]
+    # Duration affects the endpoint map and its state Jacobian. Only the
+    # state is random, so V always has n rows, even when z includes T.
+    k = n + _free_time(p)
+    z = Symbolics.variables(:endpoint,1:k)
+    tf = _free_time(p) ? z[end] : p.data.T
+    y = Num.(_coordinates(p,event,z[1:n],tf,_with_tf(p.data,p.data.params,tf)))
+    J = Symbolics.jacobian(y,z)
+    H = [Symbolics.hessian(c,z) for c in y]
     data = [y;vec(J);reduce(vcat,vec.(H))]
-    evaluate! = _compile_expr(_emit_expr(:iip,data,x),:rgf)
+    evaluate! = _compile_expr(_emit_expr(:iip,data,z),:rgf)
     r = _TerminalRegion(evaluate!,zeros(length(data)),length(y),_rule(shape),q,floor,
-                        zeros(n),zeros(n,n),zeros(n),zeros(n),zeros(n,n),0.)
+                        zeros(k),zeros(n,n),zeros(k),zeros(k),zeros(k,k),0.)
     nothing,r
 end
 
@@ -205,18 +209,19 @@ end
 # Derivatives of q - Pr[hit]. A nonlinear map changes both y and J V Jᵀ.
 function _region_margin(r)
     (;x,V,m,data) = r
-    n = length(x)
+    n,k = size(V,1),length(x)
     r.evaluate!(data,x)
     y = view(data,1:m)
-    J = reshape(view(data,m+1:m+m*n),m,n)
-    H = reshape(view(data,m+m*n+1:length(data)),n,n,m)
-    C = Symmetric(J*V*J' + r.floor*I)
+    J = reshape(view(data,m+1:m+m*k),m,k)
+    H = reshape(view(data,m+m*k+1:length(data)),k,k,m)
+    Jx = view(J,:,1:n)
+    C = Symmetric(Jx*V*Jx' + r.floor*I)
     isposdef(C) || return nothing
     hit,dy,dC = _mass(r.rule,y,C)
     g = -J'*dy
-    B = 2dC*J*V
+    B = 2dC*Jx*V
     for i in 1:m
-        mul!(g,view(H,:,:,i),view(B,i,:),-1.,1.)
+        mul!(g,view(H,:,1:n,i),view(B,i,:),-1.,1.)
     end
     isfinite(hit) && -1e-8 <= hit <= 1+1e-8 || return nothing
     hit = clamp(hit,0.,1.)
@@ -230,9 +235,11 @@ function _region_scale(e,z)
         code = _weight_code(e.prob,_coefficient_key(e))
         x = z[e.code.ox .+ (1:e.nx)]
         u = z[e.code.ou .+ (1:e.nu)]
-        _,R,_ = _running_weights(code,x,u,e.dtau,params(e))
+        tf = e.oclk == 0 ? e.prob.data.T : z[e.code.otf+1]
+        _,R,_ = _running_weights(code,x,u,tf/e.M,_with_tf(e.prob.data,params(e),tf))
     else
         R = first(e.cache[].a.w.r.nodes).c.R
+        e.nominal.oclk == 0 || (R = R / z[e.nominal.code.otf+1])
     end
     scale = tr(R)/e.nu
     isfinite(scale) && scale > 0 ? scale : 1.
@@ -241,6 +248,12 @@ end
 function _region_update(r,step,scale,prior,tol)
     a = _region_margin(r)
     isnothing(a) && return nothing
+    # A moving target can cross several standard deviations per second.
+    # Limit the first dual step so its induced clock curvature step*(∂c/∂T)^2
+    # stays on the control cost scale. Static maps keep the usual update.
+    if length(r.x) > size(r.V,1) && iszero(r.λ) && !iszero(a.g[end])
+        step = min(step,scale/a.g[end]^2)
+    end
     # Shrink after an overshoot. Grow on slow progress only when the
     # improvement exceeds tolerance, so noise cannot drive up the step.
     if a.c*prior < 0 && abs(a.c) > max(tol,.8abs(prior))
@@ -266,12 +279,15 @@ function _region_update(r,step,scale,prior,tol)
     (;a.hit,a.c,step,λ,W,g,residual,price)
 end
 
+# W acts on [x; T] in the local quadratic. Its state block prices V.
+_region_weight(r) = view(r.W,axes(r.V)...)
+
 # Match the mean and covariance derivatives of λ c with a quadratic at
 # the last endpoint. Both covariance adjoints receive W.
 function _region_cost!(r,x,V)
     copyto!(r.x,x)
     copyto!(r.V,V)
     d = x-r.anchor
-    dot(r.g+r.W*d,d)+dot(r.W,V)
+    dot(r.g+r.W*d,d)+dot(_region_weight(r),V)
 end
 _region_gradient(r) = r.g+2r.W*(r.x-r.anchor)

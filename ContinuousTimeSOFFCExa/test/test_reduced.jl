@@ -267,7 +267,13 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         maps = ((x,u,t)->[u[1]],(x,u,t)->fill(0.1,1,1),(x,t)->[x[1]],nothing,
                 (x,u,t)->1+u[1]^2,(x,t)->0*x[1])
         q = SOFFCProblem(d,maps...)
-        @test_throws ArgumentError solve(SOFFCProblem(d,maps...;formulation=:covariance);method)
+        for noise_order in 0:1, gain_policy in (:eliminated,:explicit)
+            cov = SOFFCProblem(d,maps...;formulation=:covariance,noise_order)
+            result = solve(cov;method,gain_policy)
+            @test result.status === :SOLVE_SUCCEEDED
+            @test result.tf ≈ 1 atol=2e-6
+            @test result.objective ≈ 2 atol=2e-6
+        end
         s = solve(q;method)
         @test s.status == :SOLVE_SUCCEEDED
         @test s.engine.cache[].solver.kkt.linear_solver.base isa mp.ChainSolver

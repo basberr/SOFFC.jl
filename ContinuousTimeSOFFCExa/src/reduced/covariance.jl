@@ -301,11 +301,10 @@ end
 
 function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
     r = w.r
-    ix = first(ranges(e,e.M))
     ΛP, ΛΣ, halfWP, halfWΣ, Σ̄ = ntuple(i->ws.scratch[i+7],5)
     if !(r.weight isa AbstractMatrix)
         ΛP .= r.allP[end] .+ Σ[end]
-        terminal_pullback!(view(out,ix),r,ΛP)
+        terminal_pullback!(out,e,r,ΛP)
     end
     copyto!(ΛP,r.allS[end])
     copyto!(ΛΣ,r.allS[end])

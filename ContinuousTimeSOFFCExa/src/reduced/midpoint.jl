@@ -162,11 +162,14 @@ function coefficients(p,lifted,use_cache,cache_dir,exact,trace)
     kernel_for(p,k),Qf
 end
 
-function terminal_pullback!(out,r,ΓQf)
+# The terminal weight can depend on both x(T) and the last clock copy.
+function terminal_pullback!(out,e,r,ΓQf)
+    ix = first(ranges(e,e.M))
     weight,nz = r.weight,r.terminal_nz
     weight.jac!(nz,r.terminal)
     for i in eachindex(nz)
-        out[weight.cols[i]] += nz[i]*ΓQf[weight.rows[i]]
+        j = weight.cols[i]
+        out[j <= e.nx ? ix[j] : clock(e,e.M)] += nz[i]*ΓQf[weight.rows[i]]
     end
 end
 
@@ -192,7 +195,6 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,
         gain_policy=default_gain_policy(p,reduced_engine),
         exact=!CT._covariance(p),guess...)
-    CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     gain_policy = check_gain_policy(p, gain_policy)
     if gain_policy === :eliminated
         any(!isnothing,(L_guess,L_lb,L_ub)) && throw(ArgumentError(

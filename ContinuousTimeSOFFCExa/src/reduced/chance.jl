@@ -2,6 +2,7 @@
 struct ChanceRow
     node::Int
     step::Int
+    moving_initial::Bool
     κ::Float64
     evaluate!::CoefficientKernel
     hrow::Vector{Int}
@@ -13,16 +14,23 @@ function chance_rows(p,grid,path,terminal,path_probability,terminal_probability)
     d = p.data
     n = d.nx
     rows = ChanceRow[]
-    z = Sy.variables(:z,1:n+1+CT._npar(d))
-    x,t = z[1:n],z[n+1]
-    par = isnothing(d.params) ? nothing : NamedTuple{keys(d.params)}(Tuple(z[n+2:end]))
+    free = CT._free_time(d)
+    z = Sy.variables(:z,1:n+1+CT._npar(d)+free)
+    x,τ = z[1:n],z[n+1]
+    tf = free ? z[end] : nothing
+    t = free ? τ*tf : τ
+    vars = free ? [x;tf] : x
+    par = isnothing(d.params) ? nothing : NamedTuple{keys(d.params)}(Tuple(z[n+2:end-free]))
+    par = CT._with_tf(d,par,tf)
     CT._foreach_chance_event(p,x,t,par,path,terminal,path_probability,terminal_probability) do c,a,κ,nodes
         # Share the sparsity pattern across nodes. Affine bounds have no
         # Hessian entries, even for a large state vector.
-        I,J,H = findnz(Sy.sparsejacobian(a,x))
-        f! = kernel(CT._emit_expr(:iip,[c;a;H],z))
+        dc = free ? [a;Sy.derivative(c,tf)] : a
+        I,J,H = findnz(Sy.sparsejacobian(a,vars))
+        moving = first(nodes)==1 && CT._initial_clock(c,a,τ,tf)
+        f! = kernel(CT._emit_expr(:iip,[c;dc;H],z))
         for i in nodes
-            push!(rows,ChanceRow(i,grid.edge[i],κ,f!,I,J,zeros(1+n+length(H))))
+            push!(rows,ChanceRow(i,grid.edge[i],i==1 && moving,κ,f!,I,J,zeros(1+length(dc)+length(H))))
         end
     end
     rows
@@ -37,30 +45,35 @@ function chance_workspace(a,p;chance_path=nothing,chance_terminal=nothing,
     state = CT._chance_state(m,variance_floor,penalty,lagged,region)
     stages = lagged && !isnothing(chance_path) ? (1:a.e.M) :
              lagged || !isnothing(region) ? (a.e.M:a.e.M) : (1:0)
-    (;state...,rows,stages,
-      z=copy(r.terminal),Va=zeros(n),
-      curvature=[zeros(n,n) for _ in stages],
+    # Each free-time event uses its own stage clock, including the final map.
+    free = a.e.oclk != 0
+    z = copy(r.terminal)
+    free && push!(z,p.data.T)
+    indices = [free ? [first(ranges(a.e,i));clock(a.e,i)] : first(ranges(a.e,i)) for i in 1:a.e.M]
+    (;state...,rows,stages,indices,z,Va=zeros(n),
+      curvature=[zeros(n+free,n+free) for _ in stages],
       prices=zero.(r.allP),target=zero.(r.allP))
 end
 
 function chance_geometry!(w,e,v)
     s = w.chance
     n = e.nx
-    copyto!(s.z,w.r.terminal)  # includes the current problem parameters
+    copyto!(s.z,1,w.r.terminal,1,length(w.r.terminal))  # includes the current problem parameters
     if !isnothing(s.region)
-        copyto!(s.region.x,view(v,first(ranges(e,e.M))))
+        copyto!(s.region.x,view(v,s.indices[end]))
     end
     for row in s.rows
         i = row.node-1
         x = i==0 ? e.x0c : view(v,first(ranges(e,i)))
         copyto!(s.z,1,x,1,n)
         s.z[n+1] = i*e.dtau
+        e.oclk == 0 || (s.z[end] = v[clock(e,max(1,i))])
         row.evaluate!(row.data,s.z)
     end
     if s.lagged
         # The price is fixed, but a nonlinear event's normal depends on x.
         foreach(W->fill!(W,0.),s.prices)
-        isnothing(s.region) || copyto!(s.prices[end],s.region.W)
+        isnothing(s.region) || copyto!(s.prices[end],CT._region_weight(s.region))
         for (i,row) in enumerate(s.rows)
             s.λ[i] == 0 && continue
             a = view(row.data,2:n+1)
@@ -95,7 +108,7 @@ function chance_terms!(s,P,Σ)
     end
     if !isnothing(s.region)
         penalty += CT._region_cost!(s.region,s.region.x,P[end]+Σ[end])
-        s.lagged || (s.target[end] .+= s.region.W)
+        s.lagged || (s.target[end] .+= CT._region_weight(s.region))
     end
     s.outer_cost[] = penalty
 end
@@ -107,13 +120,22 @@ function add_mean_gradient!(out,e,s,P,Σ)
     foreach(H->fill!(H,0.),s.curvature)
     for (i,row) in enumerate(s.rows)
         μ = s.μ[i]
-        (row.node == 1 || (μ == 0 && (!s.lagged || s.λ[i] == 0))) && continue
-        a = view(row.data,2:n+1)
-        b = row.node-1
-        g = view(out,first(ranges(e,b)))
-        g .+= μ .* a
-        if s.lagged && μ > 0
-            mul!(s.curvature[b-first(s.stages)+1],a,a',s.ρ[],1.)
+        row.node == 1 && !row.moving_initial && continue
+        μ == 0 && (!s.lagged || s.λ[i] == 0) && continue
+        b = max(1,row.node-1)
+        g = view(out,s.indices[b])
+        k = length(g)
+        dc = view(row.data,2:k+1)
+        a = view(dc,1:n)
+        if row.moving_initial
+            # x₀ is fixed. Only the duration can change this event.
+            g[end] += μ*dc[end]
+            s.lagged && μ > 0 && (s.curvature[1][end,end] += s.ρ[]*dc[end]^2)
+        else
+            g .+= μ .* dc
+            if s.lagged && μ > 0
+                mul!(s.curvature[b-first(s.stages)+1],dc,dc',s.ρ[],1.)
+            end
         end
         # Only a changing normal contributes the (∇²g)Va term.
         isempty(row.hrow) && continue
@@ -121,12 +143,14 @@ function add_mean_gradient!(out,e,s,P,Σ)
         mul!(s.Va,Σ[row.step],a,1.,1.)
         σ = sqrt(dot(a,s.Va)+s.variance_floor)
         weight = s.lagged ? s.λ[i]*row.κ^2/s.anchor[i] : μ*row.κ/σ
-        for k in eachindex(row.hrow)
-            g[row.hrow[k]] += weight*row.data[n+1+k]*s.Va[row.hcol[k]]
+        for j in eachindex(row.hrow)
+            col = row.hcol[j]
+            row.moving_initial && col <= n && continue
+            g[col] += weight*row.data[k+1+j]*s.Va[row.hrow[j]]
         end
     end
     if !isnothing(s.region)
-        view(out,first(ranges(e,e.M))) .+= CT._region_gradient(s.region)
+        view(out,s.indices[end]) .+= CT._region_gradient(s.region)
         s.curvature[end] .+= 2 .* s.region.W
     end
     out
@@ -136,7 +160,7 @@ function chance_curvature(cb,e,s)
     isempty(s.stages) && return cb
     O = (;I=copy(cb.O.I),J=copy(cb.O.J))
     for b in s.stages
-        append_triangle!(O,first(ranges(e,b)))
+        append_triangle!(O,s.indices[b])
     end
     function objh!(out,v)
         n = length(cb.O.I)
@@ -212,7 +236,7 @@ function priced_forward!(a,w,v,Hu)
     Inf
 end
 
-# Neither the controller nor a larger penalty can change the initial distribution.
+# Only events depending on the duration can change at the initial node.
 function check_initial_chance(a,tol,probability)
     r,s = a.w.r,a.w.chance
     n = a.e.nx
@@ -222,6 +246,7 @@ function check_initial_chance(a,tol,probability)
     for row in s.rows
         row.node == 1 || continue
         index += 1
+        row.moving_initial && continue
         row.evaluate!(row.data,s.z)
         normal = view(row.data,2:n+1)
         σ = sqrt(dot(normal,r.P[1],normal) + s.variance_floor)

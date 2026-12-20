@@ -187,7 +187,20 @@ function check_reduced()
     solve!(ft;init=0.5,opts...)
     @test is_solved(ft)
     @test 0.5 <= ft.sol.T <= 4.0 && ft.sol.nlp.P.t[end] == ft.sol.T
-    @test_throws ArgumentError solve!(ft,ExaBackend(b;formulation=:covariance);opts...)
+    for order in 0:1
+        cov = ExaBackend(b;formulation=:covariance,noise_order=order)
+        solve!(ft,cov;init=ft.sol,opts...)
+        @test is_solved(ft) && 0.5 <= ft.sol.T <= 4.
+        @test ft.sol.nlp.Σ.t[end] == ft.sol.T
+    end
+    # The reference and the moving target both use the optimized duration.
+    goal = InRegion((x,t,p)->x[1]-t/p.tf, Interval(-1.,1.))
+    timed = ExaBackend(b;noise_order=1,chance_terminal=goal,
+                       chance_path=(x,t,p)->x[1]-t/p.tf-1.)
+    solve!(ft,timed;init=ft.sol,opts...)
+    @test is_solved(ft) && last(ft.chance.history).hit >= timed.terminal_probability
+    @test ft.sol.T == ft.sol.t[end] == ft.sol.nlp.Σ.t[end]
+    @test length(ft.chance.margins) == of.dim.N+1
 end
 @testset "ExaBackend reduced KKT" begin
     original = CT.DIR_REF[]

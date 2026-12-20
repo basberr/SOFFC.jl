@@ -223,10 +223,8 @@ function workspace_gradient!(out,e,k,w,Hu)
         ΓQf = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
     end
     if !(r.weight isa AbstractMatrix)
-        ix = first(ranges(e,e.M))
-        indices = e.oclk == 0 ? ix : [ix;clock(e,e.M)]
         k.openloop || (ΓQf .+= r.P[end])
-        terminal_pullback!(view(out,indices),r,ΓQf)
+        terminal_pullback!(out,e,r,ΓQf)
     end
     Threads.@threads for t in eachindex(w.chunk)
         work = w.chunk[t]

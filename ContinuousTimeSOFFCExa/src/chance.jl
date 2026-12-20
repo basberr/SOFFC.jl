@@ -26,7 +26,7 @@ function _with_bounds(p,bounds,path,probability)
     tail(i) = isfinite(d.x_lb[i]) && isfinite(d.x_ub[i]) ? (1+bounds)/2 : bounds
     probs = tail.([lo;hi])
     if !isnothing(path)
-        m = length(_u1(p,path,d.x0,0.,d.params))
+        m = length(_u1(p,path,d.x0,0.,_pnum(d)))
         qs = probability isa Real ? fill(probability,m) : collect(probability)
         length(qs)==m || throw(DimensionMismatch("one probability per path constraint"))
         append!(probs,qs)
@@ -57,6 +57,14 @@ function _foreach_chance_event(visit,p,x,t,par,path,terminal,path_probability,te
             visit(Symbolics.Num(c),a,κ,nodes)
         end
     end
+end
+
+# A fixed initial distribution need not give a fixed event. At t=0 an
+# explicit p.tf can still move a boundary or change its normal.
+function _initial_clock(g,a,τ,tf)
+    isnothing(tf) && return false
+    atzero = Dict(τ=>0.)
+    any(y -> Symbolics.value(tf) in Symbolics.get_variables(Symbolics.substitute(y,atzero)), [g;a])
 end
 
 function _chance_state(m,variance_floor,penalty,lagged=false,region=nothing)
@@ -116,7 +124,9 @@ end
                  chance_path=nothing, path_probability=.99,
                  chance_terminal=nothing, terminal_probability=.99, ...)
 
-Experimental solve for a fixed-time `SOFFCProblem` with `formulation=:covariance`.
+Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
+Set `Tmin < Tmax` to optimize duration. Maps receive physical time and can
+use `params.tf` for the trial duration.
 Combine any of the following options. Probabilities must lie in (0.5, 1).
 
 - `chance_bounds` sets the probability per state and node for finite state
@@ -152,7 +162,6 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
         backend=nothing,eval_on=:auto,codegen=:auto,kwargs...)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
-    _free_time(p) && throw(ArgumentError("chance constraints require fixed time"))
     max_outer isa Integer && max_outer>0 && isfinite(chance_tol) && chance_tol>0 ||
         throw(ArgumentError("max_outer and chance_tol must be positive"))
     chance_path,path_probability = _with_bounds(p,chance_bounds,chance_path,path_probability)
@@ -183,8 +192,11 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         s = _full_chance(e,native,chance_tol;lagged,events...)
         # A small initial barrier keeps the start close to active bounds.
         μ0 = (native || lagged) && !haskey(kwargs,:warm_start) ? 1e-3 : nothing
+        # A large push away from zero can swamp the initial estimate variance
+        # while the solver adjusts an infeasible duration.
+        start = _free_time(p) ? (;bound_push=1e-8) : (;)
         ips = build_solver(p;engine=e,linear_solver=ls,tol,_chance=s,mu_init=μ0,
-                           structural_order=!native,guesses...,kwargs...)
+                           structural_order=!native,guesses...,start...,kwargs...)
         native && return _solve_native(e,ips,s,chance_tol)
     elseif method === :reduced_kkt
         e = _reduced_engine(p;gain_policy,backend,eval_on,codegen)

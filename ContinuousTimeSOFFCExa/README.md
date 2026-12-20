@@ -84,7 +84,7 @@ gain = soffc.nlp.L(soffc.tf / 2)
 These solves use `:blocktridiag` for fixed and free final time. Det and SOOC
 default to exact curvature and SOFFC to SR1. For SOFFC, `noise_order=0`
 defaults to `:cost_to_go`. Setting `noise_order=1` selects `:covariance`.
-Reduced covariance requires a fixed horizon and eliminates time-varying
+Reduced covariance supports both horizons and eliminates time-varying
 feedback by default. Choose `gain_policy=:explicit` for one held gain per
 interval or for gain bounds. This selects MUMPS with `linear_solver=:auto`.
 See the [solver guide](docs/src/guide.md#full-and-reduced-kkt-systems)

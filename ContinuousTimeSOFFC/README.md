@@ -90,6 +90,8 @@ For implicit midpoint on a Float64 CPU, load `ContinuousTimeSOFFCExa` and
 pass `ExaBackend(method=:reduced_kkt)` as the third argument to `build_det`,
 `build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
 shows how to transfer solutions, choose a Hessian and sample the output grids.
+For fixed or free final time, use [state chance constraints](docs/src/getting_started.md#state-chance-constraints-with-exa)
+to specify probabilities for state bounds, path inequalities or a terminal target.
 
 # Installation 
 

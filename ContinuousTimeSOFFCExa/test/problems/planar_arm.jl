@@ -116,8 +116,8 @@ end
 const CART0, CARTF = [0.0, 0.30], [0.0, 0.55]
 
 "Joint angles and velocities along the minimum-jerk hand path."
-function qref(t)
-    (; l₁, l₂, T) = par
+function qref(t, T=par.T)
+    (; l₁, l₂) = par
     τ = t / T
     s = 10τ^3 - 15τ^4 + 6τ^5
     sd = (30τ^2 - 60τ^3 + 30τ^4) / T
@@ -133,11 +133,11 @@ const QD = vcat(fill(1e4, 2), fill(1e2, 2), ones(NU), zeros(NU), zeros(2))
 const QFD = vcat(fill(1e4, 2), fill(1e2, 2), zeros(NU), zeros(NU), zeros(2))
 
 function ell(x, u, t, p)
-    r = qref(t)
+    r = qref(t, get(p, :tf, par.T))
     sum(QD[i] * (x[i] - r[i])^2 for i in 1:4) + sum(QD[i] * x[i]^2 for i in 5:10) + sum(u .^ 2)
 end
 function phi(x, t, p)
-    r = qref(t)
+    r = qref(t, get(p, :tf, par.T))
     sum(QFD[i] * (x[i] - r[i])^2 for i in 1:4)
 end
 

@@ -18,7 +18,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 
 All solutions also hold the node times `t` and the horizon `T`. The first call
 builds the NLP model; later calls reuse it (warm-start update) unless a
-STRUCTURAL option changed.
+structural option changed. Exa chance solves rebuild the event constraints on each call.
 
 Every keyword has a fixed default: nothing is remembered from a previous call.
 Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
@@ -28,7 +28,7 @@ Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
 | Home | Options |
 |------|---------|
 | `build_det`/`build_sooc`/`build_soffc` (the problem) | `problem_name` |
-| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, kwargs)` |
+| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, chance_bounds, chance_path, chance_terminal, kwargs)` |
 | `solve!` keywords (this call) | everything below |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -73,9 +73,10 @@ or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
 `ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
 `ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
 moments inside the oracle. Both methods need a fixed initial state and
-exclude `chol` and chance bounds. The full KKT backward Riccati for `S` evaluates the flow one node later than the
-JuMP scheme, so SOFFC results agree with JuMP to O(dt); Det and SOOC results
-agree to solver tolerance.
+exclude `chol`. SOFFC supports state chance constraints with fixed or free final time.
+For the same unconstrained cost-to-go problem, the full KKT backward Riccati
+equation evaluates the flow one node later than the JuMP scheme. Expect O(dt)
+differences in the SOFFC results.
 """
 function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kwargs...)
     opts = SolveOptions(; kwargs...)
@@ -95,6 +96,7 @@ end
 function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
+    soffc.chance = nothing
     soffc.chance_bounds = _chance_bounds(backend)
     _prepare!(soffc, backend, init, opts)
     @info "Solving Continuous Time Soffc Problem ($(nameof(typeof(backend))))"
@@ -150,7 +152,8 @@ point. `false` before the first `solve!` and after a solve that stopped early
 the solver's last iterate, which should not be used as a solution.
 
 `JuMPBackend`: `JuMP.is_solved_and_feasible` of the model (`LOCALLY_SOLVED`;
-Ipopt's/MadNLP's "acceptable" level counts as not solved); `ExaBackend`: MadNLP status `SOLVE_SUCCEEDED`.
+Ipopt's/MadNLP's "acceptable" level counts as not solved); `ExaBackend`: status `SOLVE_SUCCEEDED`.
+With Exa chance constraints the overall solve must converge, including any outer iterations.
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia

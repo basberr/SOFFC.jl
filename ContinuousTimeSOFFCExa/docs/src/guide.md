@@ -267,7 +267,7 @@ iterate. The moment and gain arrays are empty and their signals are
 
 #### Choosing feedback for reduced covariance
 
-Reduced `:covariance` requires a fixed horizon. Both gain policies support
+Reduced `:covariance` supports fixed and free final time. Both gain policies support
 noise orders zero and one and require `hessian=:approx`. At order zero,
 request `formulation=:covariance` explicitly. At order one it is automatic.
 
