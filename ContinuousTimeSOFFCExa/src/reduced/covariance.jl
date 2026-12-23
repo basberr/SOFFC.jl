@@ -79,7 +79,7 @@ function noise_maps!(maps,k,c,z,work)
     for blocks in (maps.gx,maps.gu,maps.hx), D in blocks
         i += 1
         copyto!(D,work.blocks[i])
-        blocks === maps.hx || ldiv!(c.fac,D)
+        blocks === maps.hx || mass_solve!(c.fac,D,work)
     end
     nothing
 end
@@ -167,7 +167,8 @@ function cov_step!(t,c,stage,ws)
     valid_covariance!(T,t.Pnext) || return false
     # The estimate step has drift A − B L and source P̄ D P̄, with Z = P̄.
     Z .= (P .+ t.Pnext)./2
-    mul!(innovation,mul!(T,Z,D),Z)
+    # This step's observation covariance includes the noise correction.
+    innovation!(innovation,(;c.C,WC=wc,D),Z,T)
     estimate_step!(est,stage.F,innovation,h,ws.zero)
     valid_covariance!(T,est.Ynext)
 end
@@ -198,7 +199,7 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
     A .+= dF
     mul!(B,dF,K',-1.,1.)
     mul!(dK,c.B',dF,-1.,1.)
-    mul!(T,mul!(V,dB,Z),D)
+    observation_source!(T,(;c.C,WC=wc,D),Z,dB,V)
     dZ .= (T .+ T')./2
     T .= ΛP .+ dZ
     congruence!(dP,U,T)
@@ -250,10 +251,7 @@ function cov_pullback!(out,k,c,z,maps,work,channels=nothing)
     b = work.blocks
     nz = work.nz
     k.jac!(nz,z)
-    function reverse_mass!(i,Y)
-        ldiv!(c.fac',b[i])
-        mul!(b[1],b[i],Y',-1.,1.)
-    end
+    reverse_mass!(i,Y) = mass_pullback!(work,c.fac,b[i],Y)
     if k.noise
         nw = length(maps.gx)
         if isnothing(channels)

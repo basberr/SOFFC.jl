@@ -72,11 +72,10 @@ function openloop_weights!(work,w,steps)
         ΓQ .+= (h/2).*(P[j].+P[j+1])
     end
     jm,ja,_,jg,_,_,jq = work.blocks
-    ldiv!(c.fac',copyto!(ja,ΓA))
+    fill!(jm,0.)
+    mass_pullback!(work,c.fac,copyto!(ja,ΓA),c.A)
     mul!(jg,sym!(ΓW),c.G,2.,0.)
-    ldiv!(c.fac',jg)
-    mul!(jm,ja,c.A',-1.,0.)
-    mul!(jm,jg,c.G',-1.,1.)
+    mass_pullback!(work,c.fac,jg,c.G)
     copyto!(jq,ΓQ)
     nothing
 end

@@ -61,9 +61,9 @@ function hamiltonian_tangents!(o,H,t,k,c,u)
             mul!(dB,M,c.B,-1.,1.)
             mul!(dG,M,c.G,-1.,1.)
         end
-        ldiv!(c.fac,dA)
-        ldiv!(c.fac,dB)
-        ldiv!(c.fac,dG)
+        mass_solve!(c.fac,dA,t)
+        mass_solve!(c.fac,dB,t)
+        mass_solve!(c.fac,dG,t)
         mass,tmp,dAc,dQc,W = u.small
         mul!(mass,ja,dA',-1.,0.)
         mul!(mass,jb,dB',-1.,1.)

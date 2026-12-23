@@ -12,7 +12,7 @@ function workspace(e,k,P0,weight,counts)
     grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts,parent)
     N = length(parent)
     function node()
-        common = (;fac=lu_storage(n),A=zeros(n,n),G=zeros(n,nw),
+        common = (;fac=lu_storage(length(k.mass_rows)),A=zeros(n,n),G=zeros(n,nw),
                   Q=zeros(n,n),D=zeros(n,n),V=zeros(n,n))
         k.openloop && return (;c=common,fp=flow_storage(n))
         c = (;common...,B=zeros(n,m),
@@ -40,7 +40,8 @@ function workspace(e,k,P0,weight,counts)
     function localwork()
         raw = zeros(k.edges[end])
         blocks = [reshape(view(raw,k.edges[i]+1:k.edges[i+1]),k.sizes[i]) for i in eachindex(k.sizes)]
-        (;raw,blocks,crossA=zeros(n,n),crossQ=zeros(n,n),sensor=zeros(ny,ny),BT=zeros(m,n),tmpG=zeros(n,m),
+        mass = mass_work(k.mass_rows,n,max(n+nw,m))
+        (;raw,blocks,mass,crossA=zeros(n,n),crossQ=zeros(n,n),sensor=zeros(ny,ny),BT=zeros(m,n),tmpG=zeros(n,m),
           noise=zeros(n,m,nw),nz=zeros(length(k.rows)),hu=zeros(length(k.curvature)),
           delta=zeros(2n,n),Z=zeros(2n,n),tmp=zeros(n,n),
           weights=ntuple(_->zeros(n,n),6),adj=ntuple(_->zeros(n,n),5),x=zeros(n,n),y=zeros(n,n))
@@ -61,6 +62,61 @@ function factor!(fac)
     _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv)
     iszero(info) || throw(SingularException(info))
     fac
+end
+
+# After permutation M = diag(M[rows,rows], I). Only a proper subblock
+# needs packing. Each worker reuses its scratch across intervals.
+function mass_work(rows,n,width)
+    b = length(rows) == n ? 0 : length(rows)
+    (;rows,left=zeros(b,width),right=zeros(b,width),product=zeros(b,b))
+end
+
+function factor_mass!(fac,M,rows)
+    isempty(rows) && return
+    if length(rows) == size(M,1)
+        copyto!(fac.factors,M)
+    else
+        copyto!(fac.factors,view(M,rows,rows))
+    end
+    factor!(fac)
+end
+
+function mass_solve!(fac,B,work)
+    (;rows,left) = work.mass
+    isempty(rows) && return B
+    if length(rows) == size(B,1)
+        # A transposed right-hand side represents the right solve in
+        # the control curvature M⁻ᵀ ΓW M⁻¹.
+        B isa Adjoint ? rdiv!(parent(B),fac') : ldiv!(fac,B)
+    else
+        X = view(left,:,axes(B,2))
+        block = view(B,rows,:)
+        ldiv!(fac,copyto!(X,block))
+        copyto!(block,X)
+    end
+    B
+end
+
+# For M Y = B, replace the incoming weight by M⁻ᵀ ΓY and accumulate
+# −ΓB Yᵀ only where entries of M can vary.
+function mass_pullback!(work,fac,bar,Y)
+    (;rows,left,right,product) = work.mass
+    isempty(rows) && return
+    jm = work.blocks[1]
+    if length(rows) == size(Y,1)
+        ldiv!(fac',bar)
+        mul!(jm,bar,Y',-1.,1.)
+    else
+        X = view(left,:,axes(Y,2))
+        Z = view(right,:,axes(Y,2))
+        block = view(bar,rows,:)
+        ldiv!(fac',copyto!(X,block))
+        copyto!(block,X)
+        copyto!(Z,view(Y,rows,:))
+        mul!(product,X,Z')
+        @views jm[rows,rows] .-= product
+    end
+    nothing
 end
 
 # X′ = A X + X A′ + W − X D X. Both sweeps use this same step.
@@ -162,6 +218,21 @@ function propagate!(w)
     feedback_cost(w)
 end
 
+# D = Cᵀ WC. For few observations, form the two short products in
+# disjoint rows of the existing scratch matrix.
+function innovation!(out,c,P,tmp)
+    y = size(c.C,1)
+    if 2y <= size(P,1)
+        X,Y = view(tmp,1:y,:),view(tmp,y+1:2y,:)
+        mul!(X,c.C,P)
+        mul!(Y,c.WC,P)
+        mul!(out,X',Y)
+    else
+        mul!(tmp,P,c.D)
+        mul!(out,tmp,P)
+    end
+end
+
 function feedback_cost(w)
     r = w.r
     P, S = r.allP, r.allS
@@ -176,8 +247,7 @@ function feedback_cost(w)
         c = r.nodes[i].c
         P̄ .= (P[i] .+ P[i+1]) ./ 2
         S̄ .= (S[i] .+ step_weight(r,i)) ./ 2
-        mul!(tmp, P̄, c.D)
-        mul!(innovation, tmp, P̄)
+        innovation!(innovation,c,P̄,tmp)
         cost += r.dt[i]*(dot(c.Q, P̄)+dot(S̄, innovation))
     end
     cost
@@ -191,15 +261,14 @@ function refresh_node!(node, work, k, z, h;regulator=true)
     W = c.V
     fill!(work.raw, 0.)
     k.values!(view(work.raw, k.idx), z)
-    copyto!(c.fac.factors, M)
-    factor!(c.fac)
-    ldiv!(c.fac, copyto!(c.A, J))
-    ldiv!(c.fac, copyto!(c.G, G_rhs))
+    factor_mass!(c.fac,M,k.mass_rows)
+    mass_solve!(c.fac,copyto!(c.A,J),work)
+    mass_solve!(c.fac,copyto!(c.G,G_rhs),work)
     copyto!(c.Q, Q)
     mul!(W, c.G, c.G')
     k.openloop && return refresh_flow!(node.fp, h, c.A, c.D, W)
     Y, ZC, ZB, Du, Nc = work.sensor, c.WC, c.BR, c.L, c.N
-    ldiv!(c.fac, copyto!(c.B, B_rhs))
+    mass_solve!(c.fac,copyto!(c.B,B_rhs),work)
     copyto!(c.C, C)
     copyto!(c.R, R)
     k.cross && copyto!(Nc, work.blocks[9])

@@ -210,9 +210,21 @@ For example, the drift satisfies `M xdot = f_rhs`. To get its state Jacobian
 `A`, first solve for `xdot`. Then hold that value fixed while differentiating
 `f_rhs - M xdot` with respect to the state and solve for `A` with the same
 matrix `M`. This includes the derivative of a state-dependent mass matrix.
-The host reuses one LU factorization at that point for the drift, its
+The pointwise evaluator reuses one LU factorization at that point for the drift, its
 Jacobians, the diffusion and its first derivatives. Identity and diagonal
 mass matrices need no LU factorization.
+
+The reduced moment solver finds the rows and columns on which the original
+symbolic `M` differs from the identity. It factors only that principal block
+once per interval and reuses it in the forward, adjoint and curvature
+calculations. An explicit ODE skips these solves. A constant diagonal
+entry may still need division here even if the nominal solver scaled it away.
+
+For `D = Cᵀ WC` with `WC = (H Hᵀ)⁻¹ C`, the reduced solver evaluates
+`P D P = (C P)ᵀ (WC P)` and `D P S = Cᵀ ((WC P) S)` when the two
+observation products fit in one state-sized scratch matrix (`2ny ≤ nx`).
+Otherwise it uses dense products with `D`. The filter still uses the full
+`D` in the Padé map.
 
 The two discretizations share the bounds and clamped initial values.
 Full KKT evaluates lifts at right endpoints. Reduced KKT evaluates the

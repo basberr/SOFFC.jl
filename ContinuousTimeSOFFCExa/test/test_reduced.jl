@@ -399,7 +399,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                     x[3] = u
                     raw = zeros(typeof(u),k.edges[end])
                     k.values!(view(raw,k.idx),x)
-                    dg = c.fac \ reshape(raw[k.edges[4]+1:k.edges[5]],2,1) - c.G
+                    dg = M_plant(x) \ reshape(raw[k.edges[4]+1:k.edges[5]],2,1) - c.G
                     dot(w.raw,raw) + dot(w.adj[3],dg*dg')
                 end
                 fd = ct.ForwardDiff
@@ -612,7 +612,8 @@ end
     flow = mp.flow_storage(n)
     A,D,Q = (-0.2Matrix{Float64}(I,n,n),diagm(fill(0.1,n)),diagm(fill(0.5,n)))
     mp.refresh_flow!(flow,0.01,A,D,Q)
-    nodes = [(;fp=flow,fs=flow,c=(;D,Q)) for _ in 1:N]
+    C = Matrix{Float64}(I,n,n)
+    nodes = [(;fp=flow,fs=flow,c=(;D,Q,C,WC=D)) for _ in 1:N]
     r = (;nodes,dt=fill(0.01,N),allP=mats(N+1),allS=mats(N+1),
          U=[mp.lu_storage(n) for _ in 1:N],V=[mp.lu_storage(n) for _ in 1:N])
     w = (;r,seq=mats(6),lp=mats(N),ls=mats(N),chunk=[(;x=zeros(n,n),tmp=zeros(n,n),y=zeros(n,n))])

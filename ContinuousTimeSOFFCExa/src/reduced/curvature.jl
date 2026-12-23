@@ -109,7 +109,7 @@ function open_step!(f,H,i,t,k,w,u)
         dG .= rt.*G
         mul!(dA,M,A,-1.,1.)
         mul!(dG,M,c.G,-rt,1.)
-        ldiv!(c.fac,dAG)
+        mass_solve!(c.fac,dAG,t)
         mul!(dR,A,dA)
         mul!(dR,dA,A,1.,1.)
         dR .= dR./12 .- 0.5.*dA

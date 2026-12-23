@@ -45,6 +45,8 @@ function coefficient_expr(p, lifted, exact=false)
     f, mass = CT._drift_maps(p,x,u,t,par)
     M = isnothing(mass) ? Matrix{Float64}(I,n,n) : mass
     # M can be constant even if prescaling removed all the lifted rows.
+    # Keep both ends of each coupling so M is identity outside this block.
+    mass_rows = isnothing(mass) ? Int[] : sort!(union(CT._lift_rows(M,n), CT._lift_rows(M',n)))
     Jx, Ju = CT._drift_jacobians(f,mass,x,u,lifted ? z[n+m+1:n+m+n] : nothing)
     J = Matrix(Jx)
     G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
@@ -96,7 +98,7 @@ function coefficient_expr(p, lifted, exact=false)
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
     # Use the same compressed coordinate order as NewtonKrylov.
     contract = exact ? contracted_hessian(raw, vars[sort!(unique(cols))], z) : nothing
-    (; sizes,edges,idx,rows,cols,nv,curvature,hess,contract,cross=CT._cross_terms(p),noise=CT._noise1(p),
+    (; sizes,edges,idx,rows,cols,nv,mass_rows,curvature,hess,contract,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
