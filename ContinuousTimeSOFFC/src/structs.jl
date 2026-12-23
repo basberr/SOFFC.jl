@@ -333,11 +333,13 @@ SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothin
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
 estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
 (nc×N), node times `t`, and horizon `T`. The estimate covariance
-`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds or Exa's covariance
-formulation. The same quantities as matrices, with gains `K` and `L`, are in
+`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds, Exa full KKT covariance
+and both reduced SOFFC formulations. Explicit covariance gains leave `s` zero.
+The same quantities as matrices, with gains `K` and `L`, are in
 `soffc.lqg`. Reduced Exa solutions also expose the native signals in
 `soffc.sol.nlp`, including the original midpoint controls and moment grid.
-All other methods leave `nlp` as `nothing`.
+All other methods leave `nlp` as `nothing`. Full KKT covariance solutions
+retain their feedback gains in `L` (nu×nx×N, sampled at the nodes) for restarts.
 """
 mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
@@ -348,9 +350,10 @@ mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     t::Vector{TY}
     T::TY
     nlp::Any
+    L::Union{Nothing,Array{TY,3}}
 end
-SoffcSolution(x,u,p,s,σ,t,T) = SoffcSolution(x,u,p,s,σ,t,T,nothing)
-SoffcSolution{TY}(x,u,p,s,σ,t,T) where {TY<:Real} = SoffcSolution{TY}(x,u,p,s,σ,t,T,nothing)
+SoffcSolution(x,u,p,s,σ,t,T,nlp=nothing) = SoffcSolution(x,u,p,s,σ,t,T,nlp,nothing)
+SoffcSolution{TY}(x,u,p,s,σ,t,T,nlp=nothing) where {TY<:Real} = SoffcSolution{TY}(x,u,p,s,σ,t,T,nlp,nothing)
 
 _placeholder_t(T, N) = collect(range(0.0, T; length=N))
 DetSolution(dim::Dimensions; T=1.0, N=dim.N) =
@@ -862,6 +865,7 @@ Container for the Stochastic Optimal Feedback-Feedforward Control problem.
 Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
 matrices with the gains in `soffc.lqg` (`P`, `S`, `Σ`, `K`, `L`).
 The `lqg` field is `nothing` until an initial guess or a solve builds it.
+The `chance` field holds diagnostics for the last Exa chance solve and is `nothing` otherwise.
 """
 mutable struct Soffc{TY<:Real}
     problem_name::String
@@ -879,7 +883,8 @@ mutable struct Soffc{TY<:Real}
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend, ExaBackend)
     discretization::Symbol    # grid the problem is built on (from its backend)
-    chance_bounds::Union{Bool,Symbol}  # of the last solve! (from its backend, see JuMPBackend)
+    chance_bounds::Union{Bool,Symbol}  # JuMP bound tightening
+    chance::Union{Nothing,NamedTuple}  # Exa chance diagnostics from the last solve!
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)
     chol::Bool

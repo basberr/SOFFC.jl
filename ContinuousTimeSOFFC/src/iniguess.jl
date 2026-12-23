@@ -322,7 +322,7 @@ solve during `build_iniguess`).
 Reduced KKT takes the mean trajectory and computes the moments internally.
 It preserves the optimized midpoint controls when the grids match.
 For other methods a SOFFC solution also supplies `P`, `S` and, when present,
-`Σ`. The gains still come from the LQG solve.
+`Σ`. Full KKT covariance restarts also reuse the saved feedback gains.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -383,13 +383,18 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method)
     sol isa SoffcSolution || return nothing
 
-    # Keep the LQG gains and restore any available moments on the target grid.
+    # Full KKT stores the feedback at the right endpoints of its intervals.
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     cov_min, cov_max = _cov_bounds(soffc.ocp)
     ini.p .= clamp.(onto(sol.p), cov_min, cov_max)
-    ini.s .= clamp.(onto(sol.s), cov_min, cov_max)
+    if !isnothing(sol.L) && soffc.backend isa ExaBackend && soffc.backend.formulation === :covariance
+        ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
+        fill!(ini.s, 0)
+    elseif !all(iszero, sol.s)
+        ini.s .= clamp.(onto(sol.s), cov_min, cov_max)
+    end
     sol.σ === nothing || (ini.σ .= clamp.(onto(sol.σ), cov_min, cov_max))
-    @info "Initial guess from a SOFFC solution: P, S$(sol.σ === nothing ? "" : ", Σ") reloaded, gains from the LQG solve."
+    @info "Restored available moments and gains from the SOFFC solution."
     return nothing
 end

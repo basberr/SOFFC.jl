@@ -18,7 +18,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 
 All solutions also hold the node times `t` and the horizon `T`. The first call
 builds the NLP model; later calls reuse it (warm-start update) unless a
-STRUCTURAL option changed.
+structural option changed. Exa chance solves rebuild the event constraints on each call.
 
 Every keyword has a fixed default: nothing is remembered from a previous call.
 Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
@@ -28,7 +28,7 @@ Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
 | Home | Options |
 |------|---------|
 | `build_det`/`build_sooc`/`build_soffc` (the problem) | `problem_name` |
-| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, kwargs)` |
+| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)` |
 | `solve!` keywords (this call) | everything below |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -53,7 +53,7 @@ interpolated onto the new grid.
 | Keyword | Default | Description |
 |---------|---------|-------------|
 | `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
-| `tol` | `nothing` (`1e-6` for `Float64`, `1e-4` for `Float32`) | Solver convergence tolerance |
+| `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-8` for reduced KKT and all chance solves. Other full KKT solves use `1e-6` for Float64 and `1e-4` for Float32. |
 | `max_iter` | `5000` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
@@ -73,9 +73,10 @@ or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
 `ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
 `ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
 moments inside the oracle. Both methods need a fixed initial state and
-exclude `chol` and chance bounds. The full KKT backward Riccati for `S` evaluates the flow one node later than the
-JuMP scheme, so SOFFC results agree with JuMP to O(dt); Det and SOOC results
-agree to solver tolerance.
+exclude `chol`. SOFFC supports state chance constraints with fixed or free final time.
+For the same unconstrained cost-to-go problem, the full KKT backward Riccati
+equation evaluates the flow one node later than the JuMP scheme. Expect O(dt)
+differences in the SOFFC results.
 """
 function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kwargs...)
     opts = SolveOptions(; kwargs...)
@@ -95,6 +96,7 @@ end
 function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
+    soffc.chance = nothing
     soffc.chance_bounds = _chance_bounds(backend)
     _prepare!(soffc, backend, init, opts)
     @info "Solving Continuous Time Soffc Problem ($(nameof(typeof(backend))))"
@@ -150,7 +152,8 @@ point. `false` before the first `solve!` and after a solve that stopped early
 the solver's last iterate, which should not be used as a solution.
 
 `JuMPBackend`: `JuMP.is_solved_and_feasible` of the model (`LOCALLY_SOLVED`;
-Ipopt's/MadNLP's "acceptable" level counts as not solved); `ExaBackend`: MadNLP status `SOLVE_SUCCEEDED`.
+Ipopt's/MadNLP's "acceptable" level counts as not solved); `ExaBackend`: status `SOLVE_SUCCEEDED`.
+With Exa chance constraints the overall solve must converge, including any outer iterations.
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia

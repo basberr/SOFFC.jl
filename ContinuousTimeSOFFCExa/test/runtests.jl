@@ -6,6 +6,7 @@ using MadNLP
 using ContinuousTimeSOFFCExa
 
 include("plant.jl")
+include("experiments/chance_constraints.jl")
 
 @testset "ContinuousTimeSOFFCExa" verbose=true begin
     include("test_problems.jl")
@@ -25,14 +26,22 @@ include("plant.jl")
     include("test_restoration.jl")
     include("test_float32.jl")
     include("test_reduced_chain.jl")
+    include("test_reduced_kernels.jl")
     include("test_reduced.jl")
     include("test_reduced_grid.jl")
+    include("test_free_covariance.jl")
+    include("test_free_chance.jl")
+    include("test_chance.jl")
+    include("test_full_chance.jl")
+    include("test_regions.jl")
     include("problems/double_cartpole.jl")
     if get(ENV, "SOFFC_PROBLEM_TESTS", "false") == "true"
         @testset "problems" begin
-            for f in ("inverted_forearm.jl", "cartpole.jl", "planar_arm.jl")
+            for f in ("inverted_forearm.jl", "cartpole.jl")
                 include(joinpath("problems", f))
             end
+            include("problems/planar_arm.jl")
+            PlanarArmProblem.runtests()
         end
     end
 end

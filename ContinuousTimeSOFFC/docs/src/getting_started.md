@@ -268,7 +268,7 @@ Three places, one role each:
 | Where | What |
 |-------|------|
 | `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, cross_terms, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -303,8 +303,9 @@ solve!(soffc; opts..., iterative=true)
 Integer parameter values are stored as `Float64` (`Bool` flags are kept), so a
 parameter first given as `k = 15` can later be set to `15.5`.
 
-With `JuMPBackend` the JuMP model is updated in place. With `ExaBackend` the
-cached Exa engine (`soffc.engine`) is re-solved by `resolve!`: parameter values
+With `JuMPBackend` the JuMP model is updated in place. Exa chance solves
+reuse the previous trajectory and rebuild the events with the current parameters.
+For ordinary `ExaBackend` solves the cached Exa engine (`soffc.engine`) is re-solved by `resolve!`: parameter values
 and the initial condition (`s0`, `μ`, `P0`, `Σ`) are overwritten, nothing is
 re-traced. A change of structure (dimensions, horizon `T`, boxes, backend,
 `autoscale`) or of solver options (`tol`, `max_iter`, `print_iter`,
@@ -388,7 +389,75 @@ speed-up on this path; no code change is required.
 set = Settings(dim; ..., T=2.0, Tmin=1.0, Tmax=5.0)
 ```
 
-### Probabilistic constraint tightening (JuMP only)
+### Choosing chance bounds
+
+| Backend | Disabled | Enabled | Bounds covered |
+|---|---|---|---|
+| Exa | `nothing` | Probability in `(0.5, 1)` for each state at each node | Physical states and uncertain parameters `ξ` |
+| JuMP | `false` | `:state`, `:control` or `true` for both, with margin factor `ocp.par.κ` | Physical states and controls |
+
+Exa computes the Gaussian margin from the requested probability. It splits
+the failure probability equally between two finite limits. For a physical
+actuator limit, apply `saturation` in the dynamics and in the simulation.
+
+### State chance constraints with Exa
+
+For SOFFC with fixed or free final time, choose any combination of state bounds, path inequalities
+and a terminal target. The solver uses the observation model supplied to
+`build_funcs`. Feedback acts on the estimated state. The probability calculation
+uses the total state covariance ``P + Σ``, including estimation error ``P``.
+The following call assumes a hand position map, a path inequality and a disk
+with a known center and radius. With the umbrella package, import the region
+types from `SOFFC.ContinuousTimeSOFFCExa`.
+
+```julia
+using ContinuousTimeSOFFCExa: InRegion, Disk
+
+backend = ExaBackend(method=:reduced_kkt, noise_order=1,
+    chance_bounds=0.95,
+    chance_path=obstacle, path_probability=0.99,
+    chance_terminal=InRegion(hand_position, Disk(center, radius)),
+    terminal_probability=0.95)
+solve!(soffc, backend; init=det.sol)
+is_solved(soffc) || error("Chance solve stopped with $(soffc.chance.status)")
+```
+
+- `chance_bounds` applies to each finite state box (`smin/smax`, `ξmin/ξmax`) at
+  each node. Terminal
+  `sfmin/sfmax` still constrain the mean.
+- `obstacle(x,t)` returns one or more inequalities with feasible side `≤ 0`.
+  `path_probability` can be a scalar or one probability per component. Bounds
+  and paths include the fixed initial distribution and the final node.
+- `hand_position(x,t)` returns two Cartesian coordinates. One probability applies
+  to the entire disk. Exa also provides `Rectangle` and scalar `Interval` targets.
+
+Both maps receive `x = [s; ξ]` and physical time. They can accept a third
+argument for the model parameters as a named tuple. With `Tmin < Tmax` in
+`Settings`, this tuple includes `tf`, the trial duration. A moving target
+can be expressed relative to its center at time `t`. Read `soffc.sol.T` for
+the optimized duration. Probabilities must lie in
+`(0.5, 1)`. Path and terminal probabilities default to `0.99`. These Gaussian
+approximations are pointwise. Check nonlinear events in closed-loop simulations.
+
+Chance constraints select `:covariance` and require Float64. The wrapper defaults
+to `:full_kkt` with `:mumps` on CPU for chance solves. The direct Exa call
+`solve_chance` defaults to `:reduced_kkt`. Both use `gain_policy=:eliminated`
+by default for reduced covariance.
+
+Set the inner solver tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
+options through `ExaBackend`, for example `kwargs=(; chance_tol=1e-6, max_outer=150)`.
+Check `is_solved(soffc)` even if the last inner solve succeeded.
+
+`soffc.cost` excludes auxiliary penalties. Inspect `soffc.chance` for
+`violation`, `margins`, `multipliers` and `history`. For bounded targets,
+`last(soffc.chance.history).hit` gives the final probability. Each history entry
+includes the inner solver time and seconds per iteration (`sec_per_iter`).
+`iterative=true` restarts from the last trajectory and its duration.
+For full KKT covariance solves, `init=previous_solution` also transfers the
+estimation and estimate covariances and the feedback gains. Each chance
+solve rebuilds its events and starts with fresh multipliers.
+
+### Probabilistic constraint tightening with JuMP
 
 Chance constraints tighten the state/control bounds by `κ` (`ocp.par.κ`) standard
 deviations of the closed-loop state/control; they are a field of the JuMP backend:
@@ -420,10 +489,10 @@ ExaBackend(noise_order=1)                         # first-order noise selects co
 ExaBackend(cross_terms=true)                       # include mixed state–control cost curvature
 ```
 
-Order zero defaults to `:cost_to_go`. Use `ExaBackend(formulation=:covariance)`
+Without chance constraints, order zero defaults to `:cost_to_go`. Use `ExaBackend(formulation=:covariance)`
 for order-zero covariance. Setting `noise_order=1` selects `:covariance` automatically,
 including when copying a backend. Switching back to `noise_order=0` selects
-`:cost_to_go` unless you request `:covariance`. The constructor rejects
+`:cost_to_go` unless you request `:covariance` or keep chance constraints active. The constructor rejects
 `noise_order=1` with `formulation=:cost_to_go`.
 
 With the covariance formulation, the solve can be sensitive to the
@@ -487,8 +556,8 @@ exact_ctg = ExaBackend(method=:reduced_kkt, kwargs=(; hessian=:exact))
 Exact products can reduce the iteration count while increasing the work
 per iteration. They are experimental for cost-to-go SOFFC.
 
-The reduced SOFFC covariance formulation requires fixed final time
-and supports noise order zero or one. By default, `gain_policy=:eliminated`
+The reduced SOFFC covariance formulation supports fixed and free final time
+at noise order zero or one. By default, `gain_policy=:eliminated`
 recovers unconstrained, time-varying feedback with `:blocktridiag`.
 Choose `gain_policy=:explicit` to hold one gain per interval, supply a gain
 guess or impose gain bounds. This selects `:mumps` automatically. Extra
@@ -499,9 +568,10 @@ the subdivisions again when parameters or initial conditions change,
 including on iterative solves. A saved warm start supplies the trajectory
 and multipliers. The current backend chooses the subdivisions.
 
-With standard Float64 CPU full KKT models, `ExaBackend()` selects sweeps
+For ordinary Float64 CPU full KKT models without chance constraints, `ExaBackend()` selects sweeps
 and automatic moment scaling for stochastic problems. If you choose
-`linear_solver=:sweeps` explicitly, pass `autoscale=true` to `solve!` to
+`linear_solver=:sweeps` explicitly, chance solves still scale moments automatically.
+For other solves with explicit sweeps, pass `autoscale=true` to `solve!` to
 scale moments. Reduced KKT eliminates the moments, so `autoscale` has no
 effect. Leave `nlp_scaling=false`. The wrapper warns and disables NLP
 scaling if requested for reduced KKT.
@@ -518,7 +588,7 @@ covariance on every substep in `sol.nlp.P`, with one state weight per
 nominal interval. Keep `sol.nlp` when saving a solution for recomputation.
 The node table alone loses these samples.
 
-With `save_inifile=true`, reduced solves also save a primal-dual restart
+With `save_inifile=true`, reduced solves without chance constraints also save a primal-dual restart
 beside the trajectory. Set `ExaBackend(backend; kwargs=(; warm_state=false))`
 to skip both reading and writing this extra file.
 

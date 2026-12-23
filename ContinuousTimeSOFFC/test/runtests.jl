@@ -674,7 +674,9 @@ end
         @test is_solved(m.soffc)
     end
     if Base.find_package("ContinuousTimeSOFFCExa") !== nothing
+        Base.include(Module(:ExaBackendTests), joinpath(@__DIR__, "test_exa_backend.jl"))
         include("test_exa_reduced.jl")
+        include("test_exa_chance.jl")
         @testset "test_readme_soffc_exa.jl" begin
             m = Module(:ReadmeSoffcExa)
             Base.include(m, joinpath(@__DIR__, "test_readme_soffc_exa.jl"))

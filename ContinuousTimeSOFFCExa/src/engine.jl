@@ -384,7 +384,7 @@ function _remember!(e::Engine, st)
             rethrow()
         end
     end
-    ca === nothing || (e.cache[] = (model=ca.model, solver=ca.solver, last=copy(st.solution)))
+    ca === nothing || (e.cache[] = merge(ca, (last=copy(st.solution),)))
     e
 end
 
@@ -408,6 +408,9 @@ the initial barrier stays within MadNLP's `[mu_min, mu_init]`.
 
 MadNLP's counters are reset first, so every call gets the full `max_iter` and
 `sol.iter` (like `sol.time` and `sol.stats.counters`) is the work of this call.
+
+Engines returned by `solve_chance` reject `resolve!`. Repeat the
+`solve_chance` call with `guess=result.solution` to restart.
 """
 function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
     check_psd::Bool=true, check_weights::Bool=true)
@@ -417,6 +420,16 @@ end
 _prepare_restart!(e::Engine, v) = nothing
 
 function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+    # A raw restart skips initial feasibility and the chance multiplier updates.
+    hasproperty(e.cache[],:chance) && throw(ArgumentError(
+        "use solve_chance with guess=result.solution to restart a chance-constrained solve"))
+    st,t = _resolve_stats!(e;warm,warm_barrier,x0)
+    _finish(e,st,t,check_psd,check_weights)
+end
+
+# Chance updates need the accepted point after each inner solve. Construct
+# the trajectory and run solution diagnostics only when returning to the user.
+function _resolve_stats!(e; warm, warm_barrier, x0)
     ca = e.cache[]
     ca === nothing && error(
         "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
@@ -470,7 +483,7 @@ function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
         end
     end
     _remember!(e, st)
-    _finish(e, st, t, check_psd, check_weights)
+    st,t
 end
 
 """

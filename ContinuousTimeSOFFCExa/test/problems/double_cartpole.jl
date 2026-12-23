@@ -119,9 +119,11 @@ function check_swing_up()
 
     prob = feedback_problem()
     guess = complete_guess(prob, states(sooc), controls(sooc))
-    # Selecting :sweeps explicitly bypasses the automatic moment scaling of :auto.
-    sol = solve(prob; guess, linear_solver=:sweeps, autoscale=true, tol=1e-6, max_iter=500)
+    # The scaled swing-up can stall on MadNLP 0.11. Physical units reach
+    # the same full-KKT optimum on both supported versions.
+    sol = solve(prob; guess, linear_solver=:sweeps, autoscale=false, tol=1e-6, max_iter=500)
     @test sol.status === :SOLVE_SUCCEEDED
+    @test sol.objective ≈ 42885.355575 rtol=1e-6
     @test psd_report(sol).ok
     @test all(abs.(states(sol)[2:3, end] .- π) .< deg2rad(5))   # both poles end upright
 

@@ -4,9 +4,10 @@ using ContinuousTimeSOFFC
 makedocs(
     sitename  = "ContinuousTimeSOFFC.jl",
     authors   = "Bastien Berret",
-    format    = Documenter.HTML(prettyurls = false),
+    format    = Documenter.HTML(prettyurls = false, edit_link = nothing,
+                                repolink = "https://github.com/basberr/SOFFC.jl"),
     modules   = [ContinuousTimeSOFFC],
-    remotes   = nothing,    # no GitHub remote — local build only
+    remotes   = nothing,
     pages     = [
         "Home"            => "index.md",
         "Getting started" => "getting_started.md",

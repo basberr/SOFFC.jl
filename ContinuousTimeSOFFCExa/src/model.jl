@@ -323,7 +323,7 @@ end
 
 # Both discretizations need the same bounds and clamped start. Only the
 # reduced nominal engine uses midpoint lifts, at its chosen final time.
-function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothing,
+function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothing, tf_guess=nothing,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing,
     L_lb=nothing, L_ub=nothing)
     prob = e.prob
@@ -366,6 +366,10 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
     sv = zeros(e.nvar)
     left = e.x0c
     tf = something(midpoint_tf, d.T)
+    if e.oclk != 0 && !isnothing(tf_guess)
+        isfinite(tf_guess) || throw(ArgumentError("tf_guess must be finite"))
+        tf = clamp(tf_guess, d.Tmin, d.Tmax)
+    end
     p = _with_tf(d, params(e), tf)
     for t in 1:M
         o = (t - 1) * e.nnode
@@ -421,7 +425,7 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
         if midpoint_tf !== nothing && c.nxd > 0
             _init_lifts!(sv, o, c, prob, (left + xs) / 2, us, (t - 0.5) * tf / M, p, stage)
         else
-            _init_lifts!(sv, o, c, prob, xs, us, t * nominal_step(d), p, stage)
+            _init_lifts!(sv, o, c, prob, xs, us, t * (tf/M), p, stage)
         end
         left = xs
         if c.ntf > 0
@@ -443,7 +447,7 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
     if c.tail !== nothing
         xN = left
         ot = M * e.nnode
-        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, d.T, p, stage.weights))
+        sN = S_guess !== nothing ? S_guess[:, N] : pack_vech(_qf_at(prob, xN, tf, p, stage.weights))
         for k in 1:np
             sv[ot+k] = sN[k] / scS[k]
             lv[ot+k] = Blb[k] / scS[k]
@@ -455,7 +459,7 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
 end
 
 """
-    build_model(engine; x_guess, u_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
+    build_model(engine; x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
 
 Bounds, start values and the ExaModel itself.
 
@@ -468,7 +472,7 @@ a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
 Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
 the `(x, u)` actually stored.
 """
-function build_model(e::Engine; guess...)
+function build_model(e::Engine; _chance=nothing, guess...)
     sv, lv, uv = _initial_values(e, nothing; guess...)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
@@ -500,6 +504,13 @@ function build_model(e::Engine; guess...)
     obj_rows = Int[]
     obj_cols = Int[]
     obj_hess_structure!(obj_rows, obj_cols, e)
+    if !isnothing(_chance)
+        if _chance.native
+            core = _add_chance_constraints(core,vv,_chance,host_eval)
+        else
+            cb = _augmented_callbacks(cb,_chance,obj_rows,obj_cols)
+        end
+    end
     has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,

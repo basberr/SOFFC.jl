@@ -45,6 +45,8 @@ function coefficient_expr(p, lifted, exact=false)
     f, mass = CT._drift_maps(p,x,u,t,par)
     M = isnothing(mass) ? Matrix{Float64}(I,n,n) : mass
     # M can be constant even if prescaling removed all the lifted rows.
+    # Keep both ends of each coupling so M is identity outside this block.
+    mass_rows = isnothing(mass) ? Int[] : sort!(union(CT._lift_rows(M,n), CT._lift_rows(M',n)))
     Jx, Ju = CT._drift_jacobians(f,mass,x,u,lifted ? z[n+m+1:n+m+n] : nothing)
     J = Matrix(Jx)
     G = Matrix(CT._u2(p,p.G_rhs,x,u,t,par))
@@ -96,7 +98,7 @@ function coefficient_expr(p, lifted, exact=false)
     hess = isempty(keep) ? nothing : CT._emit_expr(:iip,h[keep],z)
     # Use the same compressed coordinate order as NewtonKrylov.
     contract = exact ? contracted_hessian(raw, vars[sort!(unique(cols))], z) : nothing
-    (; sizes,edges,idx,rows,cols,nv,curvature,hess,contract,cross=CT._cross_terms(p),noise=CT._noise1(p),
+    (; sizes,edges,idx,rows,cols,nv,mass_rows,curvature,hess,contract,cross=CT._cross_terms(p),noise=CT._noise1(p),
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
@@ -130,6 +132,7 @@ end
 (k::CoefficientKernel)(out,z) = (k.f(out,z); nothing)
 (k::CoefficientKernel)(out,z,Γ) = (k.f(out,z,Γ); nothing)
 kernel(expr) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf))
+include("chance.jl")
 
 materialize(a::AbstractMatrix) = a
 function materialize(a)
@@ -161,11 +164,14 @@ function coefficients(p,lifted,use_cache,cache_dir,exact,trace)
     kernel_for(p,k),Qf
 end
 
-function terminal_pullback!(out,r,ΓQf)
+# The terminal weight can depend on both x(T) and the last clock copy.
+function terminal_pullback!(out,e,r,ΓQf)
+    ix = first(ranges(e,e.M))
     weight,nz = r.weight,r.terminal_nz
     weight.jac!(nz,r.terminal)
     for i in eachindex(nz)
-        out[weight.cols[i]] += nz[i]*ΓQf[weight.rows[i]]
+        j = weight.cols[i]
+        out[j <= e.nx ? ix[j] : clock(e,e.M)] += nz[i]*ΓQf[weight.rows[i]]
     end
 end
 
@@ -191,7 +197,6 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
         L_lb=nothing,L_ub=nothing,tf_guess=nothing,
         gain_policy=default_gain_policy(p,reduced_engine),
         exact=!CT._covariance(p),guess...)
-    CT._free_time(p) && CT._covariance(p) && throw(ArgumentError("reduced covariance requires fixed time"))
     gain_policy = check_gain_policy(p, gain_policy)
     if gain_policy === :eliminated
         any(!isnothing,(L_guess,L_lb,L_ub)) && throw(ArgumentError(

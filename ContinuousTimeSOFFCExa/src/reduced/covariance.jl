@@ -2,7 +2,7 @@ function regulator_sample!(S,f,U,r,j,remaining)
     remaining == r.dt[j] && return copyto!(S,r.allS[j])
     c = r.nodes[j].c
     refresh_flow!(f,remaining,c.Ac',c.L,c.Qc)
-    step!(S,U,f,r.allS[j+1])
+    step!(S,U,f,step_weight(r,j))
 end
 
 # Public sign: u = ubar - K*xhat. Start from the Riccati solution at the
@@ -79,7 +79,7 @@ function noise_maps!(maps,k,c,z,work)
     for blocks in (maps.gx,maps.gu,maps.hx), D in blocks
         i += 1
         copyto!(D,work.blocks[i])
-        blocks === maps.hx || ldiv!(c.fac,D)
+        blocks === maps.hx || mass_solve!(c.fac,D,work)
     end
     nothing
 end
@@ -167,7 +167,8 @@ function cov_step!(t,c,stage,ws)
     valid_covariance!(T,t.Pnext) || return false
     # The estimate step has drift A − B L and source P̄ D P̄, with Z = P̄.
     Z .= (P .+ t.Pnext)./2
-    mul!(innovation,mul!(T,Z,D),Z)
+    # This step's observation covariance includes the noise correction.
+    innovation!(innovation,(;c.C,WC=wc,D),Z,T)
     estimate_step!(est,stage.F,innovation,h,ws.zero)
     valid_covariance!(T,est.Ynext)
 end
@@ -198,7 +199,7 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
     A .+= dF
     mul!(B,dF,K',-1.,1.)
     mul!(dK,c.B',dF,-1.,1.)
-    mul!(T,mul!(V,dB,Z),D)
+    observation_source!(T,(;c.C,WC=wc,D),Z,dB,V)
     dZ .= (T .+ T')./2
     T .= ΛP .+ dZ
     congruence!(dP,U,T)
@@ -250,10 +251,7 @@ function cov_pullback!(out,k,c,z,maps,work,channels=nothing)
     b = work.blocks
     nz = work.nz
     k.jac!(nz,z)
-    function reverse_mass!(i,Y)
-        ldiv!(c.fac',b[i])
-        mul!(b[1],b[i],Y',-1.,1.)
-    end
+    reverse_mass!(i,Y) = mass_pullback!(work,c.fac,b[i],Y)
     if k.noise
         nw = length(maps.gx)
         if isnothing(channels)
@@ -301,11 +299,10 @@ end
 
 function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
     r = w.r
-    ix = first(ranges(e,e.M))
     ΛP, ΛΣ, halfWP, halfWΣ, Σ̄ = ntuple(i->ws.scratch[i+7],5)
     if !(r.weight isa AbstractMatrix)
         ΛP .= r.allP[end] .+ Σ[end]
-        terminal_pullback!(view(out,ix),r,ΛP)
+        terminal_pullback!(out,e,r,ΛP)
     end
     copyto!(ΛP,r.allS[end])
     copyto!(ΛΣ,r.allS[end])
@@ -334,6 +331,11 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
             mul!(dK,work.BT,Σ̄,2h,1.)
             halfWP .= (h/2).*c.Q
             halfWΣ .= (h/2).*QK
+            # A node penalty depends on the sum of the two covariances.
+            if hasproperty(w,:chance)
+                ΛP .+= w.chance.prices[j+1]
+                ΛΣ .+= w.chance.prices[j+1]
+            end
             ΛP .+= halfWP
             ΛΣ .+= halfWΣ
             # A perturbation of the gain moves the next estimate by
@@ -399,13 +401,19 @@ function covariance_oracle(e,k,nom,meta,counts,w)
     HL = [zeros(n*m,n*m) for _ in 1:M]
     function forward!(v,Hu)
         try
-            cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
+            cost = cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)
+            hasproperty(w,:chance) && isfinite(cost) ?
+                explicit_penalty!(w,e,v,Σ,cost) : cost
         catch err
             err isa Union{SingularException,PosDefException} || rethrow()
             Inf
         end
     end
-    pullback!(out,Hu) = cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
+    function pullback!(out,Hu)
+        cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
+        hasproperty(w,:chance) && add_mean_gradient!(out,e,w.chance,r.allP,Σ)
+        out
+    end
     (;cb,update!,invalidate!) = moment_callbacks(e,nom,meta.x0,forward!,pullback!;HL)
     function evaluate(v)
         cost = update!(v)

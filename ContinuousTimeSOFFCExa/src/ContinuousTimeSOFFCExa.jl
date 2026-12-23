@@ -11,6 +11,7 @@ import ForwardDiff
 import Random
 import Serialization
 
+export saturation, solve_chance, InRegion, Interval, Disk, Rectangle
 export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
     NodeCode, Engine, build_node_code, build_model, build_solver, solve,
     check_derivatives, kind_of, pack_vech, unpack_P, residual!, residual_oop,
@@ -57,6 +58,9 @@ include("gainstart.jl")      # :covariance: the start's gains from their own rec
 include("api.jl")            # solve
 include("reduced/midpoint.jl")
 include("reduced/interface.jl")
+include("full_chance.jl")
+include("regions.jl")
+include("chance.jl")
 
 function __init__()
     _ka_extension_loaded[] =

@@ -4,6 +4,20 @@ function congruence!(Ω, U, Λ)
     sym!(rdiv!(Ω, U'))
 end
 
+# D P S = Cᵀ ((WC P) S), with WC = (H Hᵀ)⁻¹ C.
+function observation_source!(out,c,P,S,tmp)
+    y = size(c.C,1)
+    if 2y <= size(P,1)
+        X,Y = view(tmp,1:y,:),view(tmp,y+1:2y,:)
+        mul!(X,c.WC,P)
+        mul!(Y,X,S)
+        mul!(out,c.C',Y)
+    else
+        mul!(tmp,c.D,P)
+        mul!(out,tmp,S)
+    end
+end
+
 # Each midpoint contributes half its cost weight to each endpoint.
 # Add the output half before transferring Λ, then the input half after.
 function filter_adjoint!(w)
@@ -14,19 +28,19 @@ function filter_adjoint!(w)
     copyto!(ΛP, S[end])
     for i in reverse(eachindex(r.nodes))
         P̄ .= (P[i] .+ P[i+1]) ./ 2
-        S̄ .= (S[i] .+ S[i+1]) ./ 2
+        S̄ .= (S[i] .+ step_weight(r,i)) ./ 2
         c = r.nodes[i].c
         # Wᴾ/2 = h (Q + D P̄ S̄ + S̄ P̄ D) / 2.
-        mul!(halfWP, c.D, P̄)
-        mul!(tmp, halfWP, S̄)
+        observation_source!(tmp,c,P̄,S̄,halfWP)
         halfWP .= (r.dt[i]/2) .* (c.Q .+ tmp .+ tmp')
+        hasproperty(r,:prices) && (ΛP .+= r.prices[i+1])
         ΛP .+= halfWP
         congruence!(ΩP[i], UP[i], ΛP)
         ΛP .= ΩP[i] .+ halfWP
     end
 end
 
-function regulator_adjoint!(w)
+function regulator_adjoint!(w,Σ=get(w,:estimate,nothing))
     r = w.r
     P = r.allP
     t = first(w.chunk)
@@ -36,12 +50,14 @@ function regulator_adjoint!(w)
     for j in eachindex(r.nodes)
         P̄ .= (P[j] .+ P[j+1]) ./ 2
         # Wˢ/2 = h P̄ D P̄ / 2.
-        mul!(tmp, P̄, r.nodes[j].c.D)
-        mul!(halfWS, tmp, P̄)
+        innovation!(halfWS,r.nodes[j].c,P̄,tmp)
         halfWS .*= r.dt[j]/2
         ΛS .+= halfWS
         congruence!(ΩS[j], US[j], ΛS)
         ΛS .= ΩS[j] .+ halfWS
+        # After the right half of the innovation, the node adjoint is
+        # the covariance of the estimate. Save it when the caller needs it.
+        isnothing(Σ) || sym!(copyto!(Σ[j+1],ΛS))
     end
 end
 
@@ -95,9 +111,9 @@ function add_weights!(work, w, i)
     ΓAp, ΓDp, ΓWp, ΓAs, ΓDs, ΓWs = work.weights
     ΩP, ΩS = w.lp[i], w.ls[i]
     graph_add!(work, ΓAp, ΓDp, ΓWp, node.fp, P[i], ΩP, h)
-    graph_add!(work, ΓAs, ΓDs, ΓWs, node.fs, S[i+1], ΩS, h)
+    graph_add!(work, ΓAs, ΓDs, ΓWs, node.fs, step_weight(r,i), ΩS, h)
     P̄ .= (P[i] .+ P[i+1]) ./ 2
-    S̄ .= (S[i] .+ S[i+1]) ./ 2
+    S̄ .= (S[i] .+ step_weight(r,i)) ./ 2
     # The regulator slots are Aᵀ, Q, Du, so transpose its drift weight.
     ΓA .+= ΓAp .+ ΓAs'
     if length(work.blocks) > 8
@@ -133,20 +149,16 @@ function descriptor_vjp!(work, k, c)
     ΓA, ΓD, ΓW, ΓDu, ΓQ = work.adj
     jm, ja, jb, jg, jc, jh, jq, jr = work.blocks
     ZB, ZC, Nc = c.BR, c.WC, c.N
-    ldiv!(c.fac', copyto!(ja, ΓA))
+    fill!(jm,0.)
+    mass_pullback!(work,c.fac,copyto!(ja,ΓA),c.A)
     mul!(jb, ΓDu, ZB, 2., 0.)
     if k.cross
         Z = c.R \ Nc'
         jb .-= work.crossA*Z'
     end
-    ldiv!(c.fac', jb)
+    mass_pullback!(work,c.fac,jb,c.B)
     mul!(jg, ΓW, c.G, 2., 0.)
-    ldiv!(c.fac', jg)
-    mul!(jm, ja, c.A')
-    mul!(work.tmp, jb, c.B')
-    jm .+= work.tmp
-    mul!(work.tmp, jg, c.G')
-    jm .= .-(jm .+ work.tmp)
+    mass_pullback!(work,c.fac,jg,c.G)
     mul!(jc, ZC, ΓD, 2., 0.)
     mul!(work.sensor, jc, ZC')
     mul!(jh, work.sensor, c.H, -1., 0.)
@@ -189,8 +201,8 @@ function control_curvature!(Hu,work,k,c,z)
     fill!(Hu,0.)
     if !iszero(J)
         massWeight = work.tmp
-        ldiv!(c.fac',copyto!(massWeight,ΓW))
-        rdiv!(massWeight,c.fac)
+        mass_solve!(c.fac',copyto!(massWeight,ΓW),work)
+        mass_solve!(c.fac',massWeight',work)
         for D in eachslice(J;dims=3)
             mul!(work.tmpG,massWeight,D)
             mul!(Hu,D',work.tmpG,2.,1.)
@@ -211,12 +223,16 @@ end
 function workspace_gradient!(out,e,k,w,Hu)
     r = w.r
     # ΓQf = P_N from the terminal trace, plus ΛS_N when S_N = Qf.
-    ΓQf = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
+    if hasproperty(w,:estimate)
+        # The chance objective already ran the regulator adjoint at this point.
+        filter_adjoint!(w)
+        ΓQf = copyto!(w.seq[6],w.estimate[end])
+    else
+        ΓQf = k.openloop ? openloop_adjoint!(w) : adjoints!(w)
+    end
     if !(r.weight isa AbstractMatrix)
-        ix = first(ranges(e,e.M))
-        indices = e.oclk == 0 ? ix : [ix;clock(e,e.M)]
         k.openloop || (ΓQf .+= r.P[end])
-        terminal_pullback!(view(out,indices),r,ΓQf)
+        terminal_pullback!(out,e,r,ΓQf)
     end
     Threads.@threads for t in eachindex(w.chunk)
         work = w.chunk[t]
