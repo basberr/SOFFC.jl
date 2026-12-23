@@ -21,14 +21,14 @@ of size `(nu, nx)`. Gains and bounds use physical units.
 
 Start with `linear_solver=:auto`. On CPU it selects `:sweeps` with
 moment scaling for standard Float64 SOOC and SOFFC problems.
-Deterministic problems, other KKT layouts and `nlp_scaling=true` use
+Float32 models, deterministic problems, other KKT layouts and `nlp_scaling=true` use
 `:mumps`. [Chance solves](chance.md) have separate defaults.
 
 | `linear_solver` | When to use it |
 |---|---|
 | `:mumps` | General sparse direct solve. A useful reference for comparing with sweeps. |
 | `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97` | Sparse direct alternatives with licensed HSL. Check `ContinuousTimeSOFFCExa.hsl_functional()`. |
-| `:blocktridiag` | Deterministic Float64 CPU problem with the standard KKT layout. Also used inside sweeps. |
+| `:blocktridiag` | Deterministic CPU problem with the standard KKT layout. Also used inside sweeps. |
 | `:sweeps` | Structured CPU solve for SOOC and SOFFC. |
 | `:umfpack`, `:ldl`, `:lapack` | Other MadNLP factorizations. `:lapack` uses dense matrices. |
 | `:cholmod` | Requires a positive definite system. The default KKT matrix is indefinite. |
@@ -70,6 +70,13 @@ Call [`sweep_stats`](@ref) on `swept.engine` for iterations,
 full-system `fallbacks` and `inner_fallbacks`. Set `sweep_verbose=true`
 to see individual solves.
 
+## Precision
+
+Both methods accept `eltype=Float32` or `Float64` (default except on Metal).
+Float32 uses `tol=1e-4` by default. Check `eltype(sol.stats.solution)` for
+the solver precision. Returned trajectories and warm starts use Float64.
+Initialization, restoration and probability calculations can also use Float64.
+
 ## GPU execution
 
 Load the device packages before ContinuousTimeSOFFCExa in a fresh session.
@@ -81,10 +88,23 @@ using KernelAbstractions, CUDA, MadNLPGPU, ContinuousTimeSOFFCExa
 sol = solve(prob; backend=CUDABackend(), linear_solver=:cudss)
 ```
 
-`eval_on=:host` keeps function evaluations on the CPU and factorization
-on the GPU. This adds transfers at each evaluation. Leave `codegen=:auto`
-to select compatible generated functions.
+On Apple Silicon, use MadNLP 0.12 and SparseDirectSolver. Metal defaults
+to Float32.
+
+```julia
+using Metal, SparseDirectSolver, KernelAbstractions, ContinuousTimeSOFFCExa
+
+sol = solve(prob; method=:reduced_kkt, backend=Metal.MetalBackend(), eval_on=:host)
+```
+
+- Full KKT keeps MadNLP on the device. `eval_on=:host` copies data for
+  each function evaluation. `:auto` uses device evaluation except for
+  bounded probability targets, which require host evaluation.
+- Reduced KKT keeps MadNLP, the moment sweeps and the Hessian updates
+  on the CPU. Only the sparse factorization and linear solves run on
+  the GPU (`:sds` on Metal, `:cudss` on NVIDIA). Use `:auto` or `:host`.
+  Transfers can dominate on small problems.
 
 GPU covariance support is experimental. Structural restoration and some
-first-order noise initialization steps are CPU-only. [`gpu_readiness`](@ref)
-checks kernel arguments. Verify the solve on the target device.
+first-order noise initialization steps are CPU-only. For full KKT,
+[`gpu_readiness`](@ref) checks kernel arguments. Verify the solve on the target device.

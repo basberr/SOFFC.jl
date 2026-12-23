@@ -28,7 +28,7 @@ end
 
 function openloop_integral(c,P0,h,m)
     n = size(P0,1)
-    f,fac = flow_storage(n),lu_storage(n)
+    f,fac = flow_storage(n,eltype(c.A)),lu_storage(n,eltype(c.A))
     refresh_flow!(f,h/m,c.A,c.D,c.V)
     openloop_factor!(fac,f.E)
     X,Y = copy(P0),similar(P0)

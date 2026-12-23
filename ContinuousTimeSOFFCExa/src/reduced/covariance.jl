@@ -11,9 +11,10 @@ function riccati_gains(w,k;noise=k.noise)
     r = w.r
     maps = noise ? noise_storage(first(r.nodes).c,k) : nothing
     noise && adjoints!(w)
+    T = eltype(r.P[1])
     m,n = size(r.nodes[1].c.B')
-    L = zeros(m,n,length(r.grid.edge)-1)
-    f,U,S = flow_storage(n),lu_storage(n),zeros(n,n)
+    L = zeros(T,m,n,length(r.grid.edge)-1)
+    f,U,S = flow_storage(n,T),lu_storage(n,T),zeros(T,n,n)
     for i in axes(L,3)
         a,b = r.grid.edge[i],r.grid.edge[i+1]
         mid = (a+b)÷2
@@ -59,16 +60,18 @@ end
 
 # Only explicit gains need the closed-loop noise maps Gx - Gu*K.
 function noise_storage(c,k)
+    T = eltype(c.B)
     n,m = size(c.B)
     channels = axes(c.G,2)
-    (;gx=[zeros(n,n) for _ in channels],gu=[zeros(n,m) for _ in channels],
+    (;gx=[zeros(T,n,n) for _ in channels],gu=[zeros(T,n,m) for _ in channels],
       hx=[similar(c.C) for _ in axes(c.H,2)],offset=8+Int(k.cross))
 end
 
 function cov_stage(c,k)
+    T = eltype(c.B)
     n,m = size(c.B)
-    maps = k.noise ? (;noise_storage(c,k)...,closed=[zeros(n,n) for _ in axes(c.G,2)]) : nothing
-    (;F=zeros(n,n),QK=zeros(n,n),K=zeros(m,n),maps)
+    maps = k.noise ? (;noise_storage(c,k)...,closed=[zeros(T,n,n) for _ in axes(c.G,2)]) : nothing
+    (;F=zeros(T,n,n),QK=zeros(T,n,n),K=zeros(T,m,n),maps)
 end
 
 function noise_maps!(maps,k,c,z,work)
@@ -105,9 +108,10 @@ end
 # X and Y hold the P and Σ used to evaluate the noise. The full step
 # reads the predictor here while P and est.Y keep the original inputs.
 function cov_storage(c,P,S,X,Y,h,Pnext,Ynext)
+    T = eltype(P)
     n = size(P,1)
-    est = (;U=lu_storage(n),f=flow_storage(n),Y=S,Ynext)
-    (;P,X,Y,h,wc=similar(c.WC),D=similar(P),f=flow_storage(n),U=lu_storage(n),
+    est = (;U=lu_storage(n,T),f=flow_storage(n,T),Y=S,Ynext)
+    (;P,X,Y,h,wc=similar(c.WC),D=similar(P),f=flow_storage(n,T),U=lu_storage(n,T),
         Pnext,Z=similar(P),est)
 end
 
@@ -120,11 +124,12 @@ function cov_pair(c,stage,P,S,h,Pnext,Snext)
 end
 
 function cov_workspace(c)
+    T = eltype(c.B)
     n,m = size(c.B)
     ny = size(c.C,1)
-    (;zero=zeros(n,n),noise=zeros(n,n),obs=zeros(ny,ny),sensor=zeros(ny,n),
-      gain=zeros(m,m),gain_tmp=zeros(n,m),
-      scratch=[zeros(n,n) for _ in 1:12],bars=[zeros(n,n) for _ in 1:8])
+    (;zero=zeros(T,n,n),noise=zeros(T,n,n),obs=zeros(T,ny,ny),sensor=zeros(T,ny,n),
+      gain=zeros(T,m,m),gain_tmp=zeros(T,n,m),
+      scratch=[zeros(T,n,n) for _ in 1:12],bars=[zeros(T,n,n) for _ in 1:8])
 end
 
 # Test a scratch copy with a roundoff allowance. Reject unusable trial
@@ -134,7 +139,7 @@ function valid_covariance!(buffer,X)
     isfinite(scale) || return false
     copyto!(buffer,X)
     for i in axes(buffer,1)
-        buffer[i,i] += 64eps(Float64)*size(X,1)*max(1.,scale)
+        buffer[i,i] += 64eps(eltype(X))*size(X,1)*max(1.,scale)
     end
     _,info = LinearAlgebra.LAPACK.potrf!('U',buffer)
     iszero(info)
@@ -365,12 +370,13 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
 end
 
 function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
+    T = CT._eltype(e)
     n,m,M = e.nx,e.nu,e.M
     L = isnothing(L_guess) ? riccati_gains(w,k) : copy(L_guess)
     lo = repeat(vec(something(L_lb,fill(-Inf,m,n))),M)
     hi = repeat(vec(something(L_ub,fill(Inf,m,n))),M)
     all(lo .<= hi) || throw(ArgumentError("inconsistent gain bounds"))
-    meta = (;x0=[base.x0;clamp.(vec(L),lo,hi)],lvar=[base.lvar;lo],uvar=[base.uvar;hi])
+    meta = (;x0=T[base.x0;clamp.(vec(L),lo,hi)],lvar=T[base.lvar;lo],uvar=T[base.uvar;hi])
     # Nominal stencils have zero columns in the gain block.
     meanpart(v) = view(v,1:e.nvar)
     function nominal_grad!(out,v)
@@ -379,26 +385,27 @@ function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
         out
     end
     nom = merge(nominal,(;
-        obj=Callback(v->nominal.obj(meanpart(v))),
-        grad! = Callback(nominal_grad!),
-        objh! = Callback((o,v)->nominal.objh!(o,meanpart(v))),
-        res! = Callback((o,v)->nominal.res!(o,meanpart(v))),
-        jac! = Callback((o,v)->nominal.jac!(o,meanpart(v))),
-        hess! = Callback((o,v,y)->nominal.hess!(o,meanpart(v),y))))
+        obj=Callback(T,v->nominal.obj(meanpart(v))),
+        grad! = Callback(T,nominal_grad!),
+        objh! = Callback(T,(o,v)->nominal.objh!(o,meanpart(v))),
+        res! = Callback(T,(o,v)->nominal.res!(o,meanpart(v))),
+        jac! = Callback(T,(o,v)->nominal.jac!(o,meanpart(v))),
+        hess! = Callback(T,(o,v,y)->nominal.hess!(o,meanpart(v),y))))
     covariance_oracle(e,k,nom,meta,counts,w)
 end
 
 function covariance_oracle(e,k,nom,meta,counts,w)
+    T = CT._eltype(e)
     n,m,M = e.nx,e.nu,e.M
     gains(v) = reshape(view(v,e.nvar+1:length(v)),m,n,M)
     r = w.r
-    Σ = [zeros(n,n) for _ in r.allP]
+    Σ = [zeros(T,n,n) for _ in r.allP]
     c = r.nodes[1].c
     ws = cov_workspace(c)
     stages = [cov_stage(c,k) for _ in 1:M]
     tape = [(;stage=stages[i],pair=cov_pair(c,stages[i],r.allP[j],Σ[j],r.dt[j],
                     r.allP[j+1],Σ[j+1])) for i in 1:M for j in interval_steps(r,i)]
-    HL = [zeros(n*m,n*m) for _ in 1:M]
+    HL = [zeros(T,n*m,n*m) for _ in 1:M]
     function forward!(v,Hu)
         try
             cost = cov_forward!(e,k,w,v,gains(v),Σ,tape,ws)

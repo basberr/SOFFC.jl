@@ -67,6 +67,13 @@ end
 _eltype(::Engine{T}) where {T} = T
 _is_metal(backend) = backend !== nothing && nameof(typeof(backend)) === :MetalBackend
 
+function _solver_type(precision,backend)
+    T = something(precision,_is_metal(backend) ? Float32 : Float64)
+    T in (Float32,Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
+    _is_metal(backend) && T !== Float32 && throw(ArgumentError("Metal requires Float32"))
+    T
+end
+
 # From KernelAbstractions 0.10, `KA.CPU()` is PoCL: its kernels go through
 # GPUCompiler like a device's, so their arguments must be isbits there too.
 const _KA_CPU_COMPILES = pkgversion(KA) >= v"0.10"
@@ -95,7 +102,8 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
     Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
 
 For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
-CPU engine. Pass the same method to [`solve`](@ref) when reusing the engine.
+CPU engine. A GPU backend only factors and solves the sparse linear system.
+Use `eval_on=:host` or leave the default `:auto`. Pass the same method to [`solve`](@ref) when reusing the engine.
 The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary
@@ -130,9 +138,7 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
     eval_on in (:auto, :device, :host) ||
         error("eval_on must be :auto, :device or :host, got :$eval_on")
     model_backend = backend
-    T = eltype === nothing ? (_is_metal(model_backend) ? Float32 : Float64) : eltype
-    _is_metal(model_backend) && T === Float64 &&
-        error("Apple Metal does not support Float64; pass `eltype = Float32` (or omit `eltype` to default to Float32 on Metal).")
+    T = _solver_type(eltype,model_backend)
     eval_on === :host && (backend = nothing)
     ondevice = _compiles_kernels(backend)
     # A RuntimeGeneratedFunction is not isbits, so a device forces `:eval`.

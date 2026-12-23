@@ -1,8 +1,9 @@
 # The nominal engine owns the deterministic trace. Keep the original stochastic
 # problem on the outer engine so accessors and continuation see the right model.
-struct ReducedEngine{P,E}
+struct ReducedEngine{P,E,B}
     prob::P
     nominal::E
+    model_backend::B
     trace_key::NamedTuple  # the stochastic maps are absent from nominal.code
     gain_policy::Symbol
     P0::Matrix{Float64}
@@ -32,21 +33,28 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
     policy = Midpoint.check_gain_policy(p,
         something(gain_policy, Midpoint.default_gain_policy(p,engine)))
-    isnothing(backend) && eval_on in (:auto,:host) && eltype in (nothing,Float64) &&
-        codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
-        "reduced KKT uses the Float64 CPU oracle with automatic code generation"))
+    eval_on in (:auto,:host) || throw(ArgumentError(
+        "reduced KKT supports eval_on=:host or :auto. A GPU backend only solves the sparse linear system."))
+    codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
+        "reduced KKT requires codegen=:auto or :rgf and generates its own node code"))
+    backend === KA.CPU() && (backend = nothing)
     if !isnothing(engine)
         _check_reduced_engine(p,engine,policy)
+        isnothing(eltype) || eltype === _eltype(engine) || throw(ArgumentError("engine precision mismatch"))
+        isnothing(backend) || backend === engine.model_backend || throw(ArgumentError("engine backend mismatch"))
         return _sync_engine!(engine,p)
     end
+    isnothing(backend) || _is_metal(backend) || nameof(typeof(backend)) === :CUDABackend ||
+        throw(ArgumentError("unsupported reduced KKT backend"))
+    T = _solver_type(eltype,backend)
     d = p.data
     _check_observation(p,d.x0,0.,_pnum(d))
     det = p isa DetProblem ? p : DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
-    b = Engine(det;verbose,use_cache,cache_dir)
+    b = Engine(det;eltype=T,verbose,use_cache,cache_dir)
     n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
     trace = p isa DetProblem ? b.code.trace_key : compute_trace_key(p)
-    ReducedEngine(p,b,trace,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
+    ReducedEngine(p,b,backend,trace,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
 end
 
 function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
@@ -107,7 +115,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
         P_guess=nothing,S_guess=nothing,Σ_guess=nothing,
         L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,warm=nothing,warm_start=nothing,
-        mu_init=nothing,tol=1e-8,autoscale=false,nlp_scaling=false,
+        mu_init=nothing,tol=nothing,autoscale=false,nlp_scaling=false,
         discretization=:implicit_midpoint,hessian=nothing,kwargs...)
     discretization === :implicit_midpoint || throw(ArgumentError("reduced KKT requires :implicit_midpoint"))
     nlp_scaling && throw(ArgumentError("reduced KKT requires nlp_scaling=false"))
@@ -131,7 +139,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     exact = hessian === :exact && !_covariance(e.prob)
     a = _reduced_model(e;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub,substeps,use_cache,cache_dir,exact)
     isnothing(warm) || copyto!(a.meta.x0,warm.x)
-    tol = something(tol,1e-8)
+    tol = something(tol,_eltype(e) === Float32 ? 1e-4 : 1e-8)
     # Preserve a feasible midpoint trajectory on transfer. For a nearly
     # feasible start, MadNLP's second-order correction can accept enormous
     # increases in covariance cost for tiny decreases in the mean defect.
@@ -145,7 +153,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     end
     merge!(opts,Dict{Symbol,Any}(kwargs))
     isnothing(warm) || (opts[:dual_initialized]=true)
-    ca = Midpoint.solver_model(a;tol,hessian,opts...)
+    ca = Midpoint.solver_model(a;backend=e.model_backend,tol,hessian,opts...)
     grid_data = substeps === :auto && !isnothing(a.w) ? _grid_data(e) : nothing
     e.cache[] = merge(ca,(;grid_data))
     ca.solver
@@ -202,7 +210,8 @@ function warm_state(e::ReducedEngine)
               s.mu,Float64[],Float64[])
 end
 
-_pack_nodes(X) = reduce(hcat,pack_vech.(X))
+# Match the full solver’s Float64 trajectory and warm-start format.
+_pack_nodes(X) = convert(Matrix{Float64},reduce(hcat,pack_vech.(X)))
 
 # The regulator weights may change at a substep boundary. Keep both
 # one-sided limits. LinearControls selects the right limit at a shared knot.
@@ -210,7 +219,7 @@ function _gain_signal(a,r,tx,tu,tm)
     if !hasproperty(r,:allS)
         # Explicit feedback is held over each nominal interval.
         t = repeat(tx;inner=2)[2:end-1]
-        return TrajectorySignal(t,repeat(r.L;inner=(1,1,2)))
+        return TrajectorySignal(t,repeat(convert(Array{Float64,3},r.L);inner=(1,1,2)))
     end
     # Retain exact midpoint samples already computed for the legacy L field
     # if they fall inside a substep. Endpoint gains need only a small solve.
@@ -283,7 +292,7 @@ end
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
     X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
-    tf = e.nominal.oclk == 0 ? e.prob.data.T : st.solution[e.nominal.oclk+1]
+    tf = e.nominal.oclk == 0 ? e.prob.data.T : Float64(st.solution[e.nominal.oclk+1])
     valid_time = isfinite(tf) && tf > 0
     finite = valid_time && all(isfinite,st.solution)
     r = finite && !isnothing(a.w) ? a.evaluate(st.solution) : nothing
@@ -310,7 +319,7 @@ function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     _check_solution(sol,check_psd,check_weights)
 end
 
-_eltype(::ReducedEngine) = Float64
+_eltype(e::ReducedEngine) = _eltype(e.nominal)
 
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
     _hasW(s.engine.prob) || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))

@@ -278,9 +278,9 @@ function _solve_chance(prob, b, opts, autoscale, options)
         target isa CTE.InRegion || throw(ArgumentError("use chance_terminal=InRegion(map, region)"))
         target = CTE.InRegion(_event_map(target.map, prob.data), target.region)
     end
-    tol = something(get(options, :tol, opts.tol), 1e-8)
+    tol = get(options, :tol, opts.tol)
     warm = opts.warm_start ? (;warm_start=true) : (;)
-    CTE.solve_chance(prob; b.chance_bounds, chance_path=_event_map(b.chance_path, prob.data),
+    CTE.solve_chance(prob; b.eltype, b.chance_bounds, chance_path=_event_map(b.chance_path, prob.data),
         b.path_probability, chance_terminal=target, b.terminal_probability, autoscale, warm..., options..., tol)
 end
 

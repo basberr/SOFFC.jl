@@ -131,16 +131,16 @@ struct CoefficientKernel
 end
 (k::CoefficientKernel)(out,z) = (k.f(out,z); nothing)
 (k::CoefficientKernel)(out,z,Γ) = (k.f(out,z,Γ); nothing)
-kernel(expr) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf))
+kernel(expr,T=Float64) = isnothing(expr) ? nothing : CoefficientKernel(CT._compile_expr(expr,:rgf,T))
 include("chance.jl")
 
-materialize(a::AbstractMatrix) = a
-function materialize(a)
+materialize(a::AbstractMatrix,T=Float64) = convert(Matrix{T},a)
+function materialize(a,T=Float64)
     data = Base.structdiff(a,(;val=nothing,jac=nothing,hess=nothing,contract=nothing))
     c = a.contract
-    contract = isnothing(c) ? nothing : (;c.rows, c.cols, eval! = kernel(c.expr))
-    merge(data,(;contract, values! = kernel(a.val), jac! = kernel(a.jac),
-                 hess! = kernel(get(a,:hess,nothing))))
+    contract = isnothing(c) ? nothing : (;c.rows, c.cols, eval! = kernel(c.expr,T))
+    merge(data,(;contract, values! = kernel(a.val,T), jac! = kernel(a.jac,T),
+                 hess! = kernel(get(a,:hess,nothing),T)))
 end
 # Formulation flags belong to the live problem, including on cache hits.
 kernel_for(p,k) = merge(k,(;openloop=p isa CT.SOOCProblem,covariance=CT._covariance(p)))
@@ -148,17 +148,21 @@ trace_coefficients(p, lifted, exact=false) = kernel_for(p,materialize(coefficien
 terminal_weight(p, exact=false) = materialize(terminal_expr(p,exact))
 const traces = Dict{Any,Any}()
 const trace_version = CT._code_fingerprint(@__FILE__)
-function coefficients(p,lifted,use_cache,cache_dir,exact,trace)
-    use_cache || return (trace_coefficients(p,lifted,exact),terminal_weight(p,exact))
+function coefficients(p,lifted,use_cache,cache_dir,exact,trace,T=Float64)
+    compile(ast) = map(a -> materialize(a,T),ast)
+    if !use_cache
+        k,Qf = compile((coefficient_expr(p,lifted,exact),terminal_expr(p,exact)))
+        return kernel_for(p,k),Qf
+    end
     key = merge(CT.compute_cache_key(p,trace),(;midpoint=trace_version,lifted,exact))
     k,Qf = lock(CT._CODE_LOCK) do
-        get!(traces,key) do
+        get!(traces,(key,T)) do
             ast = CT.load_cached_node_ast(p;key,cache_dir,ast_type=Tuple)
             if isnothing(ast)
                 ast = (coefficient_expr(p,lifted,exact),terminal_expr(p,exact))
                 CT.save_cached_node_ast(p,ast;key,cache_dir)
             end
-            map(materialize,ast)
+            compile(ast)
         end
     end
     kernel_for(p,k),Qf
@@ -215,13 +219,14 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
         end
     end
     tf = e.oclk == 0 || isnothing(tf_guess) ? p.data.T : clamp(tf_guess,p.data.Tmin,p.data.Tmax)
-    meta = CT._initial_values(e, tf; guess...)
+    T = CT._eltype(e)
+    meta = map(v -> convert(Vector{T},v), CT._initial_values(e, tf; guess...))
     nominal = Midpoint.oracle(e)
     v = meta.x0
     if p isa CT.DetProblem
         return (;e,cb=nominal,nominal,meta,counts=ones(Int,e.M),w=nothing)
     end
-    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir,exact,engine.trace_key)
+    k,Qf = coefficients(p,e.code.nxd > 0,use_cache,cache_dir,exact,engine.trace_key,T)
     counts = substeps === :auto ? ones(Int,e.M) : collect(substeps)
     w = workspace(e,k,P0,Qf,counts)
     initial = initial_cost!(w,e,k,v)
@@ -309,7 +314,8 @@ end
 # also fills the local curvature blocks, so a Hessian request may need it
 # even when MadNLP has only asked for the objective at this point.
 function moment_callbacks(e,nominal,x0,forward!,pullback!; initial=nothing,HL=())
-    Hu = [zeros(e.nu,e.nu) for _ in 1:e.M]
+    T = CT._eltype(e)
+    Hu = [zeros(T,e.nu,e.nu) for _ in 1:e.M]
     O = control_pattern(nominal.O,e,HL)
     last = copy(x0)
     cost = Ref(something(initial,Inf))
@@ -350,7 +356,7 @@ function moment_callbacks(e,nominal,x0,forward!,pullback!; initial=nothing,HL=()
         pack_curvature!(out,j,HL)
         out
     end
-    cb = merge(nominal,(;obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),O))
+    cb = merge(nominal,(;obj=Callback(T,obj),grad! = Callback(T,grad!),objh! = Callback(T,objh!),O))
     (;cb,update!,invalidate!,ensure_gradient!)
 end
 

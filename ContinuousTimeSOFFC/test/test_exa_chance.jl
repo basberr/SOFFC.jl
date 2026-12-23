@@ -24,7 +24,7 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test_throws ArgumentError ExaBackend(chance_path=path,path_probability=NaN)
     @test_throws ArgumentError ExaBackend(terminal_probability=.5)
     @test_throws ArgumentError ExaBackend(chance_bounds=0.95, formulation=:cost_to_go)
-    @test_throws ArgumentError ExaBackend(b; eltype=Float32)
+    @test ExaBackend(b; eltype=Float32).eltype === Float32
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
     @test JuMPBackend(chance_bounds=:state).chance_bounds === :state
 
@@ -61,6 +61,13 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test s.lqg.L ≈ map(direct.solution.nlp.L,s.sol.t)
     @test r.margins ≈ direct.margins
     @test r.multipliers ≈ direct.multipliers
+
+    single = build_soffc(o,f,ExaBackend(b; eltype=Float32))
+    solve!(single; init=0., print_iter=false)
+    @test is_solved(single)
+    @test last(single.chance.history).inner_tol ≈ 1f-4
+    @test single.chance.violation <= 1e-4
+    @test single.cost ≈ s.cost rtol=2e-3
 
     # The first inner solve succeeds before the constraint multipliers settle.
     limited = ExaBackend(b; kwargs=(; max_outer=1))

@@ -1,9 +1,10 @@
 function coefficient_work(a,cols)
+    R = CT._eltype(a.e)
     k = a.k
-    raw = zeros(k.edges[end])
+    raw = zeros(R,k.edges[end])
     blocks = [reshape(view(raw,k.edges[t]+1:k.edges[t+1]),k.sizes[t]) for t in eachindex(k.sizes)]
     ids = [findall(==(c),k.cols) for c in cols]
-    (;raw,blocks,ids,rows=k.idx[k.rows],adjoint=similar(raw),values=zeros(length(k.contract.rows)))
+    (;raw,blocks,ids,rows=k.idx[k.rows],adjoint=similar(raw),values=zeros(R,length(k.contract.rows)))
 end
 
 function coefficient_direction!(u,t,j)
@@ -37,11 +38,12 @@ function terminal_block!(b,J,r,ΓQf)
 end
 
 function open_work(a,cols)
+    R = CT._eltype(a.e)
     n,g = a.e.nx,a.k.sizes[4][2]
     p = length(cols)
-    (;coeff=coefficient_work(a,cols),fac=lu_storage(n),mats=ntuple(_->zeros(n,n),9),
-      wide=ntuple(_->zeros(n,n+g),6),narrow=ntuple(_->zeros(n,g),4),
-      tape=ntuple(_->zeros(n*(3n+2g),p),2),H=zeros(p,p))
+    (;coeff=coefficient_work(a,cols),fac=lu_storage(n,R),mats=ntuple(_->zeros(R,n,n),9),
+      wide=ntuple(_->zeros(R,n,n+g),6),narrow=ntuple(_->zeros(R,n,g),4),
+      tape=ntuple(_->zeros(R,n*(3n+2g),p),2),H=zeros(R,p,p))
 end
 
 # For scaled A=h*M⁻¹J and G=√h*M⁻¹G_rhs, block elimination of the Padé

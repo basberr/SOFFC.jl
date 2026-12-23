@@ -68,11 +68,11 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
+| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt`. Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
 | `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
-| `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
-| `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
-| `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
+| `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU, `:sds` on Metal or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
+| `device` | KernelAbstractions backend, e.g. `Metal.MetalBackend()` or `CUDABackend()`. Leave it at `nothing` for CPU threads. This corresponds to `backend` in Exa. |
+| `eval_on` | Reduced KKT accepts `:auto` and `:host`. Full KKT also accepts `:device` when the model supports device evaluation. |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
 | `formulation` | SOFFC only. `:cost_to_go` (default at order zero without chance constraints) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Without chance constraints, for unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
 | `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
@@ -86,11 +86,12 @@ With full KKT, `autoscale=:auto` scales moments when Exa selects `:sweeps`
 or a chance solve requests `:sweeps` explicitly. For an explicit `:sweeps`
 choice without chance constraints, pass `autoscale=true` to enable scaling. Reduced KKT
 eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
-It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
-including free-time problems. Reduced covariance needs `hessian=:approx`. For reduced KKT leave `device=nothing` and use
-Float64. The wrapper disables NLP scaling for this method.
+The wrapper disables NLP scaling for this method. Reduced covariance needs
+`hessian=:approx`. On CPU, reduced KKT defaults to `:mumps` for explicit
+feedback gains and `:blocktridiag` otherwise. With a GPU, it evaluates the
+model on CPU and solves the sparse linear system on Metal (`:sds`) or NVIDIA (`:cudss`).
 
-A state bound probability, path or terminal target selects `:covariance` for Float64 SOFFC with fixed or free time. Use
+A state bound probability, path or terminal target selects `:covariance` for SOFFC with fixed or free time. Use
 `soffc.chance` for the overall status, margins, multipliers and iteration history.
 Det and SOOC ignore the SOFFC chance options.
 
@@ -139,7 +140,6 @@ struct ExaBackend <: AbstractBackend
             throw(ArgumentError("terminal_probability must be a probability in (0.5, 1)"))
         if _exa_chance(chance_bounds, chance_path, chance_terminal)
             formulation === :covariance || throw(ArgumentError("chance constraints require formulation=:covariance"))
-            eltype in (nothing, Float64) || throw(ArgumentError("chance constraints require Float64"))
             isnothing(chance_bounds) || valid(chance_bounds) ||
                 throw(ArgumentError("ExaBackend chance_bounds must be a probability in (0.5, 1)"))
         end

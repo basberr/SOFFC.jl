@@ -2,6 +2,7 @@
 # prices, then solve the ordinary pair of continuous Riccati equations.
 function policy_storage(w,e,k)
     k.noise || return nothing
+    T = CT._eltype(e)
     r = w.r
     stages = [policy_stage(r.nodes[a].c,k) for a in r.grid.edge[1:end-1]]
     # Nominal data are frozen per control interval. Effective noise and
@@ -16,23 +17,26 @@ function policy_storage(w,e,k)
         end
     end
     steps = [policy_step(r.nodes[j].c) for j in eachindex(r.nodes)]
-    scratch = [(zeros(k.nv),zeros(e.nu,e.nu)) for _ in w.chunk]
-    (;stages,steps,scratch,terminal=zeros(e.nx,e.nx),
-        correction=zeros(length(steps)),errors=zeros(length(steps)),stats=Ref((0,0.)))
+    scratch = [(zeros(T,k.nv),zeros(T,e.nu,e.nu)) for _ in w.chunk]
+    (;stages,steps,scratch,terminal=zeros(T,e.nx,e.nx),
+        correction=zeros(T,length(steps)),errors=zeros(T,length(steps)),stats=Ref((0,0.)))
 end
 
 function policy_shifts(c)
+    T = eltype(c.B)
     n,m = size(c.B)
     ny = size(c.C,1)
-    (zeros(n,n),zeros(ny,ny),zeros(n,n),zeros(m,m),zeros(n,m))
+    (zeros(T,n,n),zeros(T,ny,ny),zeros(T,n,n),zeros(T,m,m),zeros(T,n,m))
 end
 
 function policy_step(c)
+    T = eltype(c.B)
     n,m = size(c.B)
-    (;delta=policy_shifts(c),target=policy_shifts(c),fac=zeros(m,m),K=zeros(m,n))
+    (;delta=policy_shifts(c),target=policy_shifts(c),fac=zeros(T,m,m),K=zeros(T,m,n))
 end
 
 function policy_stage(c,k)
+    T = eltype(c.B)
     n,m = size(c.B)
     ny = size(c.C,1)
     maps = noise_storage(c,k)
@@ -45,7 +49,7 @@ function policy_stage(c,k)
         if active(offset+j) || active(offset+nw+j)]
     sensors = [j for j in eachindex(maps.hx) if active(offset+2nw+j)]
     (;maps,channels,sensors,base=policy_shifts(c),
-        T=zeros(n,n),U=zeros(n,m),X=zeros(n,m),price=zeros(ny,ny),sensor=zeros(ny,n))
+        T=zeros(T,n,n),U=zeros(T,n,m),X=zeros(T,n,m),price=zeros(T,ny,ny),sensor=zeros(T,ny,n))
 end
 
 function policy_setup!(policy,w,k,e,x)
@@ -246,7 +250,7 @@ end
 function policy_iterate!(policy,w,e,k,v,Hu)
     r = w.r
     policy_setup!(policy,w,k,e,v) || return Inf
-    tol = 1e-10
+    tol = max(1e-10,32eps(CT._eltype(e)))
     for iter in 1:80
         policy_flows!(policy,w) || return Inf
         value = propagate!(w)

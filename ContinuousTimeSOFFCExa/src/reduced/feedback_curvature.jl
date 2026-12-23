@@ -1,38 +1,39 @@
-struct RiccatiTangent
-    flow::MomentFlow
-    J::Matrix{Float64}       # U⁻¹ r(Θ)₁₂
-    L::Matrix{Float64}       # adjoint pulled back through U
-    dx::Matrix{Float64}
-    source::Matrix{Float64}
-    mixed::Matrix{Float64}   # derivative of the running adjoint source in z
+struct RiccatiTangent{R}
+    flow::MomentFlow{R}
+    J::Matrix{R}       # U⁻¹ r(Θ)₁₂
+    L::Matrix{R}       # adjoint pulled back through U
+    dx::Matrix{R}
+    source::Matrix{R}
+    mixed::Matrix{R}   # derivative of the running adjoint source in z
 end
-RiccatiTangent(n,p) = RiccatiTangent(MomentFlow(n,p),ntuple(_->zeros(n,n),4)...,zeros(n*n,p))
+RiccatiTangent(n,p,R) = RiccatiTangent(MomentFlow(n,p,R),ntuple(_->zeros(R,n,n),4)...,zeros(R,n*n,p))
 
-struct FeedbackStep
-    fp::RiccatiTangent
-    fs::RiccatiTangent
-    X::Matrix{Float64}       # P̄
-    Y::Matrix{Float64}       # S̄
-    D::Matrix{Float64}
-    h::Float64
+struct FeedbackStep{R}
+    fp::RiccatiTangent{R}
+    fs::RiccatiTangent{R}
+    X::Matrix{R}       # P̄
+    Y::Matrix{R}       # S̄
+    D::Matrix{R}
+    h::R
 end
-FeedbackStep(n,p,h) = FeedbackStep(RiccatiTangent(n,p),RiccatiTangent(n,p),
-                                   zeros(n,n),zeros(n,n),zeros(n,n),h)
+FeedbackStep(n,p,h::R) where R = FeedbackStep(RiccatiTangent(n,p,R),RiccatiTangent(n,p,R),
+                                   zeros(R,n,n),zeros(R,n,n),zeros(R,n,n),h)
 
 function feedback_work(a,cols)
+    R = CT._eltype(a.e)
     k,n,m = a.k,a.e.nx,a.e.nu
     g,y,b = k.sizes[4][2],k.sizes[5][1],k.sizes[6][2]
     p = length(cols)
     # Pairs for M, G, B, optional Nc, observations and observation noise.
     rows = n*(n+g+m+(k.cross ? m : 0)+y+b)
-    (;coeff=coefficient_work(a,cols),tall=ntuple(_->zeros(2n,n),8),
-      filter=zeros(2n,2n,p),regulator=zeros(2n,2n,p),WT=zeros(2n,2n),
-      tape=ntuple(_->zeros(5n*n,p),2),pairs=ntuple(_->zeros(rows,p),2),
-      small=ntuple(_->zeros(n,n),5),H=zeros(p,p),
-      R=lu_storage(m),sensor=lu_storage(y),control=ntuple(_->zeros(n,m),3),
-      cross=k.cross ? ntuple(_->zeros(n,m),4) : nothing,
-      observation=ntuple(_->zeros(y,n),3),noise=ntuple(_->zeros(n,b),2),
-      dVh=zeros(y,y),wG=zeros(n,g),dD=zeros(n,n),dL=zeros(n,n))
+    (;coeff=coefficient_work(a,cols),tall=ntuple(_->zeros(R,2n,n),8),
+      filter=zeros(R,2n,2n,p),regulator=zeros(R,2n,2n,p),WT=zeros(R,2n,2n),
+      tape=ntuple(_->zeros(R,5n*n,p),2),pairs=ntuple(_->zeros(R,rows,p),2),
+      small=ntuple(_->zeros(R,n,n),5),H=zeros(R,p,p),
+      R=lu_storage(m,R),sensor=lu_storage(y,R),control=ntuple(_->zeros(R,n,m),3),
+      cross=k.cross ? ntuple(_->zeros(R,n,m),4) : nothing,
+      observation=ntuple(_->zeros(R,y,n),3),noise=ntuple(_->zeros(R,n,b),2),
+      dVh=zeros(R,y,y),wG=zeros(R,n,g),dD=zeros(R,n,n),dL=zeros(R,n,n))
 end
 
 # Form both Hamiltonian tangents and contract the second variations of the

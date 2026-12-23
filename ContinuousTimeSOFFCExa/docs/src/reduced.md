@@ -1,6 +1,6 @@
 # Reduced KKT
 
-Use `method=:reduced_kkt` on a Float64 CPU when the matrix variables
+Use `method=:reduced_kkt` when the matrix variables
 would make the full problem large. The solver uses implicit midpoint
 for the nominal motion and eliminates the matrix trajectories **before
 MadNLP forms the KKT system**.
@@ -19,8 +19,9 @@ With the [quick start](@ref "Quick start") model and guess, run
 mid = solve(prob; method=:reduced_kkt, guess)
 ```
 
-MadNLP now sees the same number of variables as in the deterministic
-problem. The trade-off is the work of recomputing the matrices at each
+With cost-to-go or eliminated feedback, MadNLP sees the same number of
+variables as in the deterministic problem. Explicit feedback adds one
+gain matrix per interval. The solver recomputes the moments at each
 trial motion. [Full KKT sweeps](@ref "Structured sweeps") instead solve
 for matrix increments within each Newton step.
 
@@ -31,17 +32,20 @@ For `formulation=:covariance`, the solver computes both covariances
 the feedback gains directly. Both policies support free duration and
 both noise orders.
 
-| `gain_policy` | Feedback | `linear_solver=:auto` |
+| `gain_policy` | Feedback | CPU `linear_solver=:auto` |
 |---|---|---|
 | `:eliminated` (default) | Varies within each interval. At order one, an inner iteration reconciles the gain and noise. | `:blocktridiag` |
 | `:explicit` | One optimized gain per interval. Accepts `L_guess`, `L_lb` and `L_ub`. | `:mumps` |
 
-Deterministic, open-loop and cost-to-go solves default to `:blocktridiag`.
+On CPU, deterministic, open-loop and cost-to-go solves default to `:blocktridiag`.
 Use `:mumps` to compare direct solvers on the same grid. Leave
 `nlp_scaling=false`. Moment scaling and moment guesses have no effect.
 
 ## Accuracy and cost
 
+- Use `eltype=Float32` for single precision. With a [GPU backend](@ref "GPU execution"),
+  `eval_on=:auto` and `:host` keep model evaluation on the CPU and send
+  the sparse linear system to the GPU. Reduced KKT does not support `:device`.
 - `substeps=:auto` refines moment integration where the matrices change
   quickly. The controls and constraint nodes stay fixed. To test accuracy,
   repeat the solve with `substeps=2 .* diff(mid.nlp.nodes)`.

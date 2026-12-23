@@ -38,17 +38,23 @@ Define a problem, solve it, get a trajectory.
     sol  = solve(prob)
     x, u = states(sol), controls(sol)
 
-The default `method=:full_kkt` uses implicit Euler. For Float64
-CPU models, `method=:reduced_kkt` uses implicit midpoint. Det uses the exact
-Lagrangian Hessian. SOOC propagates the open-loop covariance and reverses
-it for the gradient. Det, SOOC and SOFFC `:cost_to_go` support fixed and
+The default `method=:full_kkt` uses implicit Euler. The reduced method
+`method=:reduced_kkt` uses implicit midpoint. Both accept `eltype=Float32`
+or `Float64` (default except on Metal). Float32 defaults to `tol=1e-4`.
+With a GPU backend, `eval_on=:auto` evaluates full KKT on the device.
+Reduced KKT accepts `:auto` and `:host`. Both keep model evaluation on
+the CPU and use the GPU for the sparse factorization and linear solves.
+
+Reduced Det uses the exact Lagrangian Hessian. Reduced SOOC propagates
+the open-loop covariance and reverses it for the gradient.
+Det, SOOC and SOFFC `:cost_to_go` support fixed and
 free final time. Reduced `:covariance` supports
 noise orders zero and one with fixed or free final time. Its default `gain_policy=:eliminated`
 recovers unconstrained feedback via Riccati sweeps. It returns midpoint samples
 of a varying gain. Holding those samples constant can change the cost significantly.
 Choose `gain_policy=:explicit` to optimize one held gain per interval or to
 supply `L_guess`, `L_lb` or `L_ub`.
-For reduced KKT, `linear_solver=:auto` uses `:mumps` for explicit feedback
+For reduced KKT on CPU, `linear_solver=:auto` uses `:mumps` for explicit feedback
 gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
 Reduced Det and SOOC default to `hessian=:exact`. SOOC uses exact
 Hessian–vector products in a preconditioned Newton–Krylov solve.
@@ -65,7 +71,7 @@ and ignores `autoscale`.
 The keyword arguments are all optional:
 
   * MODEL     `code`, `engine`, `verbose`, `check_psd`, `check_weights`,
-              `backend`, `eval_on`, `codegen`, `use_cache`, `cache_dir`
+              `backend`, `eval_on`, `eltype`, `codegen`, `use_cache`, `cache_dir`
   * INITIAL   `guess` -- a `Solution` of the same horizon, or `complete_guess` of
               one (prefer the latter when the source is deterministic: a det
               `Solution` has no `P`/`S`).  `x_guess`, `u_guess`, `P_guess`,
@@ -161,11 +167,11 @@ function _can_seed_covariance_duals(e, guess, kw)
 end
 
 function _covariance_dual_seed(e, ips, guess)
-    ips.nlp.meta.x0 isa Vector{Float64} || return nothing
+    ips.nlp.meta.x0 isa Vector || return nothing
     source = warm_state(guess)
     src = guess.engine
     length(source.zl) == src.nvar || return nothing
-    x = copy(ips.nlp.meta.x0)
+    x = Vector{Float64}(ips.nlp.meta.x0)
     restorer = ips.intermediate_callback
     gm = restorer isa _Restorer ? _restorer_gmap(restorer) : nothing
     gm === nothing && (gm = _gain_map(e))
@@ -359,14 +365,14 @@ function _stabilize_initial_gain(sol::Solution{E}) where E
     e = sol.engine
     sol.status === :SOLVE_SUCCEEDED && _noise1(e.prob) && e.M >= 2 || return sol
     v = sol.stats.solution
-    v isa Vector{Float64} || return sol
+    v isa Vector || return sol
 
     L1, L2 = view(sol.L, :, :, 1), view(sol.L, :, :, 2)
     norm(L1 - L2) > norm(L2) || return sol
     cache = e.cache[]
     tol = cache.solver.opt.tol
     gm = _gain_map(e)
-    w = copy(v)
+    w = Vector{Float64}(v)
     w[gm.idx[1]] .= view(v, gm.idx[2])
     valid = try
         _moments_valid!(gm, e, w, _closed_loop_domain(e))

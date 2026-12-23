@@ -1,6 +1,6 @@
 # State chance constraints
 
-Use [`solve_chance`](@ref) with a Float64 `SOFFCProblem` and
+Use [`solve_chance`](@ref) with a `SOFFCProblem` and
 `formulation=:covariance`. The solver estimates probabilities under a
 local Gaussian model. Choose one or more events.
 
@@ -51,7 +51,7 @@ Full KKT needs three derivatives for paths and one-sided intervals.
 
 | Method | How constraints enter the solve |
 |---|---|
-| [Full KKT](backends.md) with `:mumps` (CPU default), `:ma97` or `:cudss` | Native inequalities unless there is a bounded target |
+| [Full KKT](backends.md) with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` | Native inequalities unless there is a bounded target |
 | Full KKT with `:sweeps` | Repeated solves with updated penalties and multipliers |
 | [Reduced KKT](reduced.md) (default) | Repeated solves with eliminated or explicit gains |
 
@@ -59,6 +59,7 @@ Bounded targets always require outer iterations and host evaluation.
 For scalar margins, `chance_update=:auto` starts with `:lagged` and can
 switch to `:anderson`. Use `:coupled` to recompute the margin at each
 trial point. `tol` controls the inner solve and `chance_tol` the chance checks.
+Both default to `1e-4` in Float32. Use Float64 for tighter margins.
 
 Check **`result.status`** before using `result.solution`. Only
 `:SOLVE_SUCCEEDED` confirms both checks. For `:OUTER_LIMIT`,

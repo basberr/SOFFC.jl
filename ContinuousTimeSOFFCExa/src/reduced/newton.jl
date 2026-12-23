@@ -1,22 +1,24 @@
 # One local Hessian per control interval, one tangent map per integration step.
 # dz = T * dx[ids] collects only the variables used by the moment equations.
-struct MomentBlock
+struct MomentBlock{R}
     ids::Vector{Int}
-    T::Matrix{Float64}
-    D::Matrix{Float64}
-    dz::Vector{Float64}
-    dg::Vector{Float64}
+    T::Matrix{R}
+    D::Matrix{R}
+    dz::Vector{R}
+    dg::Vector{R}
 end
 function MomentBlock(ids,T)
+    R = eltype(T)
     p = size(T,1)
-    MomentBlock(ids,T,zeros(p,p),zeros(p),zeros(p))
+    MomentBlock(ids,T,zeros(R,p,p),zeros(R,p),zeros(R,p))
 end
 
 function stage_block(e,i,cols)
+    R = CT._eltype(e)
     ix,iu,id = ranges(e,i)
     vars = [ix;iu;id]
     e.oclk == 0 || push!(vars,clock(e,i))
-    entries = Tuple{Int,Int,Float64}[]
+    entries = Tuple{Int,Int,R}[]
     for (j,c) in enumerate(cols)
         if c > e.nx
             push!(entries,(j,vars[c],1.))
@@ -27,8 +29,9 @@ function stage_block(e,i,cols)
             i > 1 && push!(entries,(j,ix[c]-e.nnode,0.5))
         end
     end
-    ids = sort!(unique(getindex.(entries,2)))
-    T = zeros(length(cols),length(ids))
+    # Constant coefficients leave an empty block with no variable indices.
+    ids = sort!(unique(Int[col for (_,col,_) in entries]))
+    T = zeros(R,length(cols),length(ids))
     for (j,c,v) in entries
         T[j,searchsortedfirst(ids,c)] = v
     end
@@ -37,25 +40,25 @@ end
 
 # dY = F*dX*F' + B*dz. C is the mixed derivative of the scalarized
 # step with respect to the incoming matrix X and the local inputs z.
-struct MomentFlow
-    F::Matrix{Float64}
-    B::Matrix{Float64}
-    C::Matrix{Float64}
+struct MomentFlow{R}
+    F::Matrix{R}
+    B::Matrix{R}
+    C::Matrix{R}
 end
-MomentFlow(n,p) = MomentFlow(zeros(n,n),zeros(n*n,p),zeros(n*n,p))
+MomentFlow(n,p,R=Float64) = MomentFlow(zeros(R,n,n),zeros(R,n*n,p),zeros(R,n*n,p))
 
 include("curvature.jl")
 include("feedback_curvature.jl")
 
-mutable struct NewtonKrylov
-    blocks::Vector{MomentBlock}
+mutable struct NewtonKrylov{R}
+    blocks::Vector{MomentBlock{R}}
     cols::Vector{Int}
     parent::Vector{Int}
-    open::Vector{MomentFlow}
-    feedback::Vector{FeedbackStep}
-    terminal::Matrix{Float64}
-    scratch::NTuple{5,Matrix{Float64}}
-    work::NTuple{6,Vector{Float64}}
+    open::Vector{MomentFlow{R}}
+    feedback::Vector{FeedbackStep{R}}
+    terminal::Matrix{R}
+    scratch::NTuple{5,Matrix{R}}
+    work::NTuple{6,Vector{R}}
     ready::Bool
     active::Bool
     solved::Bool
@@ -65,22 +68,23 @@ end
 
 function NewtonKrylov(a)
     e,k,r = a.e,a.k,a.w.r
+    R = CT._eltype(e)
     n = e.nx
     cols = sort!(unique(k.cols))
     p = length(cols)
     blocks = [stage_block(e,i,cols) for i in 1:e.M]
-    terminal = zeros(n*n,0)
+    terminal = zeros(R,n*n,0)
     if !(r.weight isa AbstractMatrix)
         ids = collect(first(ranges(e,e.M)))
         e.oclk == 0 || push!(ids,clock(e,e.M))
-        terminal = zeros(n*n,length(ids))
-        push!(blocks,MomentBlock(ids,Matrix{Float64}(I,length(ids),length(ids))))
+        terminal = zeros(R,n*n,length(ids))
+        push!(blocks,MomentBlock(ids,Matrix{R}(I,length(ids),length(ids))))
     end
     parent = r.grid.parent
-    open = k.openloop ? [MomentFlow(n,p) for _ in parent] : MomentFlow[]
-    feedback = k.openloop ? FeedbackStep[] : [FeedbackStep(n,p,h) for h in r.dt]
-    NewtonKrylov(blocks,cols,parent,open,feedback,terminal,ntuple(_->zeros(n,n),5),
-        ntuple(_->zeros(e.nvar+e.ncon),6),false,false,false,0,0)
+    open = k.openloop ? [MomentFlow(n,p,R) for _ in parent] : MomentFlow{R}[]
+    feedback = k.openloop ? FeedbackStep{R}[] : [FeedbackStep(n,p,h) for h in r.dt]
+    NewtonKrylov(blocks,cols,parent,open,feedback,terminal,ntuple(_->zeros(R,n,n),5),
+        ntuple(_->zeros(R,e.nvar+e.ncon),6),false,false,false,0,0)
 end
 
 function moment_blocks!(nk,a,x,cache)
@@ -236,5 +240,5 @@ function newton_callbacks(a)
         nk.iterations = nk.fallbacks = 0
         nk.ready = nk.active = false
     end
-    merge(cb,(;O,objh! = Callback(objh!))),restart!,nk
+    merge(cb,(;O,objh! = Callback(CT._eltype(a.e),objh!))),restart!,nk
 end

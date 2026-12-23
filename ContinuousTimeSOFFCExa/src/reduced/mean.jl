@@ -8,8 +8,9 @@ clock(e,i) = i == 0 ? e.oclk+1 : (i-1)*e.nnode+e.code.otf+1
 function maps(e)
     c, n, m = e.code, e.nnode, e.nrow
     lifted = local_midpoint(e)
-    a, d = zeros((e.M+1)*n), zeros(e.ncon)
-    A, C = (Int[],Int[],Float64[]), (Int[],Int[],Float64[])
+    T = CT._eltype(e)
+    a, d = zeros(T,(e.M+1)*n), zeros(T,e.ncon)
+    A, C = (Int[],Int[],T[]), (Int[],Int[],T[])
     entry!(T,i,j,w) = (push!(T[1],i); push!(T[2],j); push!(T[3],w))
     for t in 1:e.M, i in 1:n
         j, r = (t-1)*n+i, (t-1)*m+i
@@ -56,7 +57,8 @@ end
 # Compile the sparse chain rule once. ExaModels accepts repeated coordinates.
 # A local off-diagonal Hessian entry represents both symmetric positions.
 function stencil(At, rows, cols; C=nothing)
-    I, J, src, weight = Int[], Int[], Int[], Float64[]
+    T = eltype(At)
+    I, J, src, weight = Int[], Int[], Int[], T[]
     function emit(i,j,k,w)
         push!(I,i); push!(J,j); push!(src,k); push!(weight,w)
     end
@@ -80,7 +82,7 @@ function stencil(At, rows, cols; C=nothing)
             emit(i,j,length(rows)+1,w)
         end
     end
-    raw = ones(length(rows)+1)
+    raw = ones(T,length(rows)+1)
     function scatter!(out)
         @inbounds for k in eachindex(src)
             out[k] = weight[k]*raw[src[k]]
@@ -91,6 +93,7 @@ function stencil(At, rows, cols; C=nothing)
 end
 
 function oracle(e)
+    T = CT._eltype(e)
     c, n, m, M = e.code, e.nnode, e.nrow, e.M
     o = c.obj
     A, a, C, d = maps(e)
@@ -100,10 +103,10 @@ function oracle(e)
     # Hold parameters, scales and boundaries fixed for the duration of a run.
     mid(t) = CT._at(e.par[],t-0.5)
     # phi kernels include dt*running_cost. Zero only dt, retaining t_N.
-    final() = Base.setindex(CT._at(e.par[],M),0.0,1)
+    final() = Base.setindex(CT._at(e.par[],M),zero(T),1)
     function gather!(v)
         copyto!(w,a)
-        mul!(w,A,v,1.0,1.0)
+        mul!(w,A,v,one(T),one(T))
     end
     stencil_idx(idx,stride) = [Int(i)+(t-1)*stride for t in 1:M for i in idx]
     jr,jc = stencil_idx(c.jrow,m),stencil_idx(c.jcol,n)
@@ -120,7 +123,7 @@ function oracle(e)
             c.res!(view(out,rows(t)),view(w,block(t)),mid(t))
         end
         out .+= d
-        mul!(out,C,v,1.0,1.0)
+        mul!(out,C,v,one(T),one(T))
     end
     function jac!(out,v)
         gather!(v)
@@ -168,19 +171,19 @@ function oracle(e)
             d[1:e.nx] .= -1.5 .* e.x0c
         end
     end
-    (;J,H,O,res! = Callback(res!),jac! = Callback(jac!),hess! = Callback(hess!),
-        obj=Callback(obj),grad! = Callback(grad!),objh! = Callback(objh!),sync!)
+    (;J,H,O,res! = Callback(T,res!),jac! = Callback(T,jac!),hess! = Callback(T,hess!),
+        obj=Callback(T,obj),grad! = Callback(T,grad!),objh! = Callback(T,objh!),sync!)
 end
 
 # Keep the generated plant types out of the MadNLP specialization. Like
 # _cpu_callbacks, dispatch once per vector operation and reuse view descriptors.
-mutable struct Callback
+mutable struct Callback{T}
     f::Function
-    const slots::NTuple{3,Base.RefValue{CT._OracleView{Float64}}}
-    const value::Base.RefValue{Float64}
+    const slots::NTuple{3,Base.RefValue{CT._OracleView{T}}}
+    const value::Base.RefValue{T}
 end
-Callback(f::Callback) = f
-Callback(f) = Callback(f,ntuple(_->Ref{CT._OracleView{Float64}}(),3),Ref(0.))
+Callback(::Type{T},f::Callback{T}) where T = f
+Callback(::Type{T},f) where T = Callback(f,ntuple(_->Ref{CT._OracleView{T}}(),3),Ref(zero(T)))
 function invoke_callback!(f::F,o,x,y) where F
     if y === nothing
         f(CT._cpu_unwrap(o),CT._cpu_unwrap(x))
@@ -204,14 +207,15 @@ function (cb::Callback)(x)
 end
 
 function model(e, cb, meta)
-    core = Exa.ExaCore(Float64; concrete=Val(true))
+    T = CT._eltype(e)
+    core = Exa.ExaCore(T; concrete=Val(true))
     nv = length(meta.x0)
     core, v = Exa.add_var(core,nv; start=meta.x0,lvar=meta.lvar,uvar=meta.uvar)
-    core, r = Exa.add_con(core,e.ncon; lcon=0.0,ucon=0.0)
-    core, _ = Exa.add_eval(core,(r,),(v,),Callback(cb.res!); (jac!)=Callback(cb.jac!),
-        (jac_structure!)=cb.J.pattern!, (hess!)=Callback(cb.hess!), (hess_structure!)=cb.H.pattern!,
+    core, r = Exa.add_con(core,e.ncon; lcon=zero(T),ucon=zero(T))
+    core, _ = Exa.add_eval(core,(r,),(v,),Callback(T,cb.res!); (jac!)=Callback(T,cb.jac!),
+        (jac_structure!)=cb.J.pattern!, (hess!)=Callback(T,cb.hess!), (hess_structure!)=cb.H.pattern!,
         nnzj=length(cb.J.I),nnzh=length(cb.H.I))
-    cost = Exa.ScalarNonlinearOracle(; nvar=nv, f=Callback(cb.obj), (grad!)=Callback(cb.grad!),
-        (hess!)=Callback(cb.objh!), nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
+    cost = Exa.ScalarNonlinearOracle(; nvar=nv, f=Callback(T,cb.obj), (grad!)=Callback(T,cb.grad!),
+        (hess!)=Callback(T,cb.objh!), nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
     Exa.ExaModel(Exa.objective(core,cost))
 end

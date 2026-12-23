@@ -143,6 +143,8 @@ end
                  chance_terminal=nothing, terminal_probability=.99, ...)
 
 Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
+Precision and GPU options follow [`solve`](@ref). For `eltype=Float32`,
+`tol` and `chance_tol` both default to `1e-4`. Bounded targets require host evaluation.
 Set `Tmin < Tmax` to optimize duration. Maps receive physical time and can
 use `params.tf` for the trial duration.
 Combine any of the following options. Probabilities must lie in (0.5, 1).
@@ -157,7 +159,7 @@ Combine any of the following options. Probabilities must lie in (0.5, 1).
 Reduced KKT defaults to `gain_policy=:eliminated` and `substeps=:auto`.
 Use `gain_policy=:explicit` for held gains, gain bounds or a gain guess.
 
-Full KKT with `:mumps` (CPU default), `:ma97` or `:cudss` (NVIDIA default)
+Full KKT with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` (NVIDIA default)
 uses native inequalities unless a bounded target is present. Reduced KKT,
 full KKT with `:sweeps` and all solves with bounded targets use outer iterations.
 
@@ -176,13 +178,16 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         chance_bounds=nothing,chance_path=nothing,chance_terminal=nothing,path_probability=.99,
         terminal_probability=.99,variance_floor=1e-12,gain_policy=nothing,
         guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
-        chance_update=:auto,penalty=10.,chance_tol=1e-6,tol=1e-8,
+        chance_update=:auto,penalty=10.,chance_tol=nothing,tol=nothing,eltype=nothing,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
         backend=nothing,eval_on=:auto,codegen=:auto,verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,autoscale=:auto,
         x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         warm_start=nothing,mu_init=nothing,kwargs...)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
+    T = _solver_type(eltype,backend)
+    tol = something(tol,T === Float32 ? 1e-4 : 1e-8)
+    chance_tol = something(chance_tol,T === Float32 ? 1e-4 : 1e-6)
     max_outer isa Integer && max_outer>0 && isfinite(chance_tol) && chance_tol>0 ||
         throw(ArgumentError("max_outer and chance_tol must be positive"))
     chance_path,path_probability = _with_bounds(p,chance_bounds,chance_path,path_probability)
@@ -193,7 +198,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
     side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor)
     events = (;chance_path,chance_terminal=side,path_probability,terminal_probability,variance_floor,penalty,region)
     guesses = (;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub)
-    engine_opts = (;backend,codegen,verbose,use_cache,cache_dir)
+    engine_opts = (;backend,eltype=T,codegen,verbose,use_cache,cache_dir)
     if method === :full_kkt
         gain_policy in (nothing,:explicit) || throw(ArgumentError("full KKT uses explicit gains"))
         isnothing(substeps) || throw(ArgumentError("substeps requires reduced KKT"))
@@ -205,8 +210,8 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         e = Engine(p;engine_opts...,eval_on)
         # Sweeps needs the original moment rows. Bounded targets update
         # objective weights between solves even with direct factorization.
-        ls = linear_solver === :auto ? (cpu ? :mumps : :cudss) : linear_solver
-        ls in (:sweeps,:mumps,:ma97,:cudss) || throw(ArgumentError("unsupported full KKT chance solver"))
+        ls = linear_solver === :auto ? (cpu ? :mumps : _is_metal(backend) ? :sds : :cudss) : linear_solver
+        ls in (:sweeps,:mumps,:ma97,:cudss,:sds) || throw(ArgumentError("unsupported full KKT chance solver"))
         native = ls !== :sweeps && isnothing(region)
         native && chance_update in (:lagged,:anderson) &&
             throw(ArgumentError("native inequalities have no outer chance update"))
@@ -229,7 +234,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         Midpoint.check_initial_chance(a,chance_tol,path_probability)
         s = a.w.chance
         opts = _warm_opts(warm_start,mu_init,tol)
-        ca = Midpoint.solver_model(a;hessian=:approx,linear_solver,tol,opts...,kwargs...)
+        ca = Midpoint.solver_model(a;backend=e.model_backend,hessian=:approx,linear_solver,tol,opts...,kwargs...)
         e.cache[] = merge(ca,(;grid_data=nothing,chance=s))
     else
         throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))

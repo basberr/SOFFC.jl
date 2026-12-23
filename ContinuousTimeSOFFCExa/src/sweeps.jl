@@ -478,10 +478,6 @@ function _inner_solver(opt::SweepOptions, ::Type{T}=Float64) where {T}
     sel = opt.sweep_inner
     if sel === :auto || sel === nothing
         sel = T === Float64 ? :blocktridiag : _default_sparse_solver()
-    elseif (sel === :blocktridiag || sel === BlockTridiagSolver) && T !== Float64
-        throw(ArgumentError(
-            "sweep_inner = :blocktridiag only supports Float64 (got $T); " *
-            "use :auto, :mumps, or an HSL solver"))
     end
     _solver_and_options(sel, opt.sweep_inner_opts)
 end

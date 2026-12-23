@@ -34,14 +34,13 @@ function _event_block(e,stages,c,w,par,native,split)
     # Augmented penalties and their scratch arrays live on the host. Only
     # native constraint callbacks can launch a device kernel.
     cg = native && !isnothing(e.backend) ? :eval : :rgf
-    emit(args...) = _compile_expr(_emit_expr(:iip,args...),cg)
+    emit(args...) = _compile_expr(_emit_expr(:iip,args...),cg,_eltype(e))
     jac! = native ? emit(df,w,par) : emit(df,w,y,par)
     _EventBlock(stages,emit(values,w,par),jac!,emit(V,w,y,par),cols,cols[I],cols[J])
 end
 
 function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
                       terminal_probability,variance_floor,penalty,lagged=false,region=nothing)
-    _eltype(e) === Float64 || throw(ArgumentError("chance constraints require Float64"))
     d = e.prob.data
     np,n = e.npx,e.nx
     w,par = _vars(:w,e.nnode),_vars(:par,length(e.par[]))
@@ -160,7 +159,8 @@ function _event_eval!(out,x,s,which,y=nothing)
 end
 
 function _add_chance_constraints(core,v,s,host_eval)
-    core, rows = ExaModels.add_con(core,length(s.ids);lcon=-Inf,ucon=0.)
+    T = eltype(s.par[])
+    core, rows = ExaModels.add_con(core,length(s.ids);lcon=T(-Inf),ucon=zero(T))
     core, _ = ExaModels.add_eval(core,(rows,),(v,),
         (out,x) -> _event_eval!(out,x,s,:value!);
         jac! = (out,x) -> _event_eval!(out,x,s,:jac!),
@@ -232,7 +232,7 @@ function _augmented_callbacks(cb,s,I,J)
     scratch = zeros(length(s.hrow))
     function obj(x)
         val = cb.obj(x)
-        isfinite(val) ? val + _full_penalty!(s,x) : val
+        isfinite(val) ? typeof(val)(val + _full_penalty!(s,x)) : val
     end
     function grad(g,x)
         cb.grad(g,x)

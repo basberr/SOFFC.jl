@@ -19,7 +19,7 @@
 # Pure-Julia zero-allocation partial-pivoting LU for small k x k blocks (k >= 2).
 # Stores L (unit diagonal implicit) and U in place in A (flat column-major slice
 # of length k*k starting at offset off0), and pivot indices in piv[p0+1:p0+k].
-function _lu_small!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVector{Int},
+function _lu_small!(A::AbstractVector, off0::Int, piv::AbstractVector{Int},
     p0::Int, k::Int, rtol::Float64=1e-14)
     max_a = 0.0
     @inbounds for idx in off0+1:off0+k*k
@@ -60,8 +60,8 @@ function _lu_small!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVector{I
 end
 
 # Solve A * X[r0+1:r0+k, :] = X[r0+1:r0+k, :] in place using _lu_small! factors.
-function _lu_solve_N_mat!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVector{Int},
-    p0::Int, k::Int, X::AbstractMatrix{Float64}, r0::Int)
+function _lu_solve_N_mat!(A::AbstractVector, off0::Int, piv::AbstractVector{Int},
+    p0::Int, k::Int, X::AbstractMatrix, r0::Int)
     ncols = size(X, 2)
     @inbounds for j in 1:k
         p = piv[p0 + j]
@@ -95,8 +95,8 @@ function _lu_solve_N_mat!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVe
 end
 
 # Solve A * v[r0+1:r0+k] = v[r0+1:r0+k] in place.
-function _lu_solve_N_vec!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVector{Int},
-    p0::Int, k::Int, v::AbstractVector{Float64}, r0::Int)
+function _lu_solve_N_vec!(A::AbstractVector, off0::Int, piv::AbstractVector{Int},
+    p0::Int, k::Int, v::AbstractVector, r0::Int)
     @inbounds for j in 1:k
         p = piv[p0 + j]
         if p != j
@@ -122,8 +122,8 @@ function _lu_solve_N_vec!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVe
 end
 
 # Solve A' * v[r0+1:r0+k] = v[r0+1:r0+k] in place (A' = U' L' P).
-function _lu_solve_T_vec!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVector{Int},
-    p0::Int, k::Int, v::AbstractVector{Float64}, r0::Int)
+function _lu_solve_T_vec!(A::AbstractVector, off0::Int, piv::AbstractVector{Int},
+    p0::Int, k::Int, v::AbstractVector, r0::Int)
     # 1. U' z = v (forward substitution)
     @inbounds for j in 1:k
         colj = off0 + (j - 1) * k
@@ -153,7 +153,7 @@ function _lu_solve_T_vec!(A::AbstractVector{Float64}, off0::Int, piv::AbstractVe
 end
 
 # Defining-row elimination workspaces for Level 1 (when n_w > 0)
-struct _BTDef
+struct _BTDef{T}
     nu::Int
     nw::Int
     nC::Int                                     # nu + nIB
@@ -173,31 +173,31 @@ struct _BTDef
     posKuB::Vector{Vector{NTuple{3,Int}}}       # (q, r_u, c_IB)
     posKrr::Vector{Vector{Int}}                 # q indices in K_{rr} (must be 0)
     # Per-stage factor storage
-    Jdiag::Matrix{Float64}                      # (diag_len, M)
+    Jdiag::Matrix{T}                      # (diag_len, M)
     Jpiv::Matrix{Int}                           # (nw, M)
-    S::Array{Float64,3}                         # (nw, nC, M) = -J_ww^-1 J_wC
-    Kuu::Array{Float64,3}                       # (nu, nu, M)
+    S::Array{T,3}                         # (nw, nC, M) = -J_ww^-1 J_wC
+    Kuu::Array{T,3}                       # (nu, nu, M)
     ipiv_u::Matrix{LinearAlgebra.BlasInt}       # (nu, M)
-    KuB::Array{Float64,3}                       # (nu, nIB, M)
-    WuB::Array{Float64,3}                       # (nu, nIB, M)
+    KuB::Array{T,3}                       # (nu, nIB, M)
+    WuB::Array{T,3}                       # (nu, nIB, M)
     # Per-chunk scratch
-    V_ch::Vector{Matrix{Float64}}               # (nw, nC)
-    KCC_ch::Vector{Matrix{Float64}}             # (nC, nC)
-    work_u::Vector{Vector{Float64}}             # dsytrf_ workspace for nu
-    tmp_w::Vector{Vector{Float64}}              # (nw,)
-    tmp_C::Vector{Vector{Float64}}              # (nC,)
+    V_ch::Vector{Matrix{T}}               # (nw, nC)
+    KCC_ch::Vector{Matrix{T}}             # (nC, nC)
+    work_u::Vector{Vector{T}}             # sytrf workspace for nu
+    tmp_w::Vector{Vector{T}}              # (nw,)
+    tmp_C::Vector{Vector{T}}              # (nC,)
     # Per-stage solve scratch
-    dw::Matrix{Float64}                         # (nw, M)
-    ru::Matrix{Float64}                         # (nu, M)
-    rw::Matrix{Float64}                         # (nw, M)
+    dw::Matrix{T}                         # (nw, M)
+    ru::Matrix{T}                         # (nu, M)
+    rw::Matrix{T}                         # (nw, M)
 end
 
 # Try to detect block-lower-triangular defining-row structure inside I_b.
 # Returns `_BTDef` if valid (nw > 0 and J_ww has nonzero diagonal on all 1..nw),
 # else `nothing` (falls back to dense Bunch-Kaufman on K_II).
-function _build_btdef(M::Int, nI::Int, nIB::Int, nchunks::Int,
+function _build_btdef(::Type{T}, M::Int, nI::Int, nIB::Int, nchunks::Int,
     idxI::Matrix{Int}, is_row::BitVector,
-    posII::Vector{Vector{NTuple{3,Int}}}, posIB::Vector{Vector{NTuple{3,Int}}})
+    posII::Vector{Vector{NTuple{3,Int}}}, posIB::Vector{Vector{NTuple{3,Int}}}) where T
     nI == 0 && return nothing
     iv_loc = [l for l in 1:nI if !is_row[idxI[l, 1]]]
     ir_loc = [l for l in 1:nI if is_row[idxI[l, 1]]]
@@ -333,26 +333,26 @@ function _build_btdef(M::Int, nI::Int, nIB::Int, nchunks::Int,
         for k in 1:nw; idx_r[k, b] = idxI[ir_loc[k], b]; end
     end
 
-    lw_u = _dsytrf_lwork(nu)
+    lw_u = _sytrf_lwork(T,nu)
     return _BTDef(
         nu, nw, nC, nblk, blk_start, blk_end, blk_off,
         idx_u, idx_w, idx_r,
         posJdiag, posJlow, posJwC, posHww, posKCw, posKuu, posKuB, posKrr,
-        zeros(diag_len, M), zeros(Int, nw, M),
-        zeros(nw, nC, M),
-        zeros(nu, nu, M), zeros(LinearAlgebra.BlasInt, nu, M),
-        zeros(nu, nIB, M), zeros(nu, nIB, M),
-        [zeros(nw, nC) for _ in 1:nchunks],
-        [zeros(nC, nC) for _ in 1:nchunks],
-        [zeros(lw_u) for _ in 1:nchunks],
-        [zeros(nw) for _ in 1:nchunks],
-        [zeros(nC) for _ in 1:nchunks],
-        zeros(nw, M), zeros(nu, M), zeros(nw, M),
+        zeros(T,diag_len, M), zeros(Int, nw, M),
+        zeros(T,nw, nC, M),
+        zeros(T,nu, nu, M), zeros(LinearAlgebra.BlasInt, nu, M),
+        zeros(T,nu, nIB, M), zeros(T,nu, nIB, M),
+        [zeros(T,nw, nC) for _ in 1:nchunks],
+        [zeros(T,nC, nC) for _ in 1:nchunks],
+        [zeros(T,lw_u) for _ in 1:nchunks],
+        [zeros(T,nw) for _ in 1:nchunks],
+        [zeros(T,nC) for _ in 1:nchunks],
+        zeros(T,nw, M), zeros(T,nu, M), zeros(T,nw, M),
     )
 end
 
 # Forward block-lower-triangular solve J_ww * X = X in place (matrix RHS).
-function _jww_solve_N_mat!(def::_BTDef, b::Int, nz::AbstractVector{Float64}, X::AbstractMatrix{Float64})
+function _jww_solve_N_mat!(def::_BTDef, b::Int, nz::AbstractVector, X::AbstractMatrix)
     Jdiag = view(def.Jdiag, :, b)
     Jpiv = view(def.Jpiv, :, b)
     jlow = def.posJlow[b]
@@ -385,7 +385,7 @@ function _jww_solve_N_mat!(def::_BTDef, b::Int, nz::AbstractVector{Float64}, X::
 end
 
 # Forward block-lower-triangular solve J_ww * v = v in place (vector RHS).
-function _jww_solve_N_vec!(def::_BTDef, b::Int, nz::AbstractVector{Float64}, v::AbstractVector{Float64})
+function _jww_solve_N_vec!(def::_BTDef, b::Int, nz::AbstractVector, v::AbstractVector)
     Jdiag = view(def.Jdiag, :, b)
     Jpiv = view(def.Jpiv, :, b)
     jlow = def.posJlow[b]
@@ -409,7 +409,7 @@ function _jww_solve_N_vec!(def::_BTDef, b::Int, nz::AbstractVector{Float64}, v::
 end
 
 # Backward block-upper-triangular transpose solve J_ww' * v = v in place.
-function _jww_solve_T_vec!(def::_BTDef, b::Int, nz::AbstractVector{Float64}, v::AbstractVector{Float64})
+function _jww_solve_T_vec!(def::_BTDef, b::Int, nz::AbstractVector, v::AbstractVector)
     Jdiag = view(def.Jdiag, :, b)
     Jpiv = view(def.Jpiv, :, b)
     jlow = def.posJlow[b]

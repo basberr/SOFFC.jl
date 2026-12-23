@@ -506,8 +506,8 @@ and parameters can also seed the covariance solve with
 
 ### Reduced KKT with Exa
 
-Choose `ExaBackend(method=:reduced_kkt)` to use implicit midpoint on a
-Float64 CPU. The same backend selects the Hessian for each problem.
+Choose `ExaBackend(method=:reduced_kkt)` to use implicit midpoint.
+Add `eltype=Float32` for single precision. The same backend selects the Hessian for each problem.
 
 | Problem | What the solver optimizes | Hessian | Meaning of `P` |
 |---|---|---|---|

@@ -133,7 +133,7 @@ The options below describe the default full KKT system.
 `linear_solver = :auto` selects `:sweeps` with automatic moment scaling for
 Float64 CPU models with P, the standard sparse KKT layout and `nlp_scaling=false`.
 Explicit `:sweeps` on a deterministic model selects `:blocktridiag` on the
-standard Float64 layout and a sparse direct solver otherwise.
+standard CPU layout and a sparse direct solver otherwise.
 
 `sweep_dual_init = :auto` tries a moment adjoint for cold starts with
 `:sweeps` at noise order zero unless `constr_mult_init_max` is supplied.
@@ -216,10 +216,10 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         condensed_preset ? MadNLP.SparseCondensedKKTSystem : MadNLP.SparseKKTSystem)
     fvt = get(kwargs, :fixed_variable_treatment, MadNLP.RelaxBound)
     eqt = get(kwargs, :equality_treatment, MadNLP.EnforceEquality)
-    standard_layout = T === Float64 && kkt_sys === MadNLP.SparseKKTSystem &&
+    standard_layout = kkt_sys === MadNLP.SparseKKTSystem &&
                       fvt === MadNLP.RelaxBound && eqt === MadNLP.EnforceEquality
     cpu = e.model_backend === nothing || e.model_backend === KA.CPU()
-    auto_sweeps = linear_solver === :auto && e.hasP && cpu && standard_layout && !nlp_scaling
+    auto_sweeps = T === Float64 && linear_solver === :auto && e.hasP && cpu && standard_layout && !nlp_scaling
     if linear_solver === :auto
         linear_solver = auto_sweeps ? :sweeps : (_is_metal(e.model_backend) ? :sds : :mumps)
     end
@@ -283,7 +283,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     # guess, which `complete_guess` filled from the noise along the mean
     gm1 = nothing
     gain_stats = nothing
-    if gmode === :recursion && e.hasP && model.meta.x0 isa Vector{Float64}
+    if gmode === :recursion && e.hasP && model.meta.x0 isa Vector
         # the guess's gains replaced by the best gains for its mean (gainstart.jl), at
         # the point MadNLP will actually start from: its push off the bounds applied first
         # (the same rule and amounts, so that MadNLP's own push is then a no-op), the
@@ -308,19 +308,19 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         _noise1(prob) || (gm1 = nothing)
     elseif gmode === :recursion && e.hasP
         gain_start === :recursion && throw(ArgumentError(
-            "gain_start = :recursion currently requires Float64 on CPU " *
-            "(got $(typeof(model.meta.x0))); use gain_start = :guess or eltype = Float64."))
+            "gain_start = :recursion currently requires CPU storage " *
+            "(got $(typeof(model.meta.x0))); use gain_start = :guess."))
         @warn("gain_start = :recursion skipped for $(typeof(model.meta.x0)) " *
-              "(requires Vector{Float64}); starting from the guess as it is")
-    elseif _noise1(prob) && e.hasP && model.meta.x0 isa Vector{Float64}
+              "(requires CPU storage); starting from the guess as it is")
+    elseif _noise1(prob) && e.hasP && model.meta.x0 isa Vector
         gm1 = Base.invokelatest(_gain_map, e)
-        w1 = Base.invokelatest(_sigma_newton!, gm1, e, copy(model.meta.x0))
+        w1 = Base.invokelatest(_sigma_newton!, gm1, e, Vector{Float64}(model.meta.x0))
         w1 === nothing ? @warn("noise_order = 1: the start's moments could not be " *
               "solved from their rows; starting from the guess as it is") :
         copyto!(model.meta.x0, w1)
     elseif _noise1(prob) && e.hasP
         @warn("noise_order = 1 moment initialization skipped for $(typeof(model.meta.x0)) " *
-              "(requires Vector{Float64}); starting from the guess as it is")
+              "(requires CPU storage); starting from the guess as it is")
     end
     ls = linear_solver isa Symbol ? _ls(linear_solver) : linear_solver
     lsym = linear_solver isa Symbol ? linear_solver : nothing
@@ -352,9 +352,6 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         end
     end
     if ls === BlockTridiagSolver
-        _eltype(e) === Float64 || throw(ArgumentError(
-            "linear_solver = :blocktridiag only supports Float64 (got $(_eltype(e))); " *
-            "use :mumps or an HSL solver instead."))
         kkt_sys === MadNLP.SparseKKTSystem || throw(ArgumentError(
             "linear_solver = :blocktridiag requires the default SparseKKTSystem " *
             "(got kkt_system = $kkt_sys); use :mumps or an HSL solver instead."))
@@ -454,6 +451,16 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         opts[:intermediate_callback] = _Restorer(e,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
+    _solver_precision!(opts,T)
+    ips = Base.invokelatest(MadNLP.MadNLPSolver, model; opts...)
+    # A parameter change alters no dimension, sparsity or bound: `resolve!`
+    # reuses this model and solver.
+    e.cache[] = (model=model, solver=ips, last=nothing)
+    isnothing(_chance) || (e.cache[] = merge(e.cache[], (;chance=_chance)))
+    ips
+end
+
+function _solver_precision!(opts, ::Type{T}) where T
     if T !== Float64
         # MadNLP <= 0.11 does not auto-convert Float64 option values to T in MadNLPOptions{T}.
         for (k, v) in opts
@@ -461,10 +468,5 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
                 fieldtype(MadNLP.MadNLPOptions{T}, k) === T && (opts[k] = T(v))
         end
     end
-    ips = Base.invokelatest(MadNLP.MadNLPSolver, model; opts...)
-    # A parameter change alters no dimension, sparsity or bound: `resolve!`
-    # reuses this model and solver.
-    e.cache[] = (model=model, solver=ips, last=nothing)
-    isnothing(_chance) || (e.cache[] = merge(e.cache[], (;chance=_chance)))
-    ips
+    opts
 end

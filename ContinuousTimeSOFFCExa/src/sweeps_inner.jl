@@ -8,7 +8,7 @@
 # (`linear_solver = :sweeps` or `:blocktridiag`).
 #
 # Uses no external C/Fortran sparse solver in the normal path: only LAPACK
-# `dsytrf_` / `LAPACK.sytrs!` (Bunch-Kaufman symmetric indefinite LBL') and
+# `ssytrf_` or `dsytrf_` / `LAPACK.sytrs!` (Bunch-Kaufman symmetric indefinite LBL') and
 # BLAS `gemm!` / `gemv!`, with Polyester threading across stages.  If a stage
 # pivot fails (even when the full matrix is invertible), a lazy sparse fallback
 # (MA97 with HSL, else MUMPS) handles that factorisation and solve cleanly.
@@ -37,42 +37,30 @@
 #     inertia(K_y) = sum_b inertia(K_{I_b,I_b}) + sum_b inertia(M_b) + inertia(S_G).
 # =============================================================================
 
-# Low-level LAPACK dsytrf_ wrapper using a preallocated work array (zero alloc,
-# safe inside Polyester threads).  For sytrs!, stdlib LAPACK.sytrs! is already
-# allocation-free.
-function _dsytrf!(A::AbstractMatrix{Float64}, ipiv::AbstractVector{LinearAlgebra.BlasInt},
-    work::Vector{Float64})
-    n = LinearAlgebra.BlasInt(size(A, 1))
-    lda = LinearAlgebra.BlasInt(stride(A, 2))
-    lwork = LinearAlgebra.BlasInt(length(work))
-    info = Ref{LinearAlgebra.BlasInt}(0)
-    ccall((LinearAlgebra.BLAS.@blasfunc(dsytrf_), LinearAlgebra.LAPACK.liblapack), Cvoid,
-        (Ref{UInt8}, Ref{LinearAlgebra.BlasInt}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt},
-         Ptr{LinearAlgebra.BlasInt}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt},
-         Ref{LinearAlgebra.BlasInt}, Clong),
-        UInt8('L'), n, A, lda, ipiv, work, lwork, info, 1)
-    return Int(info[])
+# Reuse LAPACK work buffers across stages and thread chunks.
+for (T, routine) in ((Float32, :ssytrf_), (Float64, :dsytrf_))
+    @eval function _sytrf!(A::AbstractMatrix{$T}, ipiv::AbstractVector{LinearAlgebra.BlasInt},
+                           work::Vector{$T}, n=size(A,1), lwork=length(work))
+        info = Ref{LinearAlgebra.BlasInt}(0)
+        ccall((LinearAlgebra.BLAS.@blasfunc($routine), LinearAlgebra.LAPACK.liblapack), Cvoid,
+            (Ref{UInt8}, Ref{LinearAlgebra.BlasInt}, Ptr{$T}, Ref{LinearAlgebra.BlasInt},
+             Ptr{LinearAlgebra.BlasInt}, Ptr{$T}, Ref{LinearAlgebra.BlasInt},
+             Ref{LinearAlgebra.BlasInt}, Clong),
+            UInt8('L'), n, A, max(n,stride(A,2)), ipiv, work, lwork, info, 1)
+        return Int(info[])
+    end
 end
 
-function _dsytrf_lwork(n::Int)
+function _sytrf_lwork(::Type{T}, n) where T
     n == 0 && return 1
-    A = zeros(1, 1)
-    ipiv = zeros(LinearAlgebra.BlasInt, 1)
-    work = zeros(1)
-    info = Ref{LinearAlgebra.BlasInt}(0)
-    nn = LinearAlgebra.BlasInt(n)
-    lwork = LinearAlgebra.BlasInt(-1)
-    ccall((LinearAlgebra.BLAS.@blasfunc(dsytrf_), LinearAlgebra.LAPACK.liblapack), Cvoid,
-        (Ref{UInt8}, Ref{LinearAlgebra.BlasInt}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt},
-         Ptr{LinearAlgebra.BlasInt}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt},
-         Ref{LinearAlgebra.BlasInt}, Clong),
-        UInt8('L'), nn, A, max(nn, LinearAlgebra.BlasInt(1)), ipiv, work, lwork, info, 1)
-    return max(1, Int(work[1]))
+    work = zeros(T,1)
+    _sytrf!(zeros(T,1,1), zeros(LinearAlgebra.BlasInt,1), work, n, -1)
+    max(1,Int(work[1]))
 end
 
 # Exact inertia (n_pos, n_zero, n_neg) of a Bunch-Kaufman LBL' factor (uplo = 'L'),
 # using a scale-invariant relative tolerance based on the largest pivot magnitude.
-function _bk_inertia(A::AbstractMatrix{Float64}, ipiv::AbstractVector{LinearAlgebra.BlasInt},
+function _bk_inertia(A::AbstractMatrix, ipiv::AbstractVector{LinearAlgebra.BlasInt},
     rtol::Float64=1e-14)
     n = size(A, 1)
     n == 0 && return (0, 0, 0)
@@ -146,54 +134,54 @@ struct _BTMap
 end
 
 # Level 1 (parallel per-stage interior condensation) workspaces
-struct _BTLevel1
-    KII::Array{Float64,3}                       # (nI, nI, M)
+struct _BTLevel1{T}
+    KII::Array{T,3}                       # (nI, nI, M)
     ipivI::Matrix{LinearAlgebra.BlasInt}        # (nI, M)
-    KIB::Array{Float64,3}                       # (nI, nIB, M)
-    WIB::Array{Float64,3}                       # (nI, nIB, M) = K_II^-1 K_IB
-    workI::Vector{Vector{Float64}}              # per-chunk dsytrf_ workspace for nI
-    schurI::Vector{Matrix{Float64}}             # per-chunk (nIB, nIB) Schur scratch
-    tmpIB::Vector{Vector{Float64}}              # per-chunk (nIB,) solve scratch
-    rI::Matrix{Float64}                         # (nI, M)
+    KIB::Array{T,3}                       # (nI, nIB, M)
+    WIB::Array{T,3}                       # (nI, nIB, M) = K_II^-1 K_IB
+    workI::Vector{Vector{T}}              # per-chunk sytrf workspace for nI
+    schurI::Vector{Matrix{T}}             # per-chunk (nIB, nIB) Schur scratch
+    tmpIB::Vector{Vector{T}}              # per-chunk (nIB,) solve scratch
+    rI::Matrix{T}                         # (nI, M)
     in_I::Matrix{Int}                           # (3, M) per-stage inertia
     ok_I::Vector{Bool}                          # (M,)
 end
 
 # Reusable block-tridiagonal sweep storage (shared by condensed nB and uncondensed nb)
-struct _BTSweep
-    Mmat::Array{Float64,3}                      # (ns, ns, M)
+struct _BTSweep{T}
+    Mmat::Array{T,3}                      # (ns, ns, M)
     ipiv::Matrix{LinearAlgebra.BlasInt}         # (ns, M)
-    Y::Array{Float64,3}                         # (ns, nc, max(M-1, 0))
-    work::Vector{Float64}                       # dsytrf_ workspace for ns
-    r::Matrix{Float64}                          # (ns, M)
+    Y::Array{T,3}                         # (ns, nc, max(M-1, 0))
+    work::Vector{T}                       # sytrf workspace for ns
+    r::Matrix{T}                          # (ns, M)
     off::Int                                    # offset of B_b inside stage block (0 or nI)
 end
 
-function _BTSweep(ns::Int, nc::Int, M::Int, off::Int)
+function _BTSweep(::Type{T}, ns::Int, nc::Int, M::Int, off::Int) where T
     _BTSweep(
-        zeros(ns, ns, M),
+        zeros(T,ns, ns, M),
         zeros(LinearAlgebra.BlasInt, ns, M),
-        zeros(ns, nc, max(M - 1, 0)),
-        zeros(_dsytrf_lwork(ns)),
-        zeros(ns, M),
+        zeros(T,ns, nc, max(M - 1, 0)),
+        zeros(T,_sytrf_lwork(T,ns)),
+        zeros(T,ns, M),
         off,
     )
 end
 
 # Optional global border (nG > 0) workspaces
-struct _BTBorder
-    CG::Matrix{Float64}                         # (nKy, nG)
-    VG::Matrix{Float64}                         # (nKy, nG)
-    SG::Matrix{Float64}                         # (nG, nG)
+struct _BTBorder{T}
+    CG::Matrix{T}                         # (nKy, nG)
+    VG::Matrix{T}                         # (nKy, nG)
+    SG::Matrix{T}                         # (nG, nG)
     ipivG::Vector{LinearAlgebra.BlasInt}        # (nG,)
-    workG::Vector{Float64}                      # dsytrf_ workspace for nG
-    tmp_g::Vector{Float64}                      # (nG,)
+    workG::Vector{T}                      # sytrf workspace for nG
+    tmp_g::Vector{T}                      # (nG,)
 end
 
-abstract type AbstractBlockTridiagSolver <: MadNLP.AbstractLinearSolver{Float64} end
+abstract type AbstractBlockTridiagSolver{T} <: MadNLP.AbstractLinearSolver{T} end
 
-mutable struct BlockTridiagSolver <: AbstractBlockTridiagSolver
-    csc::SparseMatrixCSC{Float64,Int32}
+mutable struct BlockTridiagSolver{T} <: AbstractBlockTridiagSolver{T}
+    csc::SparseMatrixCSC{T,Int32}
     opt::BlockTridiagOptions
     M::Int
     nc::Int                                     # inter-stage coupled pairs (nx, or nx+1 for free_tf)
@@ -205,16 +193,16 @@ mutable struct BlockTridiagSolver <: AbstractBlockTridiagSolver
     nch::Int                                    # thread chunks for Level 1
     ch::Vector{Int}                             # stage chunk boundaries 1..M+1
     map::_BTMap
-    l1::_BTLevel1
-    swB::_BTSweep                               # condensed boundary sweep (nB x nB, off = 0)
-    swF::Union{Nothing,_BTSweep}                # lazy uncondensed sweep (nb x nb, off = nI)
-    def::Union{Nothing,_BTDef}                  # optional block-triangular defining-row eliminator
-    border::_BTBorder
-    ev::Matrix{Float64}                         # (nc, M-1) actual inter-stage coupling values
-    tmp_x::Vector{Float64}                      # (nc,) backward-sweep scratch
-    rhs_buf::Vector{Float64}                    # (nKy,) RHS copy for residual check / fallback retry
-    res_buf::Vector{Float64}                    # (nKy,) residual scratch
-    abs_buf::Vector{Float64}                    # (nKy,) componentwise scale scratch
+    l1::_BTLevel1{T}
+    swB::_BTSweep{T}                               # condensed boundary sweep (nB x nB, off = 0)
+    swF::Union{Nothing,_BTSweep{T}}                # lazy uncondensed sweep (nb x nb, off = nI)
+    def::Union{Nothing,_BTDef{T}}                  # optional block-triangular defining-row eliminator
+    border::_BTBorder{T}
+    ev::Matrix{T}                         # (nc, M-1) actual inter-stage coupling values
+    tmp_x::Vector{T}                      # (nc,) backward-sweep scratch
+    rhs_buf::Vector{T}                    # (nKy,) RHS copy for residual check / fallback retry
+    res_buf::Vector{T}                    # (nKy,) residual scratch
+    abs_buf::Vector{T}                    # (nKy,) componentwise scale scratch
     condensed::Bool
     use_def::Bool
     use_fallback::Bool
@@ -226,8 +214,8 @@ mutable struct BlockTridiagSolver <: AbstractBlockTridiagSolver
 end
 
 # Standalone MadNLP linear solver constructor (e.g. for :det problems)
-function BlockTridiagSolver(csc::SparseMatrixCSC{Float64,Int32};
-    opt::BlockTridiagOptions=BlockTridiagOptions(), logger=MadNLP.MadNLPLogger())
+function BlockTridiagSolver(csc::SparseMatrixCSC{T,Int32};
+    opt::BlockTridiagOptions=BlockTridiagOptions(), logger=MadNLP.MadNLPLogger()) where {T<:Union{Float32,Float64}}
     L = opt.sweep_layout
     L === nothing && error("BlockTridiagSolver requires `sweep_layout` in options")
     n = size(csc, 1)
@@ -240,9 +228,9 @@ function BlockTridiagSolver(csc::SparseMatrixCSC{Float64,Int32};
     return BlockTridiagSolver(csc, Yv, Yc, L, nch; opt=opt)
 end
 
-function BlockTridiagSolver(Ky::SparseMatrixCSC{Float64,Int32}, S_Yv::Vector{Int},
+function BlockTridiagSolver(Ky::SparseMatrixCSC{T,Int32}, S_Yv::Vector{Int},
     S_Yc::Vector{Int}, L::SweepLayout, nch::Int;
-    opt::BlockTridiagOptions=BlockTridiagOptions(sweep_layout=L))
+    opt::BlockTridiagOptions=BlockTridiagOptions(sweep_layout=L)) where T
     M, nvar = L.M, L.nvar
     nnode, nrow = L.nnode, L.nrow
     nKy = size(Ky, 1)
@@ -388,30 +376,30 @@ function BlockTridiagSolver(Ky::SparseMatrixCSC{Float64,Int32}, S_Yv::Vector{Int
 
     ch = _balanced(ones(Int, M), max(1, nch))
     nchunks = length(ch) - 1
-    lwI = _dsytrf_lwork(nI)
-    lwG = _dsytrf_lwork(nG)
+    lwI = _sytrf_lwork(T,nI)
+    lwG = _sytrf_lwork(T,nG)
 
     btmap = _BTMap(idxI, idxB, idxG, bcols, posII, posIB, posIB_full, posBB, posE, posGI, posGB, posGG)
-    def = _build_btdef(M, nI, nIB, nchunks, idxI, is_row, posII, posIB)
+    def = _build_btdef(T,M, nI, nIB, nchunks, idxI, is_row, posII, posIB)
     l1 = _BTLevel1(
-        zeros(nI, nI, M), zeros(LinearAlgebra.BlasInt, nI, M),
-        zeros(nI, nIB, M), zeros(nI, nIB, M),
-        [zeros(lwI) for _ in 1:nchunks],
-        [zeros(nIB, nIB) for _ in 1:nchunks],
-        [zeros(nIB) for _ in 1:nchunks],
-        zeros(nI, M), zeros(Int, 3, M), fill(true, M),
+        zeros(T,nI, nI, M), zeros(LinearAlgebra.BlasInt, nI, M),
+        zeros(T,nI, nIB, M), zeros(T,nI, nIB, M),
+        [zeros(T,lwI) for _ in 1:nchunks],
+        [zeros(T,nIB, nIB) for _ in 1:nchunks],
+        [zeros(T,nIB) for _ in 1:nchunks],
+        zeros(T,nI, M), zeros(Int, 3, M), fill(true, M),
     )
-    swB = _BTSweep(nB, nc, M, 0)
+    swB = _BTSweep(T,nB, nc, M, 0)
     border = _BTBorder(
-        zeros(nKy, nG), zeros(nKy, nG), zeros(nG, nG),
-        zeros(LinearAlgebra.BlasInt, nG), zeros(lwG), zeros(nG),
+        zeros(T,nKy, nG), zeros(T,nKy, nG), zeros(T,nG, nG),
+        zeros(LinearAlgebra.BlasInt, nG), zeros(T,lwG), zeros(T,nG),
     )
 
     BlockTridiagSolver(
         Ky, opt, M, nc, nI, nB, nIB, nb, nG, nchunks, ch,
         btmap, l1, swB, nothing, def, border,
-        zeros(nc, max(M - 1, 0)), zeros(nc),
-        zeros(nKy), zeros(nKy), zeros(nKy),
+        zeros(T,nc, max(M - 1, 0)), zeros(T,nc),
+        zeros(T,nKy), zeros(T,nKy), zeros(T,nKy),
         true, false, false, nothing, 0,
         0, 0, 0,
     )
@@ -421,7 +409,7 @@ end
 # both condensed (sw = B.swB, off = 0) and uncondensed (sw = B.swF, off = nI).
 # Expects sw.Mmat[:,:,b] to already hold the stage-b diagonal block.
 # Returns (np, n0, nn) on success, or nothing if any stage pivot is singular.
-function _sweep_factor!(sw::_BTSweep, ev::Matrix{Float64}, M::Int, nc::Int)
+function _sweep_factor!(sw::_BTSweep, ev::Matrix, M::Int, nc::Int)
     Mmat, ipiv, Y, work, off = sw.Mmat, sw.ipiv, sw.Y, sw.work, sw.off
     np = 0; n0 = 0; nn = 0
     for b in 1:M
@@ -432,7 +420,7 @@ function _sweep_factor!(sw::_BTSweep, ev::Matrix{Float64}, M::Int, nc::Int)
                 Mb[off+nc+i, off+nc+j] -= ev[i, b-1] * Yp[off+i, j]
             end
         end
-        info = _dsytrf!(Mb, view(ipiv, :, b), work)
+        info = _sytrf!(Mb, view(ipiv, :, b), work)
         info != 0 && return nothing
         p, z, ng = _bk_inertia(Mb, view(ipiv, :, b))
         z > 0 && return nothing
@@ -451,7 +439,7 @@ function _sweep_factor!(sw::_BTSweep, ev::Matrix{Float64}, M::Int, nc::Int)
 end
 
 # Shared sequential forward + backward sweep for sw.r (already populated).
-function _sweep_solve!(sw::_BTSweep, ev::Matrix{Float64}, tmp_x::Vector{Float64}, M::Int, nc::Int)
+function _sweep_solve!(sw::_BTSweep, ev::Matrix, tmp_x::Vector, M::Int, nc::Int)
     Mmat, ipiv, Y, r, off = sw.Mmat, sw.ipiv, sw.Y, sw.r, sw.off
     for b in 1:M
         rb = view(r, :, b)
@@ -466,7 +454,7 @@ function _sweep_solve!(sw::_BTSweep, ev::Matrix{Float64}, tmp_x::Vector{Float64}
         @inbounds for j in 1:nc
             tmp_x[j] = r[off+nc+j, b+1]
         end
-        BLAS.gemv!('N', -1.0, view(Y, :, :, b), tmp_x, 1.0, view(r, :, b))
+        BLAS.gemv!('N', -one(eltype(ev)), view(Y, :, :, b), tmp_x, one(eltype(ev)), view(r, :, b))
     end
     return nothing
 end
@@ -486,7 +474,7 @@ end
 
 # Level 1 via block-triangular defining-row elimination (when n_w > 0 and K_rr == 0).
 # Returns true if all stages succeeded; false falls back to dense Bunch-Kaufman on K_II.
-function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
+function _factor_level1_def!(B::BlockTridiagSolver{T}, def::_BTDef) where T
     nz = B.csc.nzval
     mp, l1 = B.map, B.l1
     nu, nw, nC, nIB = def.nu, def.nw, def.nC, B.nIB
@@ -572,7 +560,7 @@ function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
             fill!(KCC, 0.0)
             @inbounds for (q, r, col) in def.posKuu[b]; KCC[r, col] += nz[q]; end
             @inbounds for (q, ru, cB) in def.posKuB[b]; KCC[nu + cB, ru] += nz[q]; end
-            BLAS.syr2k!('L', 'T', 1.0, Sb, V, 1.0, KCC)
+            BLAS.syr2k!('L', 'T', one(T), Sb, V, one(T), KCC)
             # 6. Condense u (size nu) onto B_cols
             pu = 0; ngu = 0
             if nu > 0
@@ -580,7 +568,7 @@ function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
                 @inbounds for j in 1:nu, i in j:nu
                     Kuub[i, j] = KCC[i, j]
                 end
-                info = _dsytrf!(Kuub, view(def.ipiv_u, :, b), wku)
+                info = _sytrf!(Kuub, view(def.ipiv_u, :, b), wku)
                 if info != 0
                     ok_I[b] = false; continue
                 end
@@ -596,7 +584,7 @@ function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
                     end
                     copyto!(WuBb, KuBb)
                     LinearAlgebra.LAPACK.sytrs!('L', Kuub, view(def.ipiv_u, :, b), WuBb)
-                    BLAS.gemm!('T', 'N', -1.0, KuBb, WuBb, 1.0, view(KCC, nu+1:nC, nu+1:nC))
+                    BLAS.gemm!('T', 'N', -one(T), KuBb, WuBb, one(T), view(KCC, nu+1:nC, nu+1:nC))
                 end
             end
             # 7. Scatter K_BB + Schur update into B.swB.Mmat[:,:,b]
@@ -616,7 +604,7 @@ function _factor_level1_def!(B::BlockTridiagSolver, def::_BTDef)
     return all(ok_I)
 end
 
-function MadNLP.factorize!(B::BlockTridiagSolver)
+function MadNLP.factorize!(B::BlockTridiagSolver{T}) where T
     nz = B.csc.nzval
     M, nc, nI, nIB = B.M, B.nc, B.nI, B.nIB
     mp, l1, ev = B.map, B.l1, B.ev
@@ -655,7 +643,7 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
                 @inbounds for (q, r, col) in posII[b]; KbII[r, col] += nz[q]; end
                 @inbounds for (q, r, col) in posIB[b]; KbIB[r, col] += nz[q]; end
                 @inbounds for (q, r, col) in posBB[b]; KbBB[r, col] += nz[q]; end
-                info = _dsytrf!(KbII, view(ipivI, :, b), wk)
+                info = _sytrf!(KbII, view(ipivI, :, b), wk)
                 if info != 0
                     ok_I[b] = false
                     continue
@@ -669,7 +657,7 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
                 if nIB > 0
                     copyto!(WbIB, KbIB)
                     LinearAlgebra.LAPACK.sytrs!('L', KbII, view(ipivI, :, b), WbIB)
-                    BLAS.gemm!('T', 'N', -1.0, KbIB, WbIB, 0.0, sc)
+                    BLAS.gemm!('T', 'N', -one(T), KbIB, WbIB, zero(T), sc)
                     @inbounds for j in 1:nIB
                         bj = bcols[j]
                         for i in j:nIB
@@ -705,7 +693,7 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
     else
         swF = B.swF
         if swF === nothing
-            swF = _BTSweep(B.nb, nc, M, nI)
+            swF = _BTSweep(eltype(B.csc),B.nb, nc, M, nI)
             B.swF = swF
         end
         for b in 1:M
@@ -733,8 +721,8 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
         for g in 1:B.nG
             _solve_tridiag!(B, view(bd.VG, :, g))
         end
-        BLAS.gemm!('T', 'N', -1.0, bd.CG, bd.VG, 1.0, bd.SG)
-        info = _dsytrf!(bd.SG, bd.ipivG, bd.workG)
+        BLAS.gemm!('T', 'N', -one(T), bd.CG, bd.VG, one(T), bd.SG)
+        info = _sytrf!(bd.SG, bd.ipivG, bd.workG)
         info != 0 && return _activate_fallback!(B)
         p, z, ng = _bk_inertia(bd.SG, bd.ipivG)
         z > 0 && return _activate_fallback!(B)
@@ -746,8 +734,8 @@ function MadNLP.factorize!(B::BlockTridiagSolver)
 end
 
 # Subtract symmetric lower-triangular sparse block H_ww * v from tw in place.
-@inline function _sub_sym_hww!(tw::AbstractVector{Float64},
-    posHww_b::Vector{NTuple{3,Int}}, nz::AbstractVector{Float64}, v::AbstractVector{Float64})
+@inline function _sub_sym_hww!(tw::AbstractVector,
+    posHww_b::Vector{NTuple{3,Int}}, nz::AbstractVector, v::AbstractVector)
     @inbounds for (q, r, col) in posHww_b
         if r == col
             tw[r] -= nz[q] * v[r]
@@ -759,8 +747,8 @@ end
     return nothing
 end
 
-function _solve_def_step1!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector{Float64},
-    b::Int, c::Int)
+function _solve_def_step1!(B::BlockTridiagSolver{T}, def::_BTDef, x::AbstractVector,
+    b::Int, c::Int) where T
     nz = B.csc.nzval
     nu, nw, nC, nB, nIB = def.nu, def.nw, def.nC, B.nB, B.nIB
     idxB, bcols = B.map.idxB, B.map.bcols
@@ -780,21 +768,21 @@ function _solve_def_step1!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
     _jww_solve_N_vec!(def, b, nz, dw)
     copyto!(tw, rw)
     _sub_sym_hww!(tw, def.posHww[b], nz, dw)
-    BLAS.gemv!('T', 1.0, view(def.S, :, :, b), tw, 1.0, tC)
+    BLAS.gemv!('T', one(T), view(def.S, :, :, b), tw, one(T), tC)
     @inbounds for (q, cC, rwi) in def.posKCw[b]
         tC[cC] -= nz[q] * dw[rwi]
     end
     @inbounds for k in 1:nu; def.ru[k, b] = tC[k]; end
     @inbounds for j in 1:nIB; rb[bcols[j]] += tC[nu + j]; end
     if nu > 0 && nIB > 0
-        BLAS.gemv!('T', -1.0, view(def.WuB, :, :, b), view(def.ru, :, b), 0.0, tb)
+        BLAS.gemv!('T', -one(T), view(def.WuB, :, :, b), view(def.ru, :, b), zero(T), tb)
         @inbounds for j in 1:nIB; rb[bcols[j]] += tb[j]; end
     end
     return nothing
 end
 
-function _solve_def_step4!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector{Float64},
-    b::Int, c::Int)
+function _solve_def_step4!(B::BlockTridiagSolver{T}, def::_BTDef, x::AbstractVector,
+    b::Int, c::Int) where T
     nz = B.csc.nzval
     nu, nw, nC, nB, nIB = def.nu, def.nw, def.nC, B.nB, B.nIB
     idxB, bcols = B.map.idxB, B.map.bcols
@@ -809,13 +797,13 @@ function _solve_def_step4!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
         copyto!(xu, view(def.ru, :, b))
         if nIB > 0
             @inbounds for j in 1:nIB; tb[j] = rb[bcols[j]]; end
-            BLAS.gemv!('N', -1.0, view(def.KuB, :, :, b), tb, 1.0, xu)
+            BLAS.gemv!('N', -one(T), view(def.KuB, :, :, b), tb, one(T), xu)
         end
         LinearAlgebra.LAPACK.sytrs!('L', view(def.Kuu, :, :, b), view(def.ipiv_u, :, b), xu)
     end
     @inbounds for j in 1:nIB; tC[nu + j] = rb[bcols[j]]; end
     # x_w = d_w + S * x_C
-    BLAS.gemv!('N', 1.0, view(def.S, :, :, b), tC, 1.0, dw)
+    BLAS.gemv!('N', one(T), view(def.S, :, :, b), tC, one(T), dw)
     # x_lam = J_ww^-T (r_w - H_ww * x_w - K_Cw' * x_C)
     copyto!(tw, rw)
     _sub_sym_hww!(tw, def.posHww[b], nz, dw)
@@ -832,8 +820,8 @@ function _solve_def_step4!(B::BlockTridiagSolver, def::_BTDef, x::AbstractVector
     return nothing
 end
 
-@inline function _solve_l1_step1!(B::BlockTridiagSolver, x::AbstractVector{Float64},
-    b::Int, c::Int)
+@inline function _solve_l1_step1!(B::BlockTridiagSolver{T}, x::AbstractVector,
+    b::Int, c::Int) where T
     nI, nB, nIB = B.nI, B.nB, B.nIB
     idxI, idxB, bcols = B.map.idxI, B.map.idxB, B.map.bcols
     ri = view(B.l1.rI, :, b)
@@ -842,14 +830,14 @@ end
     @inbounds for l in 1:nB; rb[l] = x[idxB[l, b]]; end
     if nIB > 0
         tb = B.l1.tmpIB[c]
-        BLAS.gemv!('T', -1.0, view(B.l1.WIB, :, :, b), ri, 0.0, tb)
+        BLAS.gemv!('T', -one(T), view(B.l1.WIB, :, :, b), ri, zero(T), tb)
         @inbounds for j in 1:nIB; rb[bcols[j]] += tb[j]; end
     end
     return nothing
 end
 
-@inline function _solve_l1_step4!(B::BlockTridiagSolver, x::AbstractVector{Float64},
-    b::Int, c::Int)
+@inline function _solve_l1_step4!(B::BlockTridiagSolver{T}, x::AbstractVector,
+    b::Int, c::Int) where T
     nI, nB, nIB = B.nI, B.nB, B.nIB
     idxI, idxB, bcols = B.map.idxI, B.map.idxB, B.map.bcols
     l1 = B.l1
@@ -858,7 +846,7 @@ end
     if nIB > 0
         tb = l1.tmpIB[c]
         @inbounds for j in 1:nIB; tb[j] = rb[bcols[j]]; end
-        BLAS.gemv!('N', -1.0, view(l1.KIB, :, :, b), tb, 1.0, ri)
+        BLAS.gemv!('N', -one(T), view(l1.KIB, :, :, b), tb, one(T), ri)
     end
     LinearAlgebra.LAPACK.sytrs!('L', view(l1.KII, :, :, b), view(l1.ipivI, :, b), ri)
     @inbounds for l in 1:nI; x[idxI[l, b]] = ri[l]; end
@@ -866,7 +854,7 @@ end
     return nothing
 end
 
-function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector{Float64})
+function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector)
     M, nc, nI, nB = B.M, B.nc, B.nI, B.nB
     idxI, idxB = B.map.idxI, B.map.idxB
 
@@ -958,9 +946,9 @@ end
 # Componentwise mixed backward error for a symmetric lower-triangular CSC matrix K:
 #   max_i |b_i - (K x)_i| / max(|b_i| + (|K| |x|)_i, 1e-6 * ||b||_inf).
 # Zero allocations; scale-invariant across active barrier diagonals (~1e12) and nlp_scaling.
-function _sym_csc_berr(K::SparseMatrixCSC{Float64,Int32},
-    x::AbstractVector{Float64}, rhs::Vector{Float64},
-    res::Vector{Float64}, scl::Vector{Float64})
+function _sym_csc_berr(K::SparseMatrixCSC{T,Int32},
+    x::AbstractVector, rhs::Vector{T},
+    res::Vector{T}, scl::Vector{T}) where T
     n = size(K, 1)
     colptr = K.colptr
     rowval = K.rowval
@@ -1004,17 +992,17 @@ function _sym_csc_berr(K::SparseMatrixCSC{Float64,Int32},
     return berr
 end
 
-function _solve_fallback!(B::AbstractBlockTridiagSolver, x::AbstractVector{Float64})
-    if x isa Vector{Float64}
+function _solve_fallback!(B::AbstractBlockTridiagSolver{T}, x::AbstractVector) where T
+    if x isa Vector{T}
         return MadNLP.solve_linear_system!(B.fallback, x)
     end
-    v = Vector{Float64}(x)
+    v = Vector{T}(x)
     MadNLP.solve_linear_system!(B.fallback, v)
     copyto!(x, v)
     return x
 end
 
-function MadNLP.solve_linear_system!(B::BlockTridiagSolver, x::AbstractVector{Float64})
+function MadNLP.solve_linear_system!(B::BlockTridiagSolver{T}, x::AbstractVector) where T
     B.use_fallback && return _solve_fallback!(B, x)
     check_res = isfinite(B.opt.residual_tol) && B.opt.residual_tol > 0.0
     check_res && copyto!(B.rhs_buf, x)
@@ -1025,12 +1013,12 @@ function MadNLP.solve_linear_system!(B::BlockTridiagSolver, x::AbstractVector{Fl
         tg = bd.tmp_g
         @inbounds for g in 1:B.nG; tg[g] = x[B.map.idxG[g]]; end
         _solve_tridiag!(B, x)
-        BLAS.gemv!('T', -1.0, bd.CG, x, 1.0, tg)
+        BLAS.gemv!('T', -one(T), bd.CG, x, one(T), tg)
         LinearAlgebra.LAPACK.sytrs!('L', bd.SG, bd.ipivG, tg)
-        BLAS.gemv!('N', -1.0, bd.VG, tg, 1.0, x)
+        BLAS.gemv!('N', -one(T), bd.VG, tg, one(T), x)
         @inbounds for g in 1:B.nG; x[B.map.idxG[g]] = tg[g]; end
     end
-    if check_res && _sym_csc_berr(B.csc, x, B.rhs_buf, B.res_buf, B.abs_buf) > B.opt.residual_tol
+    if check_res && _sym_csc_berr(B.csc, x, B.rhs_buf, B.res_buf, B.abs_buf) > max(B.opt.residual_tol, 32eps(eltype(B.csc)))
         _activate_fallback!(B)
         copyto!(x, B.rhs_buf)
         return _solve_fallback!(B, x)
@@ -1040,7 +1028,7 @@ end
 
 MadNLP.default_options(::Type{BlockTridiagSolver}) = BlockTridiagOptions()
 MadNLP.input_type(::Type{BlockTridiagSolver}) = :csc
-MadNLP.is_supported(::Type{BlockTridiagSolver}, ::Type{Float64}) = true
+MadNLP.is_supported(::Type{BlockTridiagSolver}, ::Type{T}) where {T<:Union{Float32,Float64}} = true
 if isdefined(MadNLP, :create_linear_solver)
     MadNLP.create_linear_solver(::Type{BlockTridiagSolver}, csc::SparseMatrixCSC; kwargs...) =
         BlockTridiagSolver(csc; kwargs...)
