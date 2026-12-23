@@ -1,127 +1,89 @@
 # ContinuousTimeSOFFCExa
 
-Continuous-time stochastic optimal control, transcribed to a sparse NLP and solved
-with [ExaModels.jl](https://github.com/exanauts/ExaModels.jl) and
-[MadNLP.jl](https://github.com/MadNLP/MadNLP.jl).
+Plan a continuous-time motion with deterministic controls, stochastic
+open-loop controls or feedback on a noisy state estimate. The package uses
+[ExaModels](https://github.com/exanauts/ExaModels.jl) and
+[MadNLP](https://github.com/MadNLP/MadNLP.jl).
 
-Three problem kinds, in order of how much they know about the noise:
+## Choose a solver
 
-| kind           | carries                     | solves for                          |
-|----------------|-----------------------------|-------------------------------------|
-| `DetProblem`   | nothing stochastic          | a mean trajectory                   |
-| `SOOCProblem`  | a covariance `P`            | mean + open-loop covariance (stochastic optimal open-loop control) |
-| `SOFFCProblem` | filter covariance and either cost-to-go or estimate covariance | feedforward mean + covariance + feedback policy (stochastic optimal feedforward-feedback control) |
+In SOFFC, a change in the planned motion also changes the uncertainty
+and the cost of feedback. The matrices describing these effects grow
+quadratically with the state dimension. **Where should we solve their
+equations?**
 
-The dynamics support **descriptor form**, `M(x) ẋ = f_rhs(x, u)`. Both methods
-avoid a symbolic inverse of `M`. The default for `solve`, `method=:full_kkt`, uses implicit
-Euler and lifts the required identities into the NLP. For all three problem types
-on the CPU, `solve(prob; method=:reduced_kkt)` uses implicit midpoint.
-Det uses the exact Hessian. SOOC and SOFFC propagate moments inside the
-objective. SOOC defaults to exact Hessian–vector products and SOFFC to
-an approximation with SR1 updates. See [Full and reduced KKT systems](@ref).
+At each Newton step, MadNLP solves a linear system called the
+Karush–Kuhn–Tucker (KKT) system. The three approaches differ in what
+goes into this system and how it is solved.
 
-## Documentation
+| Approach | What happens to the matrix equations? |
+|---|---|
+| [Full KKT](backends.md) with a sparse direct solver | MadNLP keeps the matrices as variables and their equations as constraints. The solver factors the full system. Examples include MUMPS, MA97 and cuDSS. |
+| Full KKT with [`:sweeps`](@ref "Structured sweeps") | MadNLP builds the same system. Inside the linear solve, sweeps recover the matrix increments, so only a smaller block needs direct factorization. |
+| [Reduced KKT](reduced.md) | The solver computes the matrices for each trial plan before MadNLP builds the KKT system. Their effect enters through the cost and its derivatives. |
 
-- **[formulation.md](formulation.md)** covers the [reduced midpoint method](@ref "Reduced midpoint transcription"),
-  [its gradient](@ref "How the adjoints give the gradient") and full KKT collocation.
-- **[guide.md](guide.md)** — how to use it: problem setup, initial guesses,
-  scaling, parameters, free horizons, terminal conditions, caching.
-- **[State chance constraints](chance.md)** covers probabilistic state bounds,
-  path inequalities and terminal targets.
-- **[api.md](api.md)** — reference for every exported name.
-- **[backends.md](backends.md)** — CPU and GPU, code generation, linear solvers,
-  including the structured `:sweeps` solver.
-- **[internals.md](internals.md)** — variable layout, the oracle, the engine.
+Switching between a direct solver and sweeps keeps the same implicit Euler problem.
+Switching to reduced KKT also changes the discretization to implicit
+midpoint. `solve` defaults to full KKT and [`solve_chance`](chance.md)
+to reduced KKT. Both support fixed or optimized duration.
 
 ## Installation
 
-The installation, documentation build and test commands use Julia 1.12 or
-later. Install the package from its subdirectory in the
-[SOFFC.jl repository](https://github.com/basberr/SOFFC.jl).
+In Julia 1.12 or later, press `]` and run
 
 ```julia
 pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa
 ```
 
-`using SOFFC` (the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl`, Julia 1.13 or later) loads it too.
-`ContinuousTimeSOFFC` uses it as `ExaBackend` once both are loaded.
-
-The GPU path additionally needs `CUDA` and `MadNLPGPU`; neither is a dependency of
-this package, so a machine with no device loads it unchanged.
+Loading both `ContinuousTimeSOFFC` and `ContinuousTimeSOFFCExa` enables
+`ExaBackend` in the wrapper.
 
 ## Quick start
+
+Two opposing actuators stabilize a pendulum. The controller observes
+angle and angular velocity through noisy sensors.
 
 ```julia
 using ContinuousTimeSOFFCExa, LinearAlgebra
 
-# Plant: an inverted pendulum held upright by two antagonist muscles.
-const J = 0.336
-f_rhs(x, u, t) = [x[2], (u[1] - u[2] - x[2] - (u[1] + u[2]) * x[1] + 9.81 * sin(x[1])) / J]
-G_rhs(x, u, t) = reshape([0.0 * x[1], 0.1 + 0.0 * x[1]], 2, 1)   # process noise
-g_obs(x, t)    = [x[1], x[2]]                                    # what is measured
-H_obs(x, t)    = Matrix(0.1I, 2, 2)                              # ... how noisily
+f(x,u,t) = [x[2], (u[1] - u[2] - x[2] - (u[1] + u[2])*x[1] + 9.81*sin(x[1])) / 0.336]
+G(x,u,t) = reshape([0.0, 0.1], 2, 1)
+g(x,t) = [x[1], x[2]]
+H(x,t) = Matrix(0.1I, 2, 2)
+phi(x,t) = 1e4*x[1]^2 + 1e3*x[2]^2
+l(x,u,t) = phi(x,t) + u[1]^2 + u[2]^2
 
-ell(x, u, t) = 1e4 * x[1]^2 + 1e3 * x[2]^2 + u[1]^2 + u[2]^2     # running cost
-phi(x, t)    = 1e4 * x[1]^2 + 1e3 * x[2]^2                       # terminal cost
+data = ProblemData(; problem_name="pendulum", nx=2, nu=2, nw=1, ny=2,
+    N=501, T=5.0, x0=zeros(2), P0=diagm([1e-5, 1e-4]),
+    x_lb=[-pi/2, -10.0], x_ub=[pi/2, 10.0],
+    u_lb=zeros(2), u_ub=fill(30.0, 2))
 
-data = ProblemData(; problem_name = "pendulum",
-    nx = 2, nu = 2, nw = 1, ny = 2, N = 501, T = 5.0,
-    x0 = [0.0, 0.0], P0 = 1e-5 * diagm([1.0, 10.0]),
-    x_lb = [-pi/2, -10.0], x_ub = [pi/2, 10.0],
-    u_lb = [0.0, 0.0],     u_ub = [30.0, 30.0])
+prob = SOFFCProblem(data, f, G, g, H, l, phi)
+guess = complete_guess(prob, 5.0)
 
-prob = SOFFCProblem(data, f_rhs, G_rhs, g_obs, H_obs, ell, phi)
-sol  = solve(prob; guess = complete_guess(prob, 5.0))
+function solve_both(prob, guess)
+    full = solve(prob; method=:full_kkt, linear_solver=:sweeps,
+                 autoscale=true, guess, tol=1e-8)
+    mid = solve(prob; method=:reduced_kkt, guess, tol=1e-8)
+    return full, mid
+end
 
-x, u = states(sol), controls(sol)      # nx x N,  nu x (N-1)
-P    = psdstates_cov(sol, 501)         # the covariance at the last node, nx x nx
+solve_both(prob, guess);              # Warm up both methods in this session
+full, mid = solve_both(prob, guess)   # Repeat from the original guess
+
+for (method, sol) in ((:full_kkt, full), (:reduced_kkt, mid))
+    seconds_per_iter = sol.iter > 0 ? sol.time / sol.iter : missing
+    @show method sol.status sol.objective sol.iter sol.time seconds_per_iter
+end
 ```
 
-For [state chance constraints](chance.md), use `solve_chance` with
-`formulation=:covariance`. It defaults to reduced KKT. Set `Tmin < Tmax` to optimize duration.
+The first solve can include Julia compilation in `sol.time`. For timing,
+report the second solve from the same guess. For a single solution,
+skip the warm-up call.
 
-## What the caller writes, and what is derived
+`linear_solver=:sweeps` applies only to full KKT. The reduced solve
+selects `:blocktridiag` here. The two objectives can differ slightly
+because the methods use different time discretizations.
 
-You supply the plant, the observation model and the cost. You never supply `Q`,
-`R` or `C = ∂g/∂x`: each has exactly one correct value given `l` and `g`, and the
-module differentiates them.
-
-```
-Q    = ½ ∂²l/∂x²          R    = ½ ∂²l/∂u²          C = ∂g/∂x
-Qpsi = ½ ∂²phi/∂x²        (the terminal weight, unless `Qf` pins it)
-```
-
-The solver expands the expected cost to second order about the mean.
-SOFFC accounts for uncertainty through the regulator and filter in
-`:cost_to_go`, or through the state covariance `P + Σ` and feedback effort
-in `:covariance`. See [The objective](@ref).
-
-## Function signatures
-
-Every user function takes physical time as its last positional argument, and a
-parameter `NamedTuple` after it when the problem declares one:
-
-```julia
-f_rhs(x, u, t)          G_rhs(x, u, t)          l(x, u, t)
-mass_matrix(x, t)       g(x, t)    H(x, t)      phi(x, t)
-
-f_rhs(x, u, t, p)       ...       phi(x, t, p)      # with `params = (...)`
-```
-
-Declared parameters determine which arity the maps receive. See the
-[parameter guide](@ref "Parameters").
-
-## Running the tests
-
-From the package folder:
-
-```bash
-julia --project=test -e 'using Pkg; Pkg.instantiate()'   # once
-julia --project=test test/runtests.jl
-```
-
-The default suite checks reduced midpoint with 6 and 12 SR1 updates on
-two saved double cart-pole trajectories. Set `SOFFC_PROBLEM_TESTS=true`
-to include the full swing-up from a fresh open-loop solve and the inverted
-forearm, cart-pole and planar-arm problems. The first run compiles the generated
-kernels, and runtime depends on the Julia and BLAS thread counts.
+See [problem setup](formulation.md) to adapt the model and
+[results and restarts](guide.md) to inspect or reuse a solution.

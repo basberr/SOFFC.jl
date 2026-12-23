@@ -1,7 +1,7 @@
 # API reference
 
-Everything exported by `ContinuousTimeSOFFCExa`. For how these fit together, see
-the [User guide](guide.md).
+See [problem setup](formulation.md), [full KKT](backends.md) and
+[reduced KKT](reduced.md) for the main choices.
 
 ```@meta
 CurrentModule = ContinuousTimeSOFFCExa
@@ -14,9 +14,6 @@ end
 ```
 
 ## Defining a problem
-
-`ProblemData` carries the dimensions, horizon, boundary data and boxes; the
-problem type carries the functions.
 
 | keyword | default | meaning |
 |---|---|---|
@@ -34,9 +31,8 @@ problem type carries the functions.
 | `xf` | `nothing` | terminal box shorthand; `NaN` leaves a component free |
 | `xf_lb, xf_ub` | `nothing` | terminal box, long form; mutually exclusive with `xf` |
 
-The box on `P` and `S` is fixed by the theory (`0` on the diagonal, `±Inf` off it)
-and applied for you; in `formulation = :covariance`, `Σ` is left unbounded (see
-[Positive semidefiniteness](@ref)).
+Full KKT bounds the diagonals of `P` and `S` below by zero and leaves
+`Σ` unbounded. Check positive semidefiniteness with [`psd_report`](@ref).
 
 ```@docs
 ProblemData
