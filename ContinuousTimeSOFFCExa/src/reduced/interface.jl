@@ -33,25 +33,34 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR)
     policy = Midpoint.check_gain_policy(p,
         something(gain_policy, Midpoint.default_gain_policy(p,engine)))
-    eval_on in (:auto,:host) || throw(ArgumentError(
-        "reduced KKT supports eval_on=:host or :auto. A GPU backend only solves the sparse linear system."))
-    codegen in (:auto,:rgf) && isnothing(code) || throw(ArgumentError(
-        "reduced KKT requires codegen=:auto or :rgf and generates its own node code"))
-    backend === KA.CPU() && (backend = nothing)
+    eval_on in (:auto,:host,:device) || throw(ArgumentError("eval_on must be :auto, :host or :device"))
+    device = eval_on === :device
     if !isnothing(engine)
         _check_reduced_engine(p,engine,policy)
         isnothing(eltype) || eltype === _eltype(engine) || throw(ArgumentError("engine precision mismatch"))
         isnothing(backend) || backend === engine.model_backend || throw(ArgumentError("engine backend mismatch"))
-        return _sync_engine!(engine,p)
+        backend = engine.model_backend
+        device = !isnothing(engine.nominal.backend)
+        eval_on === :auto || (eval_on === :device) == device ||
+            throw(ArgumentError("engine evaluation mode mismatch"))
     end
-    isnothing(backend) || _is_metal(backend) || nameof(typeof(backend)) === :CUDABackend ||
+    if device
+        p isa DetProblem || throw(ArgumentError(
+            "stochastic reduced KKT supports eval_on=:host or :auto. Only the sparse linear system runs on a GPU."))
+        isnothing(backend) && throw(ArgumentError("eval_on=:device requires a backend"))
+    end
+    cg = device ? :eval : :rgf
+    codegen in (:auto,cg) && isnothing(code) || throw(ArgumentError(
+        "reduced KKT requires codegen=:auto or :$cg and generates its own node code"))
+    isnothing(engine) || return _sync_engine!(engine,p)
+    isnothing(backend) || backend === KA.CPU() || _is_metal(backend) || nameof(typeof(backend)) === :CUDABackend ||
         throw(ArgumentError("unsupported reduced KKT backend"))
     T = _solver_type(eltype,backend)
     d = p.data
     _check_observation(p,d.x0,0.,_pnum(d))
     det = p isa DetProblem ? p : DetProblem(d,p.f_rhs,p.l,p.phi;mass_matrix=p.mass_matrix,
                      l_mean=p.l_mean,phi_mean=p.phi_mean)
-    b = Engine(det;eltype=T,verbose,use_cache,cache_dir)
+    b = Engine(det;eltype=T,backend=device ? backend : nothing,verbose,use_cache,cache_dir)
     n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
     trace = p isa DetProblem ? b.code.trace_key : compute_trace_key(p)
     ReducedEngine(p,b,backend,trace,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
@@ -106,7 +115,7 @@ function _solve_reduced(p; gain_policy=nothing,engine=nothing,code=nothing,backe
         return _restart_with_duals!(e,ips,warm.x,warm.y,warm.zl,warm.zu,warm.mu;
                                     check_psd,check_weights)
     end
-    t = @elapsed st = MadNLP.solve!(ips)
+    t = @elapsed st = Base.invokelatest(MadNLP.solve!,ips)
     _remember!(e,st)
     _finish(e,st,t,check_psd,check_weights)
 end
@@ -206,7 +215,7 @@ function warm_state(e::ReducedEngine)
     ca.solver.status in (MadNLP.SOLVE_SUCCEEDED,MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) ||
         error("no converged reduced solve")
     s = ca.solver
-    WarmState(copy(ca.last),copy(s.y),copy(MadNLP.full(s.zl)),copy(MadNLP.full(s.zu)),
+    WarmState(Array(ca.last),Array(s.y),Array(MadNLP.full(s.zl)),Array(MadNLP.full(s.zu)),
               s.mu,Float64[],Float64[])
 end
 
@@ -291,11 +300,12 @@ end
 
 function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
     a = e.cache[].a
-    X,U = _unflatten(e.nominal,view(st.solution,1:e.nominal.nvar))
-    tf = e.nominal.oclk == 0 ? e.prob.data.T : Float64(st.solution[e.nominal.oclk+1])
+    v = st.solution isa Vector ? st.solution : Array(st.solution)
+    X,U = _unflatten(e.nominal,view(v,1:e.nominal.nvar))
+    tf = e.nominal.oclk == 0 ? e.prob.data.T : Float64(v[e.nominal.oclk+1])
     valid_time = isfinite(tf) && tf > 0
-    finite = valid_time && all(isfinite,st.solution)
-    r = finite && !isnothing(a.w) ? a.evaluate(st.solution) : nothing
+    finite = valid_time && all(isfinite,v)
+    r = finite && !isnothing(a.w) ? a.evaluate(v) : nothing
     valid = finite && (isnothing(a.w) || !isnothing(r))
     if !valid && st.status in (MadNLP.SOLVE_SUCCEEDED,MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL)
         e.cache[] = merge(e.cache[],(;last=nothing))

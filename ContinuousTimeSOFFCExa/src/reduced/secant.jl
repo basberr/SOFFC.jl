@@ -223,7 +223,8 @@ function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:aut
     !deterministic && hessian === :exact && isnothing(a.k.contract) &&
         throw(ArgumentError("hessian=:exact requires Midpoint.problem(...; exact=true)"))
     memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
-    if isnothing(backend)
+    cpu = isnothing(backend) || backend === CT.KA.CPU()
+    if cpu
         linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
             "reduced CPU solves support :auto, :mumps and :blocktridiag"))
     else
@@ -236,7 +237,7 @@ function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:aut
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag does not support explicit feedback gains"))
-    layout = isnothing(backend) && block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
+    layout = cpu && block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     e = a.e
     solver = Ref{Solver}()
     function objective(a)
@@ -263,18 +264,25 @@ function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:aut
     end
     reset_sr1! = iszero(memory) ? nothing : () -> solver[].reset_sr1!()
     m = model(e,merge(callbacks,handles),a.meta)
-    options = (;linear_solver=Solver,kkt_backend=backend,sweep_layout=layout,reduced_nvar=n,
-        general_chain=!local_midpoint(e),sr1_memory=memory,
+    # With a device oracle MadNLP already owns a device KKT matrix.
+    # Host evaluation needs our adapter to stage only the sparse solve.
+    native = !cpu && !isnothing(e.backend)
+    linear = native ? (;linear_solver=CT._ls(device_solver)) :
+        (;linear_solver=Solver,kkt_backend=cpu ? nothing : backend,sweep_layout=layout,
+          reduced_nvar=n,general_chain=!local_midpoint(e),sr1_memory=memory)
+    options = (;linear...,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
         tol=T === Float32 ? 1e-4 : 1e-8,acceptable_tol=T === Float32 ? 1e-3 : 1e-10,
         max_iter,print_level=MN.ERROR,opts...)
     settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)),T)
-    ips = MN.MadNLPSolver(m;settings...)
-    solver[] = ips.kkt.linear_solver
-    solver[].newton = nk
-    # Restoration also needs the reset when a user supplies their own callback.
-    iszero(memory) || (solver[].reset_sr1! = reset!)
+    ips = Base.invokelatest(MN.MadNLPSolver,m;settings...)
+    if !native
+        solver[] = ips.kkt.linear_solver
+        solver[].newton = nk
+        # Restoration also needs the reset when a user supplies their own callback.
+        iszero(memory) || (solver[].reset_sr1! = reset!)
+    end
     (;solver=ips,model=m,last=nothing,reset!,regrid!,a)
 end
 

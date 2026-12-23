@@ -89,7 +89,7 @@ function stencil(At, rows, cols; C=nothing)
         end
         out
     end
-    (; I, J, raw, scatter!, pattern! = (i,j) -> (append!(i,I); append!(j,J)))
+    (; I, J, raw, src, weight, scatter!, pattern! = (i,j) -> (append!(i,I); append!(j,J)))
 end
 
 function oracle(e)
@@ -116,6 +116,15 @@ function oracle(e)
     H = stencil(At,hr,hc)
     O = stencil(At,vcat(stencil_idx(o.l_hrow,n), M*n .+ o.phi_hrow),
                   vcat(stencil_idx(o.l_hcol,n), M*n .+ o.phi_hcol))
+    function sync!()
+        if local_midpoint(e)
+            d[1:e.nx] .= .-e.x0c
+        else
+            a[1:e.nx] .= 0.5 .* e.x0c
+            d[1:e.nx] .= -1.5 .* e.x0c
+        end
+    end
+    isnothing(e.backend) || return device_oracle(e,A,At,a,C,d,J,H,O,sync!)
     chunk(v,t,k) = view(v,(t-1)*k+1:t*k)
     function res!(out,v)
         gather!(v)
@@ -163,14 +172,6 @@ function oracle(e)
         o.phi_hess!(view(O.raw,M*k+1:M*k+length(o.phi_hrow)),view(w,block(M+1)),final())
         O.scatter!(out)
     end
-    function sync!()
-        if local_midpoint(e)
-            d[1:e.nx] .= .-e.x0c
-        else
-            a[1:e.nx] .= 0.5 .* e.x0c
-            d[1:e.nx] .= -1.5 .* e.x0c
-        end
-    end
     (;J,H,O,res! = Callback(T,res!),jac! = Callback(T,jac!),hess! = Callback(T,hess!),
         obj=Callback(T,obj),grad! = Callback(T,grad!),objh! = Callback(T,objh!),sync!)
 end
@@ -208,14 +209,16 @@ end
 
 function model(e, cb, meta)
     T = CT._eltype(e)
-    core = Exa.ExaCore(T; concrete=Val(true))
+    core = Exa.ExaCore(T; concrete=Val(true),backend=e.backend)
     nv = length(meta.x0)
     core, v = Exa.add_var(core,nv; start=meta.x0,lvar=meta.lvar,uvar=meta.uvar)
     core, r = Exa.add_con(core,e.ncon; lcon=zero(T),ucon=zero(T))
     core, _ = Exa.add_eval(core,(r,),(v,),Callback(T,cb.res!); (jac!)=Callback(T,cb.jac!),
         (jac_structure!)=cb.J.pattern!, (hess!)=Callback(T,cb.hess!), (hess_structure!)=cb.H.pattern!,
+        (jvp!)=get(cb,:jvp!,nothing), (vjp!)=get(cb,:vjp!,nothing), (hvp!)=get(cb,:hvp!,nothing),
         nnzj=length(cb.J.I),nnzh=length(cb.H.I))
     cost = Exa.ScalarNonlinearOracle(; nvar=nv, f=Callback(T,cb.obj), (grad!)=Callback(T,cb.grad!),
-        (hess!)=Callback(T,cb.objh!), nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
-    Exa.ExaModel(Exa.objective(core,cost))
+        (hess!)=Callback(T,cb.objh!), (hvp!)=get(cb,:objhvp!,nothing),
+        nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
+    Exa.ExaModel(Exa.objective(core,cost);prod=!isnothing(e.backend))
 end

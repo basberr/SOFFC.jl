@@ -35,3 +35,31 @@ include("experiments/chance_constraints.jl")
         @test result.objective ≈ ChanceExperiment.reference().J rtol=.02
     end
 end
+
+@testset "Metal reduced deterministic device evaluation" begin
+    method = :reduced_kkt
+    backend = Metal.MetalBackend()
+    free = DetProblem(plant_data(11;Tmin=1.,Tmax=3.),f_plant,ell_plant,phi_plant;
+                      mass_matrix=M_plant)
+    # The free-time plant has two local minima. Start both backends in
+    # the same basin so this test compares trajectories at the same minimum.
+    for (p,tf_guess) in ((build_det(11),nothing),(free,2.95))
+        cpu = solve(p;method,eltype=Float32,tf_guess)
+        gpu = solve(p;method,backend,eval_on=:device,tf_guess)
+        @test gpu.stats.solution isa Metal.MtlVector{Float32}
+        @test gpu.engine.nominal.backend === backend
+        @test gpu.status === cpu.status === :SOLVE_SUCCEEDED
+        @test gpu.objective ≈ cpu.objective rtol=1e-4
+        @test gpu.tf ≈ cpu.tf rtol=1e-3
+        @test gpu.x ≈ cpu.x rtol=1e-3
+        @test gpu.u ≈ cpu.u rtol=2e-3
+        @test warm_state(gpu).x isa Vector
+        for e in (cpu.engine,gpu.engine)
+            update_boundary!(e;x0=[0.99,0.])
+        end
+        ref = resolve!(cpu.engine)
+        warm = resolve!(gpu.engine)
+        @test warm.status === ref.status === :SOLVE_SUCCEEDED
+        @test warm.objective ≈ ref.objective rtol=1e-4
+    end
+end

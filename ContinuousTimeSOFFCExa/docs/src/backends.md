@@ -100,10 +100,20 @@ sol = solve(prob; method=:reduced_kkt, backend=Metal.MetalBackend(), eval_on=:ho
 - Full KKT keeps MadNLP on the device. `eval_on=:host` copies data for
   each function evaluation. `:auto` uses device evaluation except for
   bounded probability targets, which require host evaluation.
-- Reduced KKT keeps MadNLP, the moment sweeps and the Hessian updates
-  on the CPU. Only the sparse factorization and linear solves run on
-  the GPU (`:sds` on Metal, `:cudss` on NVIDIA). Use `:auto` or `:host`.
-  Transfers can dominate on small problems.
+- Reduced KKT with `:auto` or `:host` sends only the sparse linear system
+  to the GPU (`:sds` on Metal, `:cudss` on NVIDIA). SOOC and SOFFC keep
+  moment sweeps and Hessian updates on the CPU.
+- For a `DetProblem`, try device evaluation with the same backend.
+  This runs the midpoint objective, constraints, derivatives and MadNLP
+  on the GPU. The trajectory is copied back for reporting.
+
+```julia
+det = DetProblem(data, f, l, phi)
+sol = solve(det; method=:reduced_kkt, backend=Metal.MetalBackend(), eval_on=:device)
+```
+
+When reusing an engine, `:auto` keeps its evaluation mode. Compare warm
+timings with the CPU solver, especially for small problems.
 
 GPU covariance support is experimental. Structural restoration and some
 first-order noise initialization steps are CPU-only. For full KKT,

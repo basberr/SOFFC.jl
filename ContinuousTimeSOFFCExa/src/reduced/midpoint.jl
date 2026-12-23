@@ -6,7 +6,9 @@ import MadNLP as MN
 const Sy = CT.Symbolics
 const Exa = CT.ExaModels
 
+using KernelAbstractions
 include("mean.jl")
+include("device_mean.jl")
 include("moments.jl")
 include("adjoints.jl")
 include("openloop.jl")

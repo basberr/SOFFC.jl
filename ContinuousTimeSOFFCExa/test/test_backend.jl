@@ -197,3 +197,62 @@ end
         end
     end
 end
+
+@testset "Reduced midpoint device oracle" begin
+    CT = ContinuousTimeSOFFCExa
+    method = :reduced_kkt
+    backend = KernelAbstractions.CPU()
+    free = DetProblem(plant_data(11;Tmin=1.,Tmax=3.),f_plant,ell_plant,phi_plant;
+                      mass_matrix=M_plant)
+    @test_throws "requires a backend" Engine(free;method,eval_on=:device)
+    @test_throws "stochastic reduced" Engine(build_soffc(11);method,backend,eval_on=:device)
+    for p in (build_det(11),free)
+        cpu = Engine(p;method,eltype=Float32)
+        dev = Engine(p;method,eltype=Float32,backend,eval_on=:device)
+        @test_throws "evaluation mode mismatch" solve(p;method,engine=dev,eval_on=:host)
+        a,b = CT._reduced_model(cpu),CT._reduced_model(dev)
+        rng = Random.MersenneTwister(32)
+        v = a.meta.x0 + 0.1f0*randn(rng,Float32,cpu.nvar)
+        y = randn(rng,Float32,cpu.ncon)
+        for e in (cpu,dev)
+            update_boundary!(e;x0=[0.8,0.1])
+        end
+        a.nominal.sync!()
+        b.nominal.sync!()
+        function evaluate(cb)
+            (cb.obj(v),cb.grad!(similar(v),v),cb.res!(similar(y),v),
+             cb.jac!(similar(v,length(cb.J.I)),v),
+             cb.hess!(similar(v,length(cb.H.I)),v,y),
+             cb.objh!(similar(v,length(cb.O.I)),v))
+        end
+        reference = evaluate(a.cb)
+        result = Base.invokelatest(evaluate,b.cb)
+        KernelAbstractions.synchronize(backend)
+        for (x,z) in zip(reference,result)
+            @test x ≈ z rtol=2f-5 atol=1f-6
+        end
+        # Repeated coordinates from adjacent stages must add in both directions.
+        function dense(s,entries,m,n)
+            A = zeros(Float32,m,n)
+            for (i,j,z) in zip(s.I,s.J,entries)
+                A[i,j] += z
+            end
+            A
+        end
+        n = cpu.nvar
+        J = dense(a.cb.J,reference[4],cpu.ncon,n)
+        H = Symmetric(dense(a.cb.H,reference[5],n,n),:L)
+        O = Symmetric(dense(a.cb.O,reference[6],n,n),:L)
+        x = randn(rng,Float32,n)
+        model = Base.invokelatest(build_model,dev)
+        Exa = CT.ExaModels
+        jx,jty,hx = similar(y),similar(v),similar(v)
+        Base.invokelatest(Exa.jprod_nln!,model,v,x,jx)
+        Base.invokelatest(Exa.jtprod_nln!,model,v,y,jty)
+        Base.invokelatest(Exa.hprod!,model,v,y,x,hx;obj_weight=0.3f0)
+        KernelAbstractions.synchronize(backend)
+        @test jx ≈ J*x rtol=2f-5
+        @test jty ≈ J'*y rtol=2f-5
+        @test hx ≈ (H+0.3f0*O)*x rtol=2f-5
+    end
+end

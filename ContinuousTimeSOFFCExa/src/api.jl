@@ -42,8 +42,9 @@ The default `method=:full_kkt` uses implicit Euler. The reduced method
 `method=:reduced_kkt` uses implicit midpoint. Both accept `eltype=Float32`
 or `Float64` (default except on Metal). Float32 defaults to `tol=1e-4`.
 With a GPU backend, `eval_on=:auto` evaluates full KKT on the device.
-Reduced KKT accepts `:auto` and `:host`. Both keep model evaluation on
-the CPU and use the GPU for the sparse factorization and linear solves.
+For reduced KKT, `:auto` and `:host` use the GPU only for sparse linear
+solves. With a `DetProblem`, `eval_on=:device` also runs the midpoint
+oracle and MadNLP on the GPU. Reusing an engine preserves its mode by default.
 
 Reduced Det uses the exact Lagrangian Hessian. Reduced SOOC propagates
 the open-loop covariance and reverses it for the gradient.
