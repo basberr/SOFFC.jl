@@ -333,8 +333,9 @@ SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothin
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
 estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
 (nc×N), node times `t`, and horizon `T`. The estimate covariance
-`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds or Exa's covariance
-formulation. The same quantities as matrices, with gains `K` and `L`, are in
+`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds, Exa full KKT covariance
+and both reduced SOFFC formulations. Explicit covariance gains leave `s` zero.
+The same quantities as matrices, with gains `K` and `L`, are in
 `soffc.lqg`. Reduced Exa solutions also expose the native signals in
 `soffc.sol.nlp`, including the original midpoint controls and moment grid.
 All other methods leave `nlp` as `nothing`. Full KKT covariance solutions

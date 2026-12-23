@@ -68,22 +68,42 @@ For a bounded target, the constraint is ``q-P_{\rm hit}\le 0``. The solver compu
 
 Use maps that Symbolics can differentiate twice. Full KKT needs three derivatives for path inequalities and one-sided intervals. For a nonlinear map, verify the result with samples as in `test/experiments/planar_arm_regions.jl`. See `test/experiments/planar_arm_duration.jl` for a free-time reach and a comparison with fixed durations.
 
-## Solver and result
+## Chance solver options and status
 
 - `method=:reduced_kkt` (default) uses midpoint integration on CPU with `gain_policy=:eliminated` and `substeps=:auto`. Use `gain_policy=:explicit` for held or bounded gains. A positive integer `substeps` sets the same number of moment steps per interval.
 - `method=:full_kkt` uses implicit Euler and explicit gains. Direct solvers (`:mumps` by default on CPU) use native inequalities when there is no bounded target.
 
-Reduced KKT, full KKT with `:sweeps` and all solves with bounded targets warm-start successive subproblems. For scalar margins, `chance_update=:auto` starts by holding the spread fixed during each solve and updating it afterwards. It switches to Anderson mixing if the residual exceeds both previous values and `chance_tol`. Intermediate solves may use a relaxed tolerance. Success requires the requested final `tol`.
+Reduced KKT, full KKT with `:sweeps` and all solves with bounded targets warm-start successive subproblems. Each outer iteration solves one subproblem and checks the updated margins.
+
+| Keyword | Default | Role |
+|---|---|---|
+| `tol` | `1e-8` | MadNLP tolerance for the final inner solve. Intermediate solves may use a looser tolerance. |
+| `chance_tol` | `1e-6` | Tolerance for native chance violations or for the outer residuals, including changes in covariance weights. |
+| `variance_floor` | `1e-12` | Positive regularization added to each scalar variance or target covariance diagonal. |
+| `penalty` | `10.0` | Initial penalty for scalar margins. Also sets the initial multiplier step scale for bounded targets. |
+| `chance_update` | `:auto` | Update rule for scalar margins in outer iterations. |
+| `max_outer` | `150` | Maximum outer iterations. Defaults to `50` for `:lagged` and `25` for `:coupled`. |
+
+`:lagged` holds the spread fixed during each inner solve. `:anderson` mixes recent updates to the spread and multipliers. `:auto` starts with `:lagged` and switches to `:anderson` if the path residual exceeds both previous values and `chance_tol`. Use `:coupled` to recompute the full margin at each trial point. Native inequalities use a single solve and reject `:lagged` and `:anderson`.
 
 With `linear_solver=:sweeps`, `autoscale=:auto` scales the full KKT moments unless manual scales were supplied. Set `autoscale=false` to disable scaling.
 
 Bounded targets require host evaluation. Their multiplier step adapts to the cost scale and progress toward the requested probability. Below 50% coverage, a temporary centering cost guides the endpoint toward the target. The stopping test uses the Gaussian probability and its derivatives.
 
-Check `result.status == :SOLVE_SUCCEEDED` and `psd_report(result.solution).ok`. The last inner solve can succeed while the outer iteration reaches `max_outer`. To restart, call `solve_chance` again with the same events and `guess=result.solution`. Both methods reuse the optimized duration. Full KKT can also reuse the moment trajectories and gains.
+Check `result.status` before using the trajectory. The last inner solve can succeed while the outer iteration reaches its limit.
+
+| `result.status` | Meaning |
+|---|---|
+| `:SOLVE_SUCCEEDED` | The inner solver and the chance checks converged. Also check `psd_report(result.solution).ok`. |
+| `:OUTER_LIMIT` | The outer iteration reached `max_outer` before confirming convergence at the requested tolerance. |
+| `:CHANCE_VIOLATION` | A native solve succeeded but a chance margin exceeded `chance_tol`. |
+| `:INNER_FAILED` | MadNLP did not report success or the final chance evaluation was invalid. Inspect `last(result.history)`. |
+
+To restart, call `solve_chance` again with the same events and `guess=result.solution`. Both methods reuse the optimized duration. Full KKT can also reuse the moment trajectories and gains.
 
 Pass `x_guess`, `u_guess` or `tf_guess` to override individual starting values. Use `warm_start=true` for a nearly optimal start and `mu_init` to set the initial barrier. `use_cache`, `cache_dir` and `verbose` control coefficient compilation.
 
-- `result.objective` excludes auxiliary costs. `result.solution.objective` is the last inner objective. `violation` is the largest positive margin or zero. The default `chance_tol` is `1e-6`.
+- `result.objective` excludes auxiliary costs. `result.solution.objective` is the last inner objective. `violation` is the largest positive margin or zero.
 - `margins` and `multipliers` list finite lower bounds, finite upper bounds, then path components, each in node order, followed by the terminal event. For bounded regions the final margin is the requested probability minus the computed probability. Other margins are in event units.
 - `history` records each inner solve, including iterations, solver seconds, seconds per iteration and convergence residuals. For a bounded target, `last(result.history).hit` gives the final probability.
 

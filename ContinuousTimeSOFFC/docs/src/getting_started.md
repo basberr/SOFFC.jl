@@ -268,7 +268,7 @@ Three places, one role each:
 | Where | What |
 |-------|------|
 | `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, formulation, noise_order, cross_terms, chance_bounds, chance_path, chance_terminal, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -439,10 +439,14 @@ the optimized duration. Probabilities must lie in
 `(0.5, 1)`. Path and terminal probabilities default to `0.99`. These Gaussian
 approximations are pointwise. Check nonlinear events in closed-loop simulations.
 
-Chance constraints select `:covariance` and require Float64. The wrapper keeps
-its usual `:full_kkt` default, with `:mumps` on CPU for chance solves. Reduced
-KKT defaults to `gain_policy=:eliminated`. Set outer iteration options through
-`kwargs=(; chance_tol=1e-6, max_outer=150)`.
+Chance constraints select `:covariance` and require Float64. The wrapper defaults
+to `:full_kkt` with `:mumps` on CPU for chance solves. The direct Exa call
+`solve_chance` defaults to `:reduced_kkt`. Both use `gain_policy=:eliminated`
+by default for reduced covariance.
+
+Set the inner solver tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
+options through `ExaBackend`, for example `kwargs=(; chance_tol=1e-6, max_outer=150)`.
+Check `is_solved(soffc)` even if the last inner solve succeeded.
 
 `soffc.cost` excludes auxiliary penalties. Inspect `soffc.chance` for
 `violation`, `margins`, `multipliers` and `history`. For bounded targets,
@@ -566,7 +570,8 @@ and multipliers. The current backend chooses the subdivisions.
 
 For ordinary Float64 CPU full KKT models without chance constraints, `ExaBackend()` selects sweeps
 and automatic moment scaling for stochastic problems. If you choose
-`linear_solver=:sweeps` explicitly, pass `autoscale=true` to `solve!` to
+`linear_solver=:sweeps` explicitly, chance solves still scale moments automatically.
+For other solves with explicit sweeps, pass `autoscale=true` to `solve!` to
 scale moments. Reduced KKT eliminates the moments, so `autoscale` has no
 effect. Leave `nlp_scaling=false`. The wrapper warns and disables NLP
 scaling if requested for reduced KKT.

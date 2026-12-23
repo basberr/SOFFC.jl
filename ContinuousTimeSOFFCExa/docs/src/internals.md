@@ -480,6 +480,33 @@ implementation caches local maps for each moment substep. With fixed
 state and control dimensions, storage grows linearly with the number
 of substeps.
 
+## How a chance constraint changes the feedback gain
+
+With eliminated gains, the backward regulator must account for the cost of
+uncertainty at each constrained node. Consider a scalar margin
+``c=g+d``, where ``d=κ\sqrt{a^\top V a+ε}``, ``a=∇_x g`` and ``V=P+Σ``.
+Each event at each node has its own nonnegative multiplier ``λ``.
+For penalty ``ρ``, the coupled augmented Lagrangian gives the update
+
+```math
+λ^+ = \max(0,λ+ρc), \qquad
+W = λ^+\frac{κ^2}{2d}aa^\top .
+```
+
+Here ``W`` is the derivative of the penalty with respect to ``V``. The
+regulator adds this weight to ``S`` at the node, so the gain before the
+node can respond to the constraint. Because the gain changes ``Σ``,
+`priced_forward!` iterates until the weights agree with the resulting
+covariances. It subtracts ``\operatorname{tr}(WV)`` from the regulator cost
+before adding the penalty to avoid counting the same contribution twice.
+
+The lagged method uses the previous spread ``d_0`` in the multiplier update
+and the previous multiplier ``λ`` in ``W=λκ^2 aa^\top/(2d_0)``. This avoids
+the inner iteration on weights. The outer loop checks the actual margin
+and the change in covariance weight before accepting the solution.
+Bounded terminal targets use the derivative of the integrated hit
+probability instead. See [Chance solver options and status](@ref).
+
 ## Reduced feedback iteration
 
 Only `formulation=:covariance` with `gain_policy=:eliminated` and

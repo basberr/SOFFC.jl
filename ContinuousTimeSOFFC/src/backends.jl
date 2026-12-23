@@ -70,7 +70,7 @@ backends, as the ExaModels path traces the user functions itself.
 |-------|-------------|
 | `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt` (Float64 CPU). Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
 | `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
-| `linear_solver` | The default `:auto` delegates to ContinuousTimeSOFFCExa. Standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
+| `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend (e.g. `CUDABackend()`); `nothing` = CPU threads (the fast CPU path; `KernelAbstractions.CPU()` only exercises the device code on CPU) |
 | `eval_on` | Exa `eval_on` (`:auto`, `:device`, `:host`) |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
@@ -82,8 +82,9 @@ backends, as the ExaModels path traces the user functions itself.
 | `chance_terminal` | `InRegion(map, region)` from ContinuousTimeSOFFCExa. One `terminal_probability` applies to the whole interval, disk or rectangle. |
 | `kwargs` | Additional Exa and MadNLP options. For reduced SOFFC, `(; hessian=:approx, substeps=counts)` fixes the moment grid with one positive integer per nominal interval. Omit `substeps` for automatic selection. |
 
-With full KKT, `solve!` lets Exa scale moments automatically when it selects
-sweeps. Pass `autoscale=true` when selecting `:sweeps` explicitly. Reduced KKT
+With full KKT, `autoscale=:auto` scales moments when Exa selects `:sweeps`
+or a chance solve requests `:sweeps` explicitly. For an explicit `:sweeps`
+choice without chance constraints, pass `autoscale=true` to enable scaling. Reduced KKT
 eliminates the moments, ignores `autoscale` and requires `nlp_scaling=false`.
 It uses `:mumps` for explicit feedback gains and `:blocktridiag` otherwise,
 including free-time problems. Reduced covariance needs `hessian=:approx`. For reduced KKT leave `device=nothing` and use
@@ -91,8 +92,7 @@ Float64. The wrapper disables NLP scaling for this method.
 
 A state bound probability, path or terminal target selects `:covariance` for Float64 SOFFC with fixed or free time. Use
 `soffc.chance` for the overall status, margins, multipliers and iteration history.
-Det and SOOC ignore the SOFFC chance options. Full KKT chance solves default to
-`:mumps` on CPU and `:cudss` on NVIDIA GPUs.
+Det and SOOC ignore the SOFFC chance options.
 
 Both methods exclude `chol` and `xref_mean = true`. Free (`NaN`)
 components of `s0` are pinned to the guess, a box is refused. The covariance bounds
