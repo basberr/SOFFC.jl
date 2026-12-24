@@ -77,6 +77,10 @@ Float32 uses `tol=1e-4` by default. Check `eltype(sol.stats.solution)` for
 the solver precision. Returned trajectories and warm starts use Float64.
 Initialization, restoration and probability calculations can also use Float64.
 
+For poorly scaled problems, prefer Float64. In Float32 the objective may
+stabilize while the dual residual stays large. Check `sol.status`,
+`sol.stats.primal_feas` and `sol.stats.dual_feas` before using the trajectory.
+
 ## GPU execution
 
 Omit `backend` to run on CPU. With a GPU, `linear_solver=:auto` picks

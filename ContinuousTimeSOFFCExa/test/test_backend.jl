@@ -220,6 +220,12 @@ end
     for A in ([0. -1.; 1. 0.], [1. 2.; 2. 4.])
         @test !ct._positive_stable!(copy(A),similar(A),similar(A))
     end
+    for T in (Float32,Float64)
+        A = T[81 45; 45 25]  # [9,5] * [9,5]'
+        @test ct._device_psd!(copy(A),ct._psd_shift(T,tr(A)))
+        A[2,2] -= T(0.01)
+        @test !ct._device_psd!(A,ct._psd_shift(T,tr(A)))
+    end
     @test ct._device_psd!([1. 1.; 1. 1.],0.)
     @test !ct._device_psd!([0. 1.; 1. 1.],0.)
 end
@@ -260,7 +266,6 @@ end
         end
         a = derivatives(Engine(p))
         b = derivatives(Engine(p;backend,eval_on=:device))
-        KernelAbstractions.synchronize(backend)
         for (u,v) in zip(a,b)
             @test u ≈ v rtol=1e-9
         end

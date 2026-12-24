@@ -90,6 +90,8 @@ The wrapper disables NLP scaling for this method. Reduced covariance needs
 `hessian=:approx`. On CPU, reduced KKT defaults to `:mumps` for explicit
 feedback gains and `:blocktridiag` otherwise. With a GPU, it evaluates the
 model on CPU and solves the sparse linear system on Metal (`:sds`) or NVIDIA (`:cudss`).
+Metal requires `Float32` and MadNLP ≥ 0.12. Load `Metal` and `SparseDirectSolver`
+before selecting the Metal backend.
 
 A state bound probability, path or terminal target selects `:covariance` for SOFFC with fixed or free time. Use
 `soffc.chance` for the overall status, margins, multipliers and iteration history.

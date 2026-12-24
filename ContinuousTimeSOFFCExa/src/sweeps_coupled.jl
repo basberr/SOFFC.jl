@@ -150,7 +150,7 @@ end
     nr = length(cp.R[b])
     nr == 0 && return loc
     s = _woodbury_t_coef!(w, loc, cp.R[b], cp.F[b])
-    mul!(loc, view(cp.Zt[b], :, 1:nr), s, -1.0, 1.0)
+    mul!(loc, view(cp.Zt[b], :, 1:nr), s, -1, 1)
 end
 
 # loc = D_b^-1 loc (transposed: D_b^-T), D_b the stage's P/Σ block (D0 + E); x is
@@ -283,7 +283,7 @@ function _zcoupled!(x, S::SweepSolver, r, transposed::Bool)
                 @inbounds for k in eachindex(vp); ww[vr[k]] -= nz[vp[k]] * loc[vc[k]]; end
                 ldiv!(cp.SW[b], ww)
                 @inbounds for j in 1:nw; x[vW[j]] = ww[j]; end
-                mul!(loc, cp.Y[b], ww, -1.0, 1.0)
+                mul!(loc, cp.Y[b], ww, -1, 1)
             end
             @inbounds for j in 1:np; x[vP[j]] = loc[j]; x[vS[j]] = loc[np+j]; end
         end
@@ -302,7 +302,7 @@ function _zcoupled!(x, S::SweepSolver, r, transposed::Bool)
                 @inbounds for k in eachindex(up); ww[uc[k]] -= nz[up[k]] * loc[ur[k]]; end
                 ldiv!(transpose(cp.SW[b]), ww)
                 @inbounds for j in 1:nw; x[rW[j]] = ww[j]; end
-                mul!(loc, cp.Yt[b], ww, -1.0, 1.0)
+                mul!(loc, cp.Yt[b], ww, -1, 1)
             end
             @inbounds for j in 1:np; x[rP[j]] = loc[j]; x[rS[j]] = loc[np+j]; end
         end

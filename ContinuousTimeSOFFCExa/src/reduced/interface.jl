@@ -145,7 +145,7 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     # increases in covariance cost for tiny decreases in the mean defect.
     transfer = _covariance(e.prob) && guess isa Solution && guess.engine isa ReducedEngine &&
         guess.status in (:SOLVE_SUCCEEDED,:SOLVED_TO_ACCEPTABLE_LEVEL) &&
-        norm(a.cb.res!(zeros(e.ncon),a.meta.x0),Inf) <= sqrt(tol)
+        norm(a.cb.res!(zeros(_eltype(e),e.ncon),a.meta.x0),Inf) <= sqrt(tol)
     transfer && isnothing(warm_start) && (warm_start = true)
     opts = _warm_opts(warm_start,mu_init,tol)
     if transfer && warm_start && e.gain_policy === :explicit

@@ -74,7 +74,7 @@ function graph_add!(work, ΓA, ΓD, ΓW, f, Xin, Ω, h)
     Θ, pade = f.T, f.E
     @views begin
         copyto!(Δ, pade[:, 1:n])
-        mul!(Δ, pade[:, n+1:end], Xin, 1., 1.)
+        mul!(Δ, pade[:, n+1:end], Xin, 1, 1)
         Δ[n+1:end, :] .-= Xin
         for i in 1:n
             Δ[i, i] -= 1
@@ -85,17 +85,17 @@ function graph_add!(work, ΓA, ΓD, ΓW, f, Xin, Ω, h)
             Z[i, i] += 1
         end
     end
-    mul!(Z, Θ, Δ, -1/12, 1.)
+    mul!(Z, Θ, Δ, -inv(eltype(Θ)(12)), 1)
     # Sum over [M1; M2] = Z and Δ/√12, scaling Δ in place.
-    Δ ./= sqrt(12.)
+    Δ ./= sqrt(eltype(Δ)(12))
     for B in (Z, Δ)
         M1, M2 = view(B, 1:n, :), view(B, n+1:2n, :)
         mul!(tmp, M1, Ω)
-        mul!(ΓA, tmp, M2', 2h, 1.)
-        mul!(ΓW, tmp, M1', h, 1.)
+        mul!(ΓA, tmp, M2', 2h, 1)
+        mul!(ΓW, tmp, M1', h, 1)
         if !isnothing(ΓD)
             mul!(tmp, M2, Ω)
-            mul!(ΓD, tmp, M2', -h, 1.)
+            mul!(ΓD, tmp, M2', -h, 1)
         end
     end
     nothing
@@ -151,19 +151,19 @@ function descriptor_vjp!(work, k, c)
     ZB, ZC, Nc = c.BR, c.WC, c.N
     fill!(jm,0.)
     mass_pullback!(work,c.fac,copyto!(ja,ΓA),c.A)
-    mul!(jb, ΓDu, ZB, 2., 0.)
+    mul!(jb, ΓDu, ZB, 2, 0)
     if k.cross
         Z = c.R \ Nc'
         jb .-= work.crossA*Z'
     end
     mass_pullback!(work,c.fac,jb,c.B)
-    mul!(jg, ΓW, c.G, 2., 0.)
+    mul!(jg, ΓW, c.G, 2, 0)
     mass_pullback!(work,c.fac,jg,c.G)
-    mul!(jc, ZC, ΓD, 2., 0.)
+    mul!(jc, ZC, ΓD, 2, 0)
     mul!(work.sensor, jc, ZC')
-    mul!(jh, work.sensor, c.H, -1., 0.)
+    mul!(jh, work.sensor, c.H, -1, 0)
     mul!(work.BT, ZB', ΓDu)
-    mul!(jr, work.BT, ZB, -1., 0.)
+    mul!(jr, work.BT, ZB, -1, 0)
     if k.cross
         # Reverse the two shifts Ac=A-B*Z, Qc=Q-Nc*Z, Z=R\Nc'.
         U = c.R \ (c.B'*work.crossA + Nc'*work.crossQ)
@@ -205,7 +205,7 @@ function control_curvature!(Hu,work,k,c,z)
         mass_solve!(c.fac',massWeight',work)
         for D in eachslice(J;dims=3)
             mul!(work.tmpG,massWeight,D)
-            mul!(Hu,D',work.tmpG,2.,1.)
+            mul!(Hu,D',work.tmpG,2,1)
         end
     end
     if !isnothing(k.hess!)

@@ -58,10 +58,10 @@ function _sytrf_lwork(::Type{T}, n) where T
     max(1,Int(work[1]))
 end
 
-# Exact inertia (n_pos, n_zero, n_neg) of a Bunch-Kaufman LBL' factor (uplo = 'L'),
-# using a scale-invariant relative tolerance based on the largest pivot magnitude.
+# Numerical inertia (positive, zero, negative) of a lower Bunch-Kaufman factor.
+# A rank-deficient block can have a nonzero last pivot after rounding.
 function _bk_inertia(A::AbstractMatrix, ipiv::AbstractVector{LinearAlgebra.BlasInt},
-    rtol::Float64=1e-14)
+    rtol::Float64=max(1e-14,4.0eps(eltype(A))))
     n = size(A, 1)
     n == 0 && return (0, 0, 0)
     max_d = 0.0
@@ -93,7 +93,7 @@ function _bk_inertia(A::AbstractMatrix, ipiv::AbstractVector{LinearAlgebra.BlasI
             end
             k += 1
         else
-            a = A[k, k]; c = A[k+1, k+1]; b = A[k+1, k]
+            a = Float64(A[k, k]); c = Float64(A[k+1, k+1]); b = Float64(A[k+1, k])
             det2 = a * c - b * b
             if det2 < -tol * tol
                 np += 1; nn += 1
@@ -507,7 +507,8 @@ function _factor_level1_def!(B::BlockTridiagSolver{T}, def::_BTDef) where T
             @inbounds for (q, _, _) in def.posJlow[b]; max_j = max(max_j, abs(nz[q])); end
             @inbounds for (q, _, _) in def.posJwC[b]; max_j = max(max_j, abs(nz[q])); end
             @inbounds for (q, _, _) in def.posHww[b]; max_j = max(max_j, abs(nz[q])); end
-            j_tol = 1e-6 * max_j
+            pivot_tol = max(1e-6,32.0eps(T))
+            j_tol = pivot_tol * max_j
             if max_j == 0.0
                 ok_I[b] = false; continue
             end
@@ -519,7 +520,7 @@ function _factor_level1_def!(B::BlockTridiagSolver{T}, def::_BTDef) where T
                         ok = false; break
                     end
                 else
-                    if !_lu_small!(Jd, def.blk_off[k], Jp, s - 1, sz, 1e-6)
+                    if !_lu_small!(Jd, def.blk_off[k], Jp, s - 1, sz, pivot_tol)
                         ok = false; break
                     end
                 end

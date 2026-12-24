@@ -58,6 +58,9 @@ function _coordinates(p,event,x,t,par)
     v
 end
 
+# Keep the host probability calculation and multiplier update in Float64
+# to limit cancellation near the target probability. The inner solver
+# receives penalty contributions in its own precision.
 # Keep generated function and quadrature types out of the solver workspace.
 mutable struct _TerminalRegion
     evaluate!::Function

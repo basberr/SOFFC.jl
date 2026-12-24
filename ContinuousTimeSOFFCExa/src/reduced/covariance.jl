@@ -30,8 +30,8 @@ function riccati_gains(w,k;noise=k.noise)
             R = copy(c.R)
             for (gx,gu) in zip(maps.gx,maps.gu)
                 t = gu'*ΩP
-                mul!(R,t,gu,1.,1.)
-                mul!(rhs,t,gx,1.,1.)
+                mul!(R,t,gu,1,1)
+                mul!(rhs,t,gx,1,1)
             end
         end
         L[:,:,i] = R \ rhs
@@ -89,18 +89,18 @@ end
 
 function refresh_cov_stage!(stage,c,K,k,z,work)
     copyto!(stage.K,K)
-    mul!(copyto!(stage.F,c.A),c.B,K,-1.,1.)
+    mul!(copyto!(stage.F,c.A),c.B,K,-1,1)
     mul!(work.BT,c.R,K)
-    mul!(copyto!(stage.QK,c.Q),K',work.BT,1.,1.)
+    mul!(copyto!(stage.QK,c.Q),K',work.BT,1,1)
     if k.cross
-        mul!(stage.QK,c.N,K,-1.,1.)
-        mul!(stage.QK,K',c.N',-1.,1.)
+        mul!(stage.QK,c.N,K,-1,1)
+        mul!(stage.QK,K',c.N',-1,1)
     end
     maps = stage.maps
     if !isnothing(maps)
         noise_maps!(maps,k,c,z,work)
         for j in eachindex(maps.gx)
-            mul!(copyto!(maps.closed[j],maps.gx[j]),maps.gu[j],K,-1.,1.)
+            mul!(copyto!(maps.closed[j],maps.gx[j]),maps.gu[j],K,-1,1)
         end
     end
 end
@@ -154,13 +154,13 @@ function cov_step!(t,c,stage,ws)
     copyto!(wc,c.WC)
     if !isnothing(maps)
         for (A,Bc) in zip(maps.gx,maps.closed)
-            mul!(W,mul!(T,A,X),A',1.,1.)
-            mul!(W,mul!(T,Bc,Y),Bc',1.,1.)
+            mul!(W,mul!(T,A,X),A',1,1)
+            mul!(W,mul!(T,Bc,Y),Bc',1,1)
         end
         mul!(sensorCov,c.H,c.H')
         T .= X .+ Y
         for H in maps.hx
-            mul!(sensorCov,mul!(ws.sensor,H,T),H',1.,1.)
+            mul!(sensorCov,mul!(ws.sensor,H,T),H',1,1)
         end
         fac = cholesky!(Symmetric(sensorCov);check=false)
         issuccess(fac) || return false
@@ -202,8 +202,8 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
     graph_add!(work,fill!(dF,0.),fill!(T,0.),fill!(dB,0.),est.f,est.Y,dΣ,h)
     sym!(dB)
     A .+= dF
-    mul!(B,dF,K',-1.,1.)
-    mul!(dK,c.B',dF,-1.,1.)
+    mul!(B,dF,K',-1,1)
+    mul!(dK,c.B',dF,-1,1)
     observation_source!(T,(;c.C,WC=wc,D),Z,dB,V)
     dZ .= (T .+ T')./2
     T .= ΛP .+ dZ
@@ -214,9 +214,9 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
     work.adj[3] .+= ΓW
     sym!(dD)
     mul!(ws.sensor,wc,dD)
-    ΓY = mul!(ws.obs,ws.sensor,wc',-1.,0.)
-    mul!(H,ΓY,c.H,2.,1.)
-    mul!(G,ΓW,c.G,2.,1.)
+    ΓY = mul!(ws.obs,ws.sensor,wc',-1,0)
+    mul!(H,ΓY,c.H,2,1)
+    mul!(G,ΓW,c.G,2,1)
     C .+= 2 .* ws.sensor
     fill!(dX,0.)
     fill!(dY,0.)
@@ -227,15 +227,15 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
         for j in 1:nw
             gx,gu,gc = maps.gx[j],maps.gu[j],maps.closed[j]
             mul!(T,ΓW,gx)
-            mul!(dX,gx',T,1.,1.)
-            mul!(b[o+j],T,X,2.,1.)
+            mul!(dX,gx',T,1,1)
+            mul!(b[o+j],T,X,2,1)
             mul!(T,ΓW,gc)
-            mul!(dY,gc',T,1.,1.)
-            mul!(V,T,Y,2.,0.)
-            mul!(dK,gu',V,-1.,1.)
-            mul!(ws.gain,gu',mul!(ws.gain_tmp,ΓW,gu),1.,1.)
+            mul!(dY,gc',T,1,1)
+            mul!(V,T,Y,2,0)
+            mul!(dK,gu',V,-1,1)
+            mul!(ws.gain,gu',mul!(ws.gain_tmp,ΓW,gu),1,1)
             b[o+j] .+= V
-            mul!(b[o+nw+j],V,K',-1.,1.)
+            mul!(b[o+nw+j],V,K',-1,1)
         end
         gain_block!(HK,Y,ws.gain,2.)
         V .= X .+ Y
@@ -244,7 +244,7 @@ function cov_reverse!(work,c,K,maps,step,ΛP,ΛΣ,dK,HK,ws,offset)
             mul!(T,hx',ws.sensor)
             dX .+= T
             dY .+= T
-            mul!(b[o+2nw+j],ws.sensor,V,2.,1.)
+            mul!(b[o+2nw+j],ws.sensor,V,2,1)
         end
     end
     dP .+= dZ
@@ -329,11 +329,11 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
             P̄ = pair.step.Z
             Σ̄ .= (Σ[j] .+ Σ[j+1])./2
             b[7] .+= h.*(P̄ .+ Σ̄)
-            mul!(b[8],mul!(work.BT,K,Σ̄),K',h,1.)
-            k.cross && mul!(b[9],Σ̄,K',-2h,1.)
+            mul!(b[8],mul!(work.BT,K,Σ̄),K',h,1)
+            k.cross && mul!(b[9],Σ̄,K',-2h,1)
             mul!(work.BT,c.R,K)
             work.BT .-= c.N'
-            mul!(dK,work.BT,Σ̄,2h,1.)
+            mul!(dK,work.BT,Σ̄,2h,1)
             halfWP .= (h/2).*c.Q
             halfWΣ .= (h/2).*QK
             # A node penalty depends on the sum of the two covariances.
@@ -346,7 +346,7 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
             # A perturbation of the gain moves the next estimate by
             # -h B dK xhat. Retain its quadratic downstream cost alongside
             # the running effort and the two noise-map contributions.
-            mul!(ws.gain,c.B',mul!(ws.gain_tmp,ΛΣ,c.B),h,0.)
+            mul!(ws.gain,c.B',mul!(ws.gain_tmp,ΛΣ,c.B),h,0)
             ws.gain .+= c.R
             gain_block!(HL[i],Σ̄,ws.gain,2h)
             dp,dΣ,x,y = cov_reverse!(work,c,K,maps,pair.step,ΛP,ΛΣ,dK,HL[i],ws,0)
@@ -361,7 +361,8 @@ function cov_gradient!(out,e,k,w,Σ,tape,HL,Hu,ws)
         cov_pullback!(w.grads[i],k,c,r.z[i],tape[first(steps)].stage.maps,work)
         control_curvature!(Hu[i],work,k,c,r.z[i])
         H = HL[i]
-        shift = max(1e-12,1e-7*maximum(abs,H))
+        T = eltype(H)
+        shift = max(T(1e-12),max(T(1e-7),8eps(T))*maximum(abs,H))
         for j in axes(H,1)
             H[j,j] += shift
         end
@@ -412,7 +413,7 @@ function covariance_oracle(e,k,nom,meta,counts,w)
             hasproperty(w,:chance) && isfinite(cost) ?
                 explicit_penalty!(w,e,v,Σ,cost) : cost
         catch err
-            err isa Union{SingularException,PosDefException} || rethrow()
+            err isa MomentFailure || rethrow()
             Inf
         end
     end

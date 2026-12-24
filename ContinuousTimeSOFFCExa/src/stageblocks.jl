@@ -43,7 +43,7 @@ end
     wv = view(w, 1:nr)
     mul!(wv, view(V, 1:nr, :), loc)
     ldiv!(F, wv)
-    mul!(loc, view(Z, :, 1:nr), wv, -1.0, 1.0)
+    mul!(loc, view(Z, :, 1:nr), wv, -1, 1)
 end
 
 # The transposed correction's coefficients, given loc = D0^-T t:

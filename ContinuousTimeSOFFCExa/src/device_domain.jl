@@ -72,6 +72,10 @@ end
     false
 end
 
+# Use the precision of the solver even when the CPU eigenvalue check widens X.
+@inline _psd_shift(::Type{T}, trace) where T =
+    max(T(1e-8),8eps(T))*max(zero(trace),trace)
+
 # Test the same trace-relative shift as the CPU eigmin check using
 # symmetric elimination. A zero pivot is legal only for a zero column.
 @inline function _device_psd!(A,shift;strict=false)
@@ -113,7 +117,7 @@ end
                     A[i,j] = x
                     i == j && (trace += x)
                 end
-                valid &= _device_psd!(A,T(1f-8)*max(zero(T),trace))
+                valid &= _device_psd!(A,_psd_shift(T,trace))
             end
         end
         for j in 1:n, i in 1:n
@@ -142,6 +146,6 @@ function _device_domain(e,entries)
         v = x isa Vector && b !== KA.CPU() ? _to_backend(b,T.(x)) : x
         jacobian!(jac,v,e)
         _domain_test!(b)(ok,scratch,v,jac,ids,e.par[],layout;ndrange=e.M)
-        all(ok)
+        all(ok)  # The host scalar reduction waits for the domain kernel.
     end
 end

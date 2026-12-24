@@ -81,9 +81,22 @@ function chance_geometry!(w,e,v)
             row = s.rows[i]
             s.λ[i] == 0 && continue
             a = view(row.data,2:n+1)
-            mul!(s.prices[row.step],a,a',s.λ[i]*row.κ^2/(2s.anchor[i]),1.)
+            mul!(s.prices[row.step],a,a',eltype(a)(s.λ[i]*row.κ^2/(2s.anchor[i])),1)
         end
     end
+end
+
+# A projection along a null direction can round just below zero. Only
+# absorb cancellation at the scale of this quadratic form. A larger
+# negative value invalidates the trial, regardless of the user's floor.
+function projected_variance(a, Va, P, Σ=nothing)
+    v = dot(a,Va)
+    if v < 0
+        scale = maximum(abs,P) + (isnothing(Σ) ? zero(v) : maximum(abs,Σ))
+        bound = 8length(a)*eps(eltype(a))*scale*sum(abs,a)^2
+        return -v <= bound ? zero(v) : oftype(v,NaN)
+    end
+    v
 end
 
 # With V=P+Σ, a=∇g and σ²=a'Va+ε the local derivatives are
@@ -97,8 +110,8 @@ function chance_terms!(s,P,Σ)
         j = row.step
         a = view(row.data,2:n+1)
         mul!(s.Va,P[j],a)
-        mul!(s.Va,Σ[j],a,1.,1.)
-        variance = dot(a,s.Va)+s.variance_floor
+        mul!(s.Va,Σ[j],a,1,1)
+        variance = projected_variance(a,s.Va,P[j],Σ[j])+s.variance_floor
         isfinite(variance) && variance > 0 || return Inf
         σ = sqrt(variance)
         c = row.data[1]+row.κ*σ
@@ -107,7 +120,7 @@ function chance_terms!(s,P,Σ)
             cost = CT._lagged_step!(s,i,row.data[1],row.κ*σ)
         else
             μ,cost = CT._chance_step!(s,i,c)
-            μ == 0 || mul!(s.target[j],a,a',μ*row.κ/(2σ),1.)
+            μ == 0 || mul!(s.target[j],a,a',eltype(a)(μ*row.κ/(2σ)),1)
         end
         penalty += cost
     end
@@ -139,14 +152,14 @@ function add_mean_gradient!(out,e,s,P,Σ)
         else
             g .+= μ .* dc
             if s.lagged && μ > 0
-                mul!(s.curvature[b-first(s.stages)+1],dc,dc',s.ρ[],1.)
+                mul!(s.curvature[b-first(s.stages)+1],dc,dc',eltype(a)(s.ρ[]),1)
             end
         end
         # Only a changing normal contributes the (∇²g)Va term.
         isempty(row.hrow) && continue
         mul!(s.Va,P[row.step],a)
-        mul!(s.Va,Σ[row.step],a,1.,1.)
-        σ = sqrt(dot(a,s.Va)+s.variance_floor)
+        mul!(s.Va,Σ[row.step],a,1,1)
+        σ = sqrt(projected_variance(a,s.Va,P[row.step],Σ[row.step])+s.variance_floor)
         weight = s.lagged ? s.λ[i]*row.κ^2/s.anchor[i] : μ*row.κ/σ
         for j in eachindex(row.hrow)
             col = row.hcol[j]
@@ -254,7 +267,8 @@ function check_initial_chance(a,tol,probability)
         row.moving_initial && continue
         row.evaluate!(row.data,s.z)
         normal = view(row.data,2:n+1)
-        σ = sqrt(dot(normal,r.P[1],normal) + s.variance_floor)
+        mul!(s.Va,r.P[1],normal)
+        σ = sqrt(projected_variance(normal,s.Va,r.P[1]) + s.variance_floor)
         s.c[i] = row.data[1] + row.κ*σ
         CT._check_initial_margin(s.c[i],tol,index,probability)
     end

@@ -59,8 +59,14 @@ function sym!(A)
     A
 end
 
+struct NonfiniteFactor <: Exception end
+const MomentFailure = Union{SingularException,PosDefException,NonfiniteFactor}
+
 function factor!(fac)
-    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv)
+    # Reject an overflowing trial inside the worker. LAPACK's default
+    # finite check throws ArgumentError, which also signals programming errors.
+    all(isfinite,fac.factors) || throw(NonfiniteFactor())
+    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv;check=false)
     iszero(info) || throw(SingularException(info))
     fac
 end
@@ -106,7 +112,7 @@ function mass_pullback!(work,fac,bar,Y)
     jm = work.blocks[1]
     if length(rows) == size(Y,1)
         ldiv!(fac',bar)
-        mul!(jm,bar,Y',-1.,1.)
+        mul!(jm,bar,Y',-1,1)
     else
         X = view(left,:,axes(Y,2))
         Z = view(right,:,axes(Y,2))
@@ -151,7 +157,7 @@ function step!(Xout, fac, f, Xin)
     U, pade = fac.factors, f.E
     @views begin
         copyto!(U, pade[1:n, 1:n])
-        mul!(U, pade[1:n, n+1:end], Xin, 1., 1.)
+        mul!(U, pade[1:n, n+1:end], Xin, 1, 1)
     end
     graph_step!(Xout, factor!(fac), pade, Xin)
 end
@@ -161,7 +167,7 @@ function graph_step!(Xout, fac, pade, Xin)
     n = size(Xin, 1)
     @views begin
         copyto!(Xout, pade[n+1:end, 1:n])
-        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1., 1.)
+        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1, 1)
     end
     # Xout holds V until the right solve Xout * U = V.
     sym!(rdiv!(Xout, fac))
@@ -179,7 +185,7 @@ function riccati_pair!(first!,second!,w)
         second!(w)
         nothing
     catch err
-        err isa Union{SingularException,PosDefException} || rethrow()
+        err isa MomentFailure || rethrow()
         err
     end
     try
@@ -323,7 +329,7 @@ function moment_chunks!(f,w)
         try
             f(t,w.chunk[t])
         catch err
-            err isa Union{SingularException,PosDefException} || rethrow()
+            err isa MomentFailure || rethrow()
             w.failed[t] = true
         end
     end
@@ -358,7 +364,7 @@ function refresh!(w,e,k,v)
     try
         k.openloop ? openloop_cost!(w) : propagate!(w)
     catch err
-        err isa Union{SingularException,PosDefException} || rethrow()
+        err isa MomentFailure || rethrow()
         Inf
     end
 end

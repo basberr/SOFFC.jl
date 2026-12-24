@@ -180,7 +180,7 @@ With `noise_order = 1` the P rows read Σ (and W reads P + Σ): an indefinite Σ
 an infeasible iterate makes the multiplicative noise negative, the cost lower and
 `E[HH']` singular, and the IPM runs off into that region.  Feasible points have them
 PSD, so the domain there also asks every stage's P and P + Σ (the state covariance) to
-be PSD, to 1e-8 of their trace.  Not Σ alone: it is near rank-deficient in the early
+be PSD within max(1e-8, 8eps(T)) times their trace. Σ alone is near rank-deficient in the early
 stages (h P C'WC P, rank ny), so the optimum sits on that boundary and a test on it
 would reject most Newton steps.
 """
@@ -213,10 +213,9 @@ function _closed_loop_domain(e::Engine)
     buf2 = zeros(np)
     function psd_ok(X)
         all(isfinite, X) || return false
-        eigmin(Symmetric(X)) >= -1e-8 * max(tr(X), 0.0)
+        eigmin(Symmetric(X)) >= -_psd_shift(T,tr(X))
     end
-    function inside(vin)
-        v = vin isa Vector{Float64} ? vin : Vector{Float64}(Array(vin))   # host copy
+    function inside(v)
         if psd
             sP, sS = scales_P(e), scales_S(e)     # read each time: set_scales! may move them
             for b in 1:M
@@ -229,7 +228,7 @@ function _closed_loop_domain(e::Engine)
                 (psd_ok(Pb) && psd_ok(Pb + unpack_P(buf2, nx))) || return false
             end
         end
-        jacobian!(vals, T === Float64 ? v : T.(v), e)
+        jacobian!(vals, v, e)
         for b in 1:M
             fill!(G, 0.0)
             for (n, i, k) in ent[b]

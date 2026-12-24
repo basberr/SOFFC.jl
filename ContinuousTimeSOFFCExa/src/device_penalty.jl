@@ -66,6 +66,7 @@ function _penalty_add(b,rows,cols=nothing)
     input = isnothing(cols) ? nothing : _to_backend(b,cols[order])
     function add!(out,vals,v=nothing)
         _penalty_add!(b)(out,vals,v,ids,offsets,perm,input;ndrange=length(dest))
+        KA.synchronize(b)
         out
     end
 end
@@ -123,7 +124,7 @@ function _device_augmented_callbacks(cb,s,I,J,b)
     s.sync_device[] = sync!
     sync!()
     function evaluate!(x)
-        current[] && all(x .== last) && return
+        current[] && mapreduce(==, &, x, last; init=true) && return
         for q in blocks
             a = q.block
             _event_terms!(b)(q.cost,q.grad,q.hess,q.values,x,q.params,T(s.ρ[]),s.par[],
@@ -144,6 +145,7 @@ function _device_augmented_callbacks(cb,s,I,J,b)
         cb.obj_hess(view(out,1:n),x)
         evaluate!(x)
         copyto!(view(out,n+1:length(out)),hess)
+        KA.synchronize(b)
         out
     end
     merge(cb,(;obj,obj_hess,

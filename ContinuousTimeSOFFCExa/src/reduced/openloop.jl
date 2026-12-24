@@ -74,7 +74,7 @@ function openloop_weights!(work,w,steps)
     jm,ja,_,jg,_,_,jq = work.blocks
     fill!(jm,0.)
     mass_pullback!(work,c.fac,copyto!(ja,ΓA),c.A)
-    mul!(jg,sym!(ΓW),c.G,2.,0.)
+    mul!(jg,sym!(ΓW),c.G,2,0)
     mass_pullback!(work,c.fac,jg,c.G)
     copyto!(jq,ΓQ)
     nothing

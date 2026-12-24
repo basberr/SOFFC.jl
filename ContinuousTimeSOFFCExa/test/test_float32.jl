@@ -1,3 +1,21 @@
+@testset "Float32 roundoff near rank deficiency" begin
+    ct = ContinuousTimeSOFFCExa
+    v = Float32[1,3] ./ 64
+    D,piv,_ = LinearAlgebra.LAPACK.sytrf!('L',v*v')
+    @test ct._bk_inertia(D,piv) == (1,1,0)
+    # A resolved negative pivot must still be counted, even near a large barrier.
+    D,piv,_ = LinearAlgebra.LAPACK.sytrf!('L',Float32[1e9 0; 0 -1e-5])
+    @test ct._bk_inertia(D,piv) == (1,0,1)
+
+    a = Float32[1,-1]
+    for scale in (1f0,1f-6)
+        P = scale .* Float32[1 1; 1 prevfloat(1f0)]
+        @test ct.Midpoint.projected_variance(a,P*a,P) == 0
+        P[2,2] = 0.99f0*scale
+        @test isnan(ct.Midpoint.projected_variance(a,P*a,P))
+    end
+end
+
 # Float32 support: AST literal conversion, Engine{Float32}, :mumps & :sweeps in Float32,
 # and mixed-precision warm starts (Float32 -> WarmState -> Float64 polish).
 

@@ -137,7 +137,7 @@ function solve_chain!(B::ChainSolver,x)
         if !isempty(s.cols)
             tmp = chain_buffer(s.tmp,x)
             copyto!(tmp,chain_rows(chain_buffer(B.stages[i-1].rhs,x),s.cols))
-            mul!(rhs,s.W,tmp,-1.,1.)
+            mul!(rhs,s.W,tmp,-1,1)
         end
         copyto!(chain_rows(x,s.indices),rhs)
     end

@@ -37,7 +37,7 @@ function _moment_d0t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf)
     tP, tS = view(t, 1:np), view(t, np+1:2np)
     _lyap!(xS, view(ml.Z, :, :, 2, b), view(ml.T, :, :, 2, b), view(ml.Tt, :, :, 2, b),
         view(ml.Mit, :, 2, b), tS, B, ml.pr, ml.pc, true)
-    mul!(tP, transpose(view(Db, np+1:2np, 1:np)), xS, -1.0, 1.0)
+    mul!(tP, transpose(view(Db, np+1:2np, 1:np)), xS, -1, 1)
     _lyap!(xP, view(ml.Z, :, :, 1, b), view(ml.T, :, :, 1, b), view(ml.Tt, :, :, 1, b),
         view(ml.Mit, :, 1, b), tP, B, ml.pr, ml.pc, true)
     x
@@ -72,9 +72,9 @@ function _moment_solve_stage_t!(ml::_MomentLyap, Db, b, rhs, tb=_TBuf(ml))
     B = ml.work[1][2]
     if nw > 0
         copyto!(c, view(rhs, n2+1:n2+nw))
-        mul!(c, transpose(ml.Y[b]), t1, -1.0, 1.0)
+        mul!(c, transpose(ml.Y[b]), t1, -1, 1)
         ldiv!(transpose(ml.SW[b]), c)
-        mul!(t1, transpose(view(Db, n2+1:n2+nw, 1:n2)), c, -1.0, 1.0)
+        mul!(t1, transpose(view(Db, n2+1:n2+nw, 1:n2)), c, -1, 1)
         @inbounds for j in 1:nw; rhs[n2+j] = c[j]; end
     end
     _moment_dsolve_t!(x, ml, Db, b, t1, B, w, t2, tb.y)

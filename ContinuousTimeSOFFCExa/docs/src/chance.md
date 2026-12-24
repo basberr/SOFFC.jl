@@ -55,9 +55,12 @@ Full KKT needs three derivatives for paths and one-sided intervals.
 | Full KKT with `:sweeps` | Repeated solves with updated penalties and multipliers |
 | [Reduced KKT](reduced.md) (default) | Repeated solves with eliminated or explicit gains |
 
-Bounded targets require outer iterations. The host integrates the target
-probability between solves. With a GPU, full KKT can run the inner solve
-with `eval_on=:device`. Reduced KKT uses the GPU only for linear solves.
+For bounded targets, the host computes the hit probability and updates
+the multiplier in Float64 between solves. With `eltype=Float32`, MadNLP
+and the KKT solver still use Float32. Full KKT converts the penalty
+coefficients before sending them to the GPU with `eval_on=:device`.
+Reduced KKT uses the GPU only for linear solves.
+
 For scalar margins, `chance_update=:auto` starts with `:lagged` and can
 switch to `:anderson`. Use `:coupled` to recompute the margin at each
 trial point. `tol` controls the inner solve and `chance_tol` the chance checks.

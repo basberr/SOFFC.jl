@@ -5,6 +5,22 @@ using ContinuousTimeSOFFCExa
 include("plant.jl")
 include("experiments/chance_constraints.jl")
 
+@kernel function check_psd!(ok,X)
+    i = @index(Global)
+    A = view(X,:,:,i)
+    shift = ContinuousTimeSOFFCExa._psd_shift(Float32,A[1,1]+A[2,2])
+    ok[i] = ContinuousTimeSOFFCExa._device_psd!(A,shift)
+end
+
+@testset "Metal rank-one covariance domain" begin
+    matrices = vec([Float32[a*a a*b; a*b b*b] for a in 1:64, b in 1:64])
+    push!(matrices,Float32[81 45; 45 24])
+    ok = Metal.zeros(Bool,length(matrices))
+    X = Metal.MtlArray(stack(matrices))
+    check_psd!(Metal.MetalBackend())(ok,X;ndrange=length(matrices))
+    @test Array(ok) == [trues(length(matrices)-1);false]
+end
+
 @testset "Metal with host evaluation" begin
     @test Metal.functional()
     backend = Metal.MetalBackend()

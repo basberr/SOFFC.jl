@@ -439,12 +439,13 @@ the optimized duration. Probabilities must lie in
 `(0.5, 1)`. Path and terminal probabilities default to `0.99`. These Gaussian
 approximations are pointwise. Check nonlinear events in closed-loop simulations.
 
-Chance constraints select `:covariance` and require Float64. The wrapper defaults
-to `:full_kkt` with `:mumps` on CPU for chance solves. The direct Exa call
+Chance constraints select `:covariance` and support both `Float64` and `Float32`.
+The wrapper defaults to `:full_kkt` with `:mumps` on CPU for chance solves. The direct Exa call
 `solve_chance` defaults to `:reduced_kkt`. Both use `gain_policy=:eliminated`
 by default for reduced covariance.
 
-Set the inner solver tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
+The inner and chance tolerances default to `1e-8` and `1e-6` for `Float64`,
+and both default to `1e-4` for `Float32`. Set the inner tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
 options through `ExaBackend`, for example `kwargs=(; chance_tol=1e-6, max_outer=150)`.
 Check `is_solved(soffc)` even if the last inner solve succeeded.
 

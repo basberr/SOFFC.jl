@@ -160,7 +160,7 @@ function MN.solve_linear_system!(B::Solver{T},x::AbstractVector{T}) where T
         rhs = view(B.tmp,1:m)
         mul!(rhs,B.U',view(x,1:n))
         ldiv!(B.W,rhs)
-        mul!(x,view(B.Z,:,1:m),rhs,-1.,1.)
+        mul!(x,view(B.Z,:,1:m),rhs,-1,1)
     end
     x
 end
@@ -201,7 +201,7 @@ function MN.mul!(w::MN.AbstractKKTVector{T},
     end
     iszero(B.active) && return w
     U = B.U
-    mul!(MN.primal(w),U,U'*MN.primal(x),α,one(T))
+    mul!(MN.primal(w),U,U'*MN.primal(x),T(α),one(T))
     w
 end
 
@@ -328,7 +328,7 @@ function secant_callbacks(a,solver,n,memory,T=Float64)
                     residual .= q .- residual
                 end
                 b = dot(p,residual)
-                if b > max(0.1*abs(dot(p,q)),1e-6*norm(p)*norm(residual))
+                if b > max(T(0.1)*abs(dot(p,q)),max(T(1e-6),32eps(T))*norm(p)*norm(residual))
                     rank += 1
                     basis[:,rank] .= residual ./ sqrt(b)
                 end

@@ -125,7 +125,7 @@ finite_flow(f::RiccatiTangent) = finite_flow(f.flow) && all(isfinite,f.J) &&
 
 # The sparse preconditioner already contains T'DT. Apply the remaining
 # cross-stage terms by differentiating the moment and adjoint recursions.
-function coupling!(out,nk,x,alpha=1.)
+function coupling!(out,nk,x,alpha=1)
     for b in nk.blocks
         mul!(b.dz,b.T,view(x,b.ids))
         fill!(b.dg,0.)
@@ -136,7 +136,7 @@ function coupling!(out,nk,x,alpha=1.)
         feedback_coupling!(nk)
     end
     for b in nk.blocks
-        mul!(view(out,b.ids),b.T',b.dg,alpha,1.)
+        mul!(view(out,b.ids),b.T',b.dg,eltype(out)(alpha),1)
     end
     out
 end
@@ -146,10 +146,10 @@ function open_coupling!(nk)
     fill!(P,0.)
     for (i,f) in enumerate(nk.open)
         b = nk.blocks[nk.parent[i]]
-        mul!(b.dg,f.C',vec(P),1.,1.)
+        mul!(b.dg,f.C',vec(P),1,1)
         mul!(W,f.F,P)
         mul!(P,W,f.F')
-        mul!(vec(P),f.B,b.dz,1.,1.)
+        mul!(vec(P),f.B,b.dz,1,1)
     end
     if isempty(nk.terminal)
         fill!(P,0.)
@@ -160,10 +160,10 @@ function open_coupling!(nk)
     end
     for i in reverse(eachindex(nk.open))
         b,f = nk.blocks[nk.parent[i]],nk.open[i]
-        mul!(b.dg,f.B',vec(P),1.,1.)
+        mul!(b.dg,f.B',vec(P),1,1)
         mul!(W,f.F',P)
         mul!(P,W,f.F)
-        mul!(vec(P),f.C,b.dz,1.,1.)
+        mul!(vec(P),f.C,b.dz,1,1)
     end
 end
 
@@ -173,14 +173,18 @@ end
 function newton_solve!(B,x,nk)
     r,v,p,q,Ep,step = nk.work
     fill!(r,0.)
-    coupling!(r,nk,x,-1.)
+    T = eltype(r)
+    coupling!(r,nk,x,-1)
     # MadNLP refines the outer residual with the same cross-stage product.
-    tol = max(1e-10,1e-6*norm(r,Inf))
+    rtol = max(T(1e-6),32eps(T))
+    tol = max(T(1e-10),rtol*norm(r,Inf))
+    # rho is a squared preconditioned residual.
+    rho_tol = max(T(1e-14),(32eps(T))^2)
     fill!(step,0.)
     fill!(p,0.)
     fill!(q,0.)
-    prev = 1.
-    initial = 0.
+    prev = one(T)
+    initial = zero(T)
     for j in 1:60
         if isfinite(tol) && norm(r,Inf) <= tol
             x .+= step
@@ -192,7 +196,7 @@ function newton_solve!(B,x,nk)
         j == 1 && (initial = rho)
         # A residual in the range of the constraint transpose can still
         # change the multipliers after the primal step has converged.
-        if rho <= initial*1e-14 || rho <= 0
+        if rho <= initial*rho_tol || rho <= 0
             coupling!(fill!(Ep,0.),nk,v)
             if norm(Ep,Inf) <= 100tol
                 x .+= step .+ v
@@ -200,7 +204,7 @@ function newton_solve!(B,x,nk)
             end
         end
         rho > 0 || return false
-        beta = j == 1 ? 0. : rho/prev
+        beta = j == 1 ? zero(T) : rho/prev
         p .= v .+ beta.*p
         q .= r .+ beta.*q
         coupling!(fill!(Ep,0.),nk,p)
