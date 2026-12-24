@@ -173,9 +173,8 @@ region the row still has a solution, an indefinite Σ, and the objective is
 unbounded below.  The test reads `G` from the Σ rows' own Jacobian block, where
 the scaling appears as the similarity `D⁻¹ G D`.  The objective MadNLP sees is `Inf`
 outside the domain, so its filter rejects such a trial point and the line search
-backs off.  On a device backend the Jacobian is evaluated there and copied back with
-the iterate, and the tests run on the host: they are small dense eigenvalue problems
-per stage (LAPACK), one copy of the iterate and the Jacobian values per call.
+backs off.  Device evaluation uses a batched matrix sign test
+and reduces one Boolean per stage. The CPU uses LAPACK eigenvalues.
 
 With `noise_order = 1` the P rows read Σ (and W reads P + Σ): an indefinite Σ or P at
 an infeasible iterate makes the multiplicative noise negative, the cost lower and
@@ -204,6 +203,7 @@ function _closed_loop_domain(e::Engine)
         hit = get(want, (I[n], J[n]), nothing)
         hit === nothing || push!(ent[hit[3]], (n, hit[1], hit[2]))
     end
+    isnothing(e.backend) || return _device_domain(e,ent)
     T = _eltype(e)
     vals = zeros(T, e.nnzj)
     G = zeros(nx, nx)
@@ -211,10 +211,6 @@ function _closed_loop_domain(e::Engine)
     np = e.npx
     buf = zeros(np)
     buf2 = zeros(np)
-    # the oracle's own arrays when it runs on a device (KA.allocate: an Array on KA.CPU)
-    dev = e.backend !== nothing
-    vd = dev ? KA.allocate(e.backend, T, e.nvar) : nothing
-    jd = dev ? KA.allocate(e.backend, T, e.nnzj) : nothing
     function psd_ok(X)
         all(isfinite, X) || return false
         eigmin(Symmetric(X)) >= -1e-8 * max(tr(X), 0.0)
@@ -233,13 +229,7 @@ function _closed_loop_domain(e::Engine)
                 (psd_ok(Pb) && psd_ok(Pb + unpack_P(buf2, nx))) || return false
             end
         end
-        if dev
-            copyto!(vd, T.(v))
-            jacobian!(jd, vd, e)
-            copyto!(vals, jd)
-        else
-            jacobian!(vals, T === Float64 ? v : T.(v), e)
-        end
+        jacobian!(vals, T === Float64 ? v : T.(v), e)
         for b in 1:M
             fill!(G, 0.0)
             for (n, i, k) in ent[b]
@@ -489,7 +479,7 @@ function build_model(e::Engine; _chance=nothing, guess...)
     # then hands the callbacks host copies and copies the values back.
     host_eval = e.backend === nothing && e.model_backend !== nothing
     inside = _covariance(e.prob) ? _closed_loop_domain(e) : nothing
-    if inside !== nothing && !inside(sv)
+    if inside !== nothing && !inside(T === Float64 ? sv : T.(sv))
         throw(ArgumentError("the start is outside the closed-loop domain: some stage has an " *
                             "eigenvalue of h*(A - B*L) with real part >= 1/2.  Start from smaller gains " *
                             "(L_guess) or a finer grid."))
@@ -507,6 +497,9 @@ function build_model(e::Engine; _chance=nothing, guess...)
     if !isnothing(_chance)
         if _chance.native
             core = _add_chance_constraints(core,vv,_chance,host_eval)
+        elseif !isnothing(e.backend) && !isnothing(_chance.region)
+            _full_penalty!(_chance,sv)
+            cb = _device_augmented_callbacks(cb,_chance,obj_rows,obj_cols,e.backend)
         else
             cb = _augmented_callbacks(cb,_chance,obj_rows,obj_cols)
         end

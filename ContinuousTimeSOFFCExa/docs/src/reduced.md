@@ -45,8 +45,7 @@ Use `:mumps` to compare direct solvers on the same grid. Leave
 
 - Use `eltype=Float32` for single precision. With a [GPU backend](@ref "GPU execution"),
   `eval_on=:auto` and `:host` keep model evaluation on the CPU and send
-  the sparse linear system to the GPU. For a `DetProblem`, `:device` also runs
-  the midpoint oracle and MadNLP on the GPU.
+  the sparse linear system to the GPU. Reduced KKT does not support `:device`.
 - `substeps=:auto` refines moment integration where the matrices change
   quickly. The controls and constraint nodes stay fixed. To test accuracy,
   repeat the solve with `substeps=2 .* diff(mid.nlp.nodes)`.

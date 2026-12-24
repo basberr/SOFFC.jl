@@ -27,6 +27,10 @@ end
 function check_reduced()
     o,f = setup()
     b = ExaBackend(method=:reduced_kkt)
+    @test ExaBackend(b;eval_on=:host).eval_on === :host
+    @test_throws "eval_on=:host or :auto" ExaBackend(b;eval_on=:device)
+    @test_throws "eval_on=:host or :auto" ExaBackend(eval_on=:device,kwargs=(;method=:reduced_kkt))
+    @test ExaBackend(eval_on=:device).method === :full_kkt
     opts = (;print_iter=false,tol=1e-8)
     @test ExaBackend().method == :full_kkt
     @test ExaBackend(b;cross_terms=true).method == :reduced_kkt

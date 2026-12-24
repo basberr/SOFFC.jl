@@ -144,7 +144,7 @@ end
 
 Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
 Precision and GPU options follow [`solve`](@ref). For `eltype=Float32`,
-`tol` and `chance_tol` both default to `1e-4`. Bounded targets require host evaluation.
+`tol` and `chance_tol` both default to `1e-4`. Probability integration runs between inner solves on the host.
 Set `Tmin < Tmax` to optimize duration. Maps receive physical time and can
 use `params.tf` for the trial duration.
 Combine any of the following options. Probabilities must lie in (0.5, 1).
@@ -203,10 +203,8 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         gain_policy in (nothing,:explicit) || throw(ArgumentError("full KKT uses explicit gains"))
         isnothing(substeps) || throw(ArgumentError("substeps requires reduced KKT"))
         cpu = isnothing(backend) || backend === KA.CPU()
-        if !isnothing(region) && !cpu
-            eval_on === :device && throw(ArgumentError("integrated targets require host evaluation"))
-            eval_on = :host
-        end
+        # Preserve the established automatic mode for integrated targets.
+        !isnothing(region) && !cpu && eval_on === :auto && (eval_on = :host)
         e = Engine(p;engine_opts...,eval_on)
         # Sweeps needs the original moment rows. Bounded targets update
         # objective weights between solves even with direct factorization.
@@ -317,6 +315,7 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
     scale = 1.
     for outer in 1:max_outer
         s.sweeps[] = 0
+        e isa Engine && s.sync_device[]()
         # During automatic mixing, tighten the inner tolerance as the
         # scalar margins settle. Confirm convergence at the requested tol.
         previous = isempty(history) ? Inf : last(history).path_residual

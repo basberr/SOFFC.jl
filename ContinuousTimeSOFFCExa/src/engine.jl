@@ -101,11 +101,9 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
 """
     Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
 
-For `method=:reduced_kkt`, a GPU backend handles the sparse linear system.
-Deterministic problems can also run the midpoint oracle and MadNLP on the
-GPU with `eval_on=:device`. Pass the same method to [`solve`](@ref) when
-reusing the engine. The default `:auto` preserves its evaluation mode.
-
+For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
+CPU engine. A GPU backend only factors and solves the sparse linear system.
+Use `eval_on=:host` or leave the default `:auto`. Pass the same method to [`solve`](@ref) when reusing the engine.
 The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary

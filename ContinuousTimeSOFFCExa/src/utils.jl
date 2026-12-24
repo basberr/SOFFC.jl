@@ -21,11 +21,11 @@ function _emit_expr(which::Symbol, args...)
     which === :scalar ? r : (which === :iip ? r[2] : r[1])
 end
 
-# Convert Float64 literals in a generated AST to `T` so Float32 / Metal kernels
-# contain no Float64 constants (Metal rejects any Float64 literal).
-_cast_literals(x::Float64, ::Type{T}) where {T<:AbstractFloat} = T(x)
+# Cast before constant folding. In particular, Symbolics can emit -1 * π,
+# which promotes a Float32 expression to Float64 and fails on Metal.
+_cast_literals(x::Union{Float64,AbstractIrrational}, ::Type{T}) where {T<:AbstractFloat} = T(x)
 _cast_literals(x::QuoteNode, ::Type{T}) where {T<:AbstractFloat} =
-    x.value isa Float64 ? QuoteNode(T(x.value)) : x
+    x.value isa Union{Float64,AbstractIrrational} ? QuoteNode(T(x.value)) : x
 _cast_literals(x::Expr, ::Type{T}) where {T<:AbstractFloat} =
     Expr(x.head, map(a -> _cast_literals(a, T), x.args)...)
 _cast_literals(x, ::Type{<:AbstractFloat}) = x

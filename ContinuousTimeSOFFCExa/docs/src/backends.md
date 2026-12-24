@@ -79,14 +79,24 @@ Initialization, restoration and probability calculations can also use Float64.
 
 ## GPU execution
 
-Load the device packages before ContinuousTimeSOFFCExa in a fresh session.
+Omit `backend` to run on CPU. With a GPU, `linear_solver=:auto` picks
+`:sds` on Metal or `:cudss` on NVIDIA.
 
-```julia
-using KernelAbstractions, CUDA, MadNLPGPU, ContinuousTimeSOFFCExa
+| Method | CPU | GPU with `eval_on=:host` | GPU with `eval_on=:device` |
+|---|---|---|---|
+| Full KKT, direct solver | Yes | Yes | Yes |
+| Full KKT, `:sweeps` | Yes | No | No |
+| Reduced KKT | Yes | Yes | No |
 
-# After constructing prob
-sol = solve(prob; backend=CUDABackend(), linear_solver=:cudss)
-```
+**Full KKT** keeps MadNLP and the linear solver on the GPU. With
+`:host`, the solver copies data for each model evaluation. With `:device`,
+the GPU also evaluates the model and derivatives. The default `:auto`
+uses `:device` except for bounded probability targets, where it uses `:host`.
+
+**Reduced KKT** sends only the sparse linear system to the GPU.
+MadNLP, midpoint evaluation, moment sweeps, adjoints and SR1 updates
+stay on the CPU. Both `:auto` and `:host` select this route, including
+for deterministic problems.
 
 On Apple Silicon, use MadNLP 0.12 and SparseDirectSolver. Metal defaults
 to Float32.
@@ -94,27 +104,24 @@ to Float32.
 ```julia
 using Metal, SparseDirectSolver, KernelAbstractions, ContinuousTimeSOFFCExa
 
-sol = solve(prob; method=:reduced_kkt, backend=Metal.MetalBackend(), eval_on=:host)
+gpu = Metal.MetalBackend()
+full = solve(prob; method=:full_kkt, backend=gpu, eval_on=:device)
+mid = solve(prob; method=:reduced_kkt, backend=gpu, eval_on=:host)
 ```
 
-- Full KKT keeps MadNLP on the device. `eval_on=:host` copies data for
-  each function evaluation. `:auto` uses device evaluation except for
-  bounded probability targets, which require host evaluation.
-- Reduced KKT with `:auto` or `:host` sends only the sparse linear system
-  to the GPU (`:sds` on Metal, `:cudss` on NVIDIA). SOOC and SOFFC keep
-  moment sweeps and Hessian updates on the CPU.
-- For a `DetProblem`, try device evaluation with the same backend.
-  This runs the midpoint objective, constraints, derivatives and MadNLP
-  on the GPU. The trajectory is copied back for reporting.
+On NVIDIA, use CUDA and MadNLPGPU.
 
 ```julia
-det = DetProblem(data, f, l, phi)
-sol = solve(det; method=:reduced_kkt, backend=Metal.MetalBackend(), eval_on=:device)
+using KernelAbstractions, CUDA, MadNLPGPU, ContinuousTimeSOFFCExa
+
+sol = solve(prob; backend=CUDABackend(), linear_solver=:cudss)
 ```
 
-When reusing an engine, `:auto` keeps its evaluation mode. Compare warm
-timings with the CPU solver, especially for small problems.
+Setup, reporting and chance multiplier updates run on the host.
+Full KKT with device evaluation uses MadNLP restoration by default.
+Setting `structural_restoration=true` transfers failed iterates to the CPU.
+First-order noise initialization may need a host guess.
 
-GPU covariance support is experimental. Structural restoration and some
-first-order noise initialization steps are CPU-only. For full KKT,
-[`gpu_readiness`](@ref) checks kernel arguments. Verify the solve on the target device.
+Compare warmed solves on your own model, including convergence, objective
+and seconds per iteration. For full KKT, [`gpu_readiness`](@ref) checks
+kernel arguments.

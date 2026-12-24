@@ -198,61 +198,71 @@ end
     end
 end
 
-@testset "Reduced midpoint device oracle" begin
-    CT = ContinuousTimeSOFFCExa
+@testset "Reduced KKT keeps evaluation on the host" begin
     method = :reduced_kkt
     backend = KernelAbstractions.CPU()
-    free = DetProblem(plant_data(11;Tmin=1.,Tmax=3.),f_plant,ell_plant,phi_plant;
-                      mass_matrix=M_plant)
-    @test_throws "requires a backend" Engine(free;method,eval_on=:device)
-    @test_throws "stochastic reduced" Engine(build_soffc(11);method,backend,eval_on=:device)
-    for p in (build_det(11),free)
-        cpu = Engine(p;method,eltype=Float32)
-        dev = Engine(p;method,eltype=Float32,backend,eval_on=:device)
-        @test_throws "evaluation mode mismatch" solve(p;method,engine=dev,eval_on=:host)
-        a,b = CT._reduced_model(cpu),CT._reduced_model(dev)
-        rng = Random.MersenneTwister(32)
-        v = a.meta.x0 + 0.1f0*randn(rng,Float32,cpu.nvar)
-        y = randn(rng,Float32,cpu.ncon)
-        for e in (cpu,dev)
-            update_boundary!(e;x0=[0.8,0.1])
-        end
-        a.nominal.sync!()
-        b.nominal.sync!()
-        function evaluate(cb)
-            (cb.obj(v),cb.grad!(similar(v),v),cb.res!(similar(y),v),
-             cb.jac!(similar(v,length(cb.J.I)),v),
-             cb.hess!(similar(v,length(cb.H.I)),v,y),
-             cb.objh!(similar(v,length(cb.O.I)),v))
-        end
-        reference = evaluate(a.cb)
-        result = Base.invokelatest(evaluate,b.cb)
-        KernelAbstractions.synchronize(backend)
-        for (x,z) in zip(reference,result)
-            @test x ≈ z rtol=2f-5 atol=1f-6
-        end
-        # Repeated coordinates from adjacent stages must add in both directions.
-        function dense(s,entries,m,n)
-            A = zeros(Float32,m,n)
-            for (i,j,z) in zip(s.I,s.J,entries)
-                A[i,j] += z
+    for p in (build_det(7), build_sooc(7), build_soffc(7))
+        @test_throws "eval_on=:host or :auto" Engine(p;method,backend,eval_on=:device)
+    end
+    target = InRegion(ChanceExperiment.terminal,Interval(-Inf,0.))
+    @test_throws "eval_on=:host or :auto" solve_chance(ChanceExperiment.integrator(7);
+        method,backend,eval_on=:device,chance_terminal=target)
+end
+
+@testset "Device covariance domain" begin
+    ct = ContinuousTimeSOFFCExa
+    rng = Random.MersenneTwister(11)
+    for n in (1,2,5,9), j in 1:15
+        A = randn(rng,n,n)+I
+        @test ct._positive_stable!(copy(A),similar(A),similar(A)) ==
+              (minimum(real,eigvals(A)) > 0)
+    end
+    for A in ([0. -1.; 1. 0.], [1. 2.; 2. 4.])
+        @test !ct._positive_stable!(copy(A),similar(A),similar(A))
+    end
+    @test ct._device_psd!([1. 1.; 1. 1.],0.)
+    @test !ct._device_psd!([0. 1.; 1. 1.],0.)
+end
+
+@testset "Float32 generated angular reference" begin
+    ct = ContinuousTimeSOFFCExa
+    # Symbolics can emit -1 * π before adding the state.
+    f = ct._compile_expr(:(x -> x + (-1)*$π),:eval,Float32)
+    @test Base.invokelatest(f,1f0) === 1f0-Float32(π)
+end
+
+@testset "Device terminal target and path penalties" begin
+    ct = ContinuousTimeSOFFCExa
+    nlp = ct.ExaModels.NLPModels
+    p = ChanceExperiment.integrator(7)
+    backend = KernelAbstractions.CPU()
+    target = InRegion((x,t,p)->x[1],Interval(.2,1.))
+    for lagged in (false,true)
+        function derivatives(e)
+            _,region = ct._terminal_event(p,target,.95,1e-12)
+            region.W .= 0.4
+            region.g .= -0.5
+            region.anchor .= 0.2
+            s = ct._full_chance(e,false,1e-6;lagged,region,chance_path=ChanceExperiment.path,
+                chance_terminal=nothing,path_probability=.9,terminal_probability=.95,
+                variance_floor=1e-12,penalty=3.)
+            s.λ .= .3
+            s.anchor .= .2
+            model = Base.invokelatest(build_model,e;_chance=s)
+            x = copy(model.meta.x0)
+            d = sin.(1:length(x))
+            y = zeros(e.ncon)
+            function evaluate()
+                (nlp.obj(model,x),nlp.grad(model,x),nlp.hprod(model,x,y,d),
+                 nlp.hess_coord(model,x,y))
             end
-            A
+            Base.invokelatest(evaluate)
         end
-        n = cpu.nvar
-        J = dense(a.cb.J,reference[4],cpu.ncon,n)
-        H = Symmetric(dense(a.cb.H,reference[5],n,n),:L)
-        O = Symmetric(dense(a.cb.O,reference[6],n,n),:L)
-        x = randn(rng,Float32,n)
-        model = Base.invokelatest(build_model,dev)
-        Exa = CT.ExaModels
-        jx,jty,hx = similar(y),similar(v),similar(v)
-        Base.invokelatest(Exa.jprod_nln!,model,v,x,jx)
-        Base.invokelatest(Exa.jtprod_nln!,model,v,y,jty)
-        Base.invokelatest(Exa.hprod!,model,v,y,x,hx;obj_weight=0.3f0)
+        a = derivatives(Engine(p))
+        b = derivatives(Engine(p;backend,eval_on=:device))
         KernelAbstractions.synchronize(backend)
-        @test jx ≈ J*x rtol=2f-5
-        @test jty ≈ J'*y rtol=2f-5
-        @test hx ≈ (H+0.3f0*O)*x rtol=2f-5
+        for (u,v) in zip(a,b)
+            @test u ≈ v rtol=1e-9
+        end
     end
 end

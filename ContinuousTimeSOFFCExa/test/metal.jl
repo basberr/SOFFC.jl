@@ -36,30 +36,41 @@ include("experiments/chance_constraints.jl")
     end
 end
 
-@testset "Metal reduced deterministic device evaluation" begin
-    method = :reduced_kkt
+@testset "Metal solver selection" begin
     backend = Metal.MetalBackend()
-    free = DetProblem(plant_data(11;Tmin=1.,Tmax=3.),f_plant,ell_plant,phi_plant;
-                      mass_matrix=M_plant)
-    # The free-time plant has two local minima. Start both backends in
-    # the same basin so this test compares trajectories at the same minimum.
-    for (p,tf_guess) in ((build_det(11),nothing),(free,2.95))
-        cpu = solve(p;method,eltype=Float32,tf_guess)
-        gpu = solve(p;method,backend,eval_on=:device,tf_guess)
-        @test gpu.stats.solution isa Metal.MtlVector{Float32}
-        @test gpu.engine.nominal.backend === backend
-        @test gpu.status === cpu.status === :SOLVE_SUCCEEDED
-        @test gpu.objective ≈ cpu.objective rtol=1e-4
-        @test gpu.tf ≈ cpu.tf rtol=1e-3
-        @test gpu.x ≈ cpu.x rtol=1e-3
-        @test gpu.u ≈ cpu.u rtol=2e-3
-        @test warm_state(gpu).x isa Vector
-        for e in (cpu.engine,gpu.engine)
-            update_boundary!(e;x0=[0.99,0.])
-        end
-        ref = resolve!(cpu.engine)
-        warm = resolve!(gpu.engine)
-        @test warm.status === ref.status === :SOLVE_SUCCEEDED
-        @test warm.objective ≈ ref.objective rtol=1e-4
+    p = build_det(11)
+    @test_throws "eval_on=:host or :auto" solve(p;method=:reduced_kkt,backend,eval_on=:device)
+    for eval_on in (:host,:device)
+        @test_throws "requires a CPU backend" solve(p;backend,eval_on,linear_solver=:sweeps)
     end
+    # The default reduced route keeps MadNLP and the exact Hessian on the CPU.
+    cpu = solve(p;method=:reduced_kkt,eltype=Float32)
+    gpu = solve(p;method=:reduced_kkt,backend)
+    @test gpu.stats.solution isa Vector{Float32}
+    @test gpu.engine.cache[].solver.kkt.linear_solver.base.device_values isa Metal.MtlVector{Float32}
+    @test gpu.status === cpu.status === :SOLVE_SUCCEEDED
+    @test gpu.objective ≈ cpu.objective rtol=1e-4
+end
+
+@testset "Metal full KKT device evaluation" begin
+    backend = Metal.MetalBackend()
+    G(x,u,t) = reshape([0.,1.0+.01u[1]],2,1)
+    cov = SOFFCProblem(plant_data(11),f_plant,G,g_plant,H_plant,ell_plant,phi_plant;
+                       mass_matrix=M_plant,noise_order=1)
+    for p in (build_sooc(11),build_soffc(11),cov)
+        cpu = solve(p;eltype=Float32)
+        gpu = solve(p;backend,eval_on=:device)
+        @test gpu.stats.solution isa Metal.MtlVector{Float32}
+        @test gpu.status === cpu.status === :SOLVE_SUCCEEDED
+        @test gpu.objective ≈ cpu.objective rtol=2e-4
+        @test gpu.P ≈ cpu.P rtol=2e-3
+    end
+
+    target = InRegion((x,t,p)->x[1],Interval(.2,1.))
+    r = solve_chance(ChanceExperiment.integrator(11);backend,method=:full_kkt,eval_on=:device,
+        chance_terminal=target,terminal_probability=.95,chance_path=ChanceExperiment.path,
+        path_probability=.90)
+    @test r.status === :SOLVE_SUCCEEDED
+    @test r.violation <= 1e-4
+    @test last(r.history).hit ≈ .95 atol=1e-4
 end

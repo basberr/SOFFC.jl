@@ -70,9 +70,9 @@ backends, as the ExaModels path traces the user functions itself.
 |-------|-------------|
 | `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt`. Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
 | `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
-| `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU, `:sds` on Metal or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
+| `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU, `:sds` on Metal or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds`, NVIDIA GPUs use `:cudss` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend, e.g. `Metal.MetalBackend()` or `CUDABackend()`. Leave it at `nothing` for CPU threads. This corresponds to `backend` in Exa. |
-| `eval_on` | Reduced KKT uses `:auto` or `:host` for GPU linear solves only. Use `:device` for deterministic reduced KKT or compatible full KKT models. |
+| `eval_on` | Reduced KKT accepts `:auto` and `:host`. Full KKT with a direct GPU solver also accepts `:device`. Use `:sweeps` on CPU only. |
 | `eltype` | Floating-point precision (`Float64`, `Float32`, or `nothing` = `Float32` on `MetalBackend()`, `Float64` otherwise) |
 | `formulation` | SOFFC only. `:cost_to_go` (default at order zero without chance constraints) obtains the gain from the regulator Riccati equation. `:covariance` optimizes the gain and propagates `Σ`, the estimate covariance. Without chance constraints, for unconstrained feedback with `noise_order = 0`, the continuous formulations have the same optimum. On a finite midpoint grid, holding an explicit gain constant per interval can change the optimum. The covariance formulation stores `Σ` in `soffc.sol.σ` and `soffc.lqg.Σ`, with zeros for the cost-to-go fields when gains are explicit. |
 | `noise_order` | SOFFC only. Order `0` (default) evaluates `G` and `H` along the mean. Order `1` selects `:covariance` automatically and expands both maps to first order so the moments account for noise induced by feedback. The Kalman gain is then `K = P C' E[HHᵀ]⁻¹`. |
@@ -130,6 +130,9 @@ struct ExaBackend <: AbstractBackend
     function ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order,
         cross_terms, kwargs, method, gain_policy, chance_bounds=nothing, chance_path=nothing,
         path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99)
+        if get(kwargs, :method, method) === :reduced_kkt && get(kwargs, :eval_on, eval_on) ∉ (:auto, :host)
+            throw(ArgumentError("reduced KKT supports eval_on=:host or :auto for GPU linear solves"))
+        end
         noise_order == 1 && formulation !== :covariance &&
             throw(ArgumentError("noise_order=1 requires formulation=:covariance"))
         valid(q) = q isa Real && 0.5 < q < 1

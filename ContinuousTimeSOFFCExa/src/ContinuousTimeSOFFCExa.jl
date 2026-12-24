@@ -35,6 +35,7 @@ include("pointwise.jl")       # physical coefficients for starts, projections an
 include("engine.jl")         # the NLP layout and the boundary data
 include("scaling.jl")        # optional O(1) scaling of P and S
 include("oracle.jl")         # residual, Jacobian, Hessian and objective oracles
+include("device_domain.jl")
 include("model.jl")          # start values and the ExaModel
 include("solver.jl")         # MadNLP options and build_solver
 include("sweeps.jl")         # linear_solver = :sweeps: layout, options, the solver's types

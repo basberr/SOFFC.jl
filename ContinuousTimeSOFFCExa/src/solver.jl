@@ -141,7 +141,7 @@ Coupled first-order noise defaults to MadNLP's initialisation. Select `:madnlp` 
 MadNLP's own rule or `:adjoint` to try the adjoint even with an explicit
 least-squares limit. See `sweep_stats(engine).dual_init`.
 
-`structural_restoration = true` (the default, with `P`): when MadNLP's line search
+`structural_restoration = true` (the host default with `P`): when MadNLP's line search
 fails, the point is first projected onto the flow rows (P, S re-solved; then x rolled
 out too) and kept if it passes MadNLP's own test for leaving restoration; MadNLP's
 elastic restoration runs otherwise (restoration.jl, `restoration_stats`).
@@ -182,7 +182,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     guess=nothing, verbose::Bool=false,
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
-    structural_restoration::Bool=true, structural_order::Bool=true, gain_start::Symbol=:auto,
+    structural_restoration::Union{Nothing,Bool}=nothing, structural_order::Bool=true, gain_start::Symbol=:auto,
     sweep_dual_init::Symbol=:auto, _chance=nothing,
     x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
@@ -219,9 +219,14 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     standard_layout = kkt_sys === MadNLP.SparseKKTSystem &&
                       fvt === MadNLP.RelaxBound && eqt === MadNLP.EnforceEquality
     cpu = e.model_backend === nothing || e.model_backend === KA.CPU()
+    if !cpu && (linear_solver === :sweeps || linear_solver === SweepSolver)
+        throw(ArgumentError("linear_solver=:sweeps requires a CPU backend. " *
+            "Omit backend for sweeps or use linear_solver=:auto on the GPU."))
+    end
     auto_sweeps = T === Float64 && linear_solver === :auto && e.hasP && cpu && standard_layout && !nlp_scaling
     if linear_solver === :auto
-        linear_solver = auto_sweeps ? :sweeps : (_is_metal(e.model_backend) ? :sds : :mumps)
+        linear_solver = auto_sweeps ? :sweeps : _is_metal(e.model_backend) ? :sds :
+            nameof(typeof(e.model_backend)) === :CUDABackend ? :cudss : :mumps
     end
     # Keep explicit solver configurations and manually scaled engines unchanged.
     if autoscale === :auto
@@ -336,14 +341,6 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
                   "overriding to nlp_scaling = false")
             nlp_scaling = false
         end
-        # :sweeps is a CPU solver by design: its sweeps are sequential in time (stage b
-        # needs stage b - 1), each stage is a few small dense operations (nx x nx Schur
-        # forms and Lyapunov solves). A GPU would run one tiny kernel per stage, in sequence.
-        cpu || throw(ArgumentError(
-            "linear_solver = :sweeps is a CPU solver by design (sequential sweeps in time " *
-            "over small dense stage blocks), but this model and " *
-            "MadNLP live on $(e.model_backend).  On a GPU use linear_solver = :cudss; " *
-            "for :sweeps, solve on the CPU (no `backend`)."))
         # With no moment variables, solve the deterministic KKT directly.
         # Alternate KKT layouts need a sparse solver.
         if !e.hasP
@@ -447,7 +444,9 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     merge!(opts, Dict{Symbol,Any}(kwargs))          # explicit keywords win
     # MadNLP's restoration first tries the flows re-solved (restoration.jl); a user's
     # intermediate_callback is kept inside
-    if structural_restoration && e.hasP && (isnothing(_chance) || !_chance.native)
+    # Device iterations use MadNLP's native restoration. The optional
+    # problem-specific restoration needs a host trajectory and dense LAPACK.
+    if something(structural_restoration,cpu || isnothing(e.backend)) && e.hasP && (isnothing(_chance) || !_chance.native)
         opts[:intermediate_callback] = _Restorer(e,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
