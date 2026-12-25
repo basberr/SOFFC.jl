@@ -23,40 +23,61 @@ export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
     gpu_readiness, clear_cache!, DEFAULT_CACHE_DIR, sweep_stats, restoration_stats, solve_continuation,
     WarmState, warm_state
 
-# Order matters only where a struct is named in a later signature.
-include("utils.jl")                        # code generation and the vech packing
-include("problems.jl")                     # ProblemData and the three problem kinds
-include("symbolic/nodecode.jl")            # NodeLayout, NodeCode, TailCode, symbolic predicates
-include("symbolic/coefficients.jl")        # physical stage derivatives shared by all formulations
-include("symbolic/weights.jl")             # Q, R and Qpsi, derived from the cost
-include("symbolic/caching.jl")             # disk and session caches of the trace
-include("symbolic/build.jl")               # the symbolic trace
-include("symbolic/pointwise.jl")           # physical coefficients for starts, projections and reports
-include("full/engine.jl")                  # the NLP layout and the boundary data
-include("full/scaling.jl")                 # optional O(1) scaling of P and S
-include("full/oracle.jl")                  # residual, Jacobian, Hessian and objective oracles
+include("utils.jl")
+include("problems.jl")
+
+# Shared symbolic traces and pointwise evaluation.
+include("symbolic/nodecode.jl")
+include("symbolic/coefficients.jl")
+include("symbolic/weights.jl")
+include("symbolic/caching.jl")
+include("symbolic/build.jl")
+include("symbolic/pointwise.jl")
+
+# The reduced mean model also uses Engine and its initial values.
+include("full/engine.jl")
+include("full/parameters.jl")
+include("full/resolve.jl")
+include("full/scaling.jl")
+include("full/oracle.jl")
 include("full/device_domain.jl")
-include("full/model.jl")                   # start values and the ExaModel
-include("full/solver.jl")                  # MadNLP options and build_solver
-include("sweeps/solver.jl")                # linear_solver = :sweeps: layout, options, the solver's types
-include("sweeps/factor.jl")                # ... its factorisation
-include("linalg/lyapunov.jl")              # ... one Lyapunov block on its Schur form
-include("sweeps/solve.jl")                 # ... the sweeps, M^-1 and the solve
-include("linalg/blocktridiag_def.jl")      # ... block-triangular defining-row elimination for Level 1
-include("linalg/blocktridiag.jl")          # ... pure-Julia 2-level block-tridiagonal LBL' solver for K_yy
-include("sweeps/pcg.jl")                   # ... projected PCG
-include("sweeps/madnlp.jl")                # ... MadNLP's K x (threaded) and delta_w (reduced space)
-include("linalg/stageblocks.jl")           # ... the stage-block algebra of noise_order = 1 (Lyapunov + Woodbury)
-include("sweeps/coupled.jl")               # ... with the P <- Σ coupling of noise_order = 1 (Woodbury)
-include("linalg/kktorder.jl")              # the structural pivot order of the full KKT (fallback, MA97)
-include("diagnostics.jl")                  # gpu_readiness, check_derivatives, oracle_report
-include("solution.jl")                     # Solution and its accessors
-include("initialization/warmstart.jl")     # complete_guess
-include("initialization/restoration.jl")   # structural restoration: the flows re-solved at restoration
-include("initialization/momentblocks.jl")  # noise_order = 1: the moment Newton's stage blocks, Lyapunov + Woodbury
-include("initialization/momentnewton.jl")  # the moment rows re-solved along given (x, u, L); the gain update
-include("initialization/gainstart.jl")     # :covariance: the start's gains from their own recursion
-include("api.jl")                          # solve
+include("full/domain.jl")
+include("initialization/values.jl")
+include("full/model.jl")
+include("full/solver.jl")
+
+# KKT layout, shared numerical kernels and direct solvers.
+include("linalg/layout.jl")
+include("linalg/threading.jl")
+include("linalg/lyapunov.jl")
+include("linalg/stageblocks.jl")
+include("linalg/blocktridiag_def.jl")
+include("linalg/blocktridiag.jl")
+include("linalg/blocktridiag_factor.jl")
+include("linalg/blocktridiag_solve.jl")
+include("linalg/kktorder.jl")
+
+# Structured full KKT solver.
+include("sweeps/solver.jl")
+include("sweeps/setup.jl")
+include("sweeps/factor.jl")
+include("sweeps/solve.jl")
+include("sweeps/pcg.jl")
+include("sweeps/madnlp.jl")
+include("sweeps/coupled.jl")
+
+include("diagnostics.jl")
+include("solution.jl")
+include("initialization/riccati.jl")
+include("initialization/warmstart.jl")
+include("initialization/momentblocks.jl")
+include("initialization/momentnewton.jl")
+include("initialization/gainstart.jl")
+include("initialization/restoration.jl")
+include("initialization/restart.jl")
+
+include("api.jl")
+include("continuation.jl")
 include("reduced/midpoint.jl")
 include("reduced/interface.jl")
 include("chance/full.jl")

@@ -174,3 +174,56 @@ function _moment_solve_stage!(ml::_MomentLyap, Db, b, rhs)
     copyto!(view(rhs, 1:n2), x)
     rhs
 end
+
+# t <- D0_b^-T t, D0 = [L_P 0; C L_Σ] (Lyapunov operators in vech coordinates, C the
+# Σ <- P block); x: output, length 2np
+function _moment_d0t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf)
+    np = ml.np
+    xP, xS = view(x, 1:np), view(x, np+1:2np)
+    tP, tS = view(t, 1:np), view(t, np+1:2np)
+    _lyap!(xS, view(ml.Z, :, :, 2, b), view(ml.T, :, :, 2, b), view(ml.Tt, :, :, 2, b),
+        view(ml.Mit, :, 2, b), tS, B, ml.pr, ml.pc, true)
+    mul!(tP, transpose(view(Db, np+1:2np, 1:np)), xS, -1, 1)
+    _lyap!(xP, view(ml.Z, :, :, 1, b), view(ml.T, :, :, 1, b), view(ml.Tt, :, :, 1, b),
+        view(ml.Mit, :, 1, b), tP, B, ml.pr, ml.pc, true)
+    x
+end
+
+# x = D_b^-T t, D = D0 + E with E's rows R: D^-T = D0^-T - D0^-T V' (I + V W)^-T (D0^-T .)[R]
+# (W = D0^-1 at the rows R, as _moment_factor_stage! made it); t is overwritten; w, t2,
+# y: scratch (length >= r, 2np, 2np)
+function _moment_dsolve_t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf, w, t2, y)
+    _moment_d0t!(x, ml, Db, b, t, B)
+    R = ml.R[b]; r = length(R)
+    if r > 0
+        s = _woodbury_t_coef!(w, x, R, ml.F[b])          # (stageblocks.jl)
+        mul!(t2, transpose(view(ml.V[b], 1:r, :)), s)
+        _moment_d0t!(y, ml, Db, b, t2, B)
+        x .-= y
+    end
+    x
+end
+
+# the transposed stage solve's scratch, made once per adjoint
+_TBuf(ml::_MomentLyap) = (t1=zeros(2ml.np), w=zeros(max(2ml.np, 1)), t2=zeros(2ml.np),
+    x=zeros(2ml.np), y=zeros(2ml.np), c=zeros(ml.nw))
+
+# rhs <- D_b^-T rhs, stage b's whole block (with its lifted W bordered last):
+#   [D' Vw'; U' D_W'] [a; c] = [t1; t2]:  S_W' c = t2 - Y' t1,  a = D^-T (t1 - Vw' c)
+function _moment_solve_stage_t!(ml::_MomentLyap, Db, b, rhs, tb=_TBuf(ml))
+    np, nw = ml.np, ml.nw
+    n2 = 2np
+    t1, w, t2, x, c = tb.t1, tb.w, tb.t2, tb.x, tb.c
+    copyto!(t1, view(rhs, 1:n2))
+    B = ml.work[1][2]
+    if nw > 0
+        copyto!(c, view(rhs, n2+1:n2+nw))
+        mul!(c, transpose(ml.Y[b]), t1, -1, 1)
+        ldiv!(transpose(ml.SW[b]), c)
+        mul!(t1, transpose(view(Db, n2+1:n2+nw, 1:n2)), c, -1, 1)
+        @inbounds for j in 1:nw; rhs[n2+j] = c[j]; end
+    end
+    _moment_dsolve_t!(x, ml, Db, b, t1, B, w, t2, tb.y)
+    copyto!(view(rhs, 1:n2), x)
+    rhs
+end

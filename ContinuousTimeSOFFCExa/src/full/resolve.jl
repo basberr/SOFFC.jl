@@ -1,0 +1,168 @@
+"Remember the solution of a solve on `e`'s built model, for a warm `resolve!`."
+function _remember!(e::Engine, st)
+    ca = e.cache[]
+    if st.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL)
+        try
+            _check_observation_trajectory(e, st.solution)
+        catch
+            ca === nothing || (e.cache[] = merge(ca, (last=nothing,)))
+            rethrow()
+        end
+    end
+    ca === nothing || (e.cache[] = merge(ca, (last=copy(st.solution),)))
+    e
+end
+
+"""
+    resolve!(engine; warm = true, warm_barrier = true, x0 = nothing, check_psd = true,
+             check_weights = true) -> Solution
+
+Solve again with the same ExaModel and MadNLP solver after `update_params!`
+or `update_boundary!`. Reduced KKT rechecks automatic moment subdivisions
+when the data change and resizes moment storage if needed. A change of
+scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
+`warm = true` restarts at the previous solution; `x0` is a full primal start of
+length `nvar` (not the initial state -- that is `update_boundary!`).
+
+MadNLP keeps its multipliers across solves and restarts only its barrier, at
+`mu_init`.  With `warm_barrier = true`, a warm restart after a converged solve
+(monotone barrier) sets the barrier from the larger of the primal and dual errors
+`E` on the new problem, measured by MadNLP in a zero-iteration pass. For automatic
+`:sweeps` with `E < mu_init`, complementarity caps this estimate. In all cases
+the initial barrier stays within MadNLP's `[mu_min, mu_init]`.
+
+MadNLP's counters are reset first, so every call gets the full `max_iter` and
+`sol.iter` (like `sol.time` and `sol.stats.counters`) is the work of this call.
+
+Engines returned by `solve_chance` reject `resolve!`. Repeat the
+`solve_chance` call with `guess=result.solution` to restart.
+"""
+function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
+    check_psd::Bool=true, check_weights::Bool=true)
+    _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+end
+
+_prepare_restart!(e::Engine, v) = nothing
+
+function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
+    # A raw restart skips initial feasibility and the chance multiplier updates.
+    hasproperty(e.cache[],:chance) && throw(ArgumentError(
+        "use solve_chance with guess=result.solution to restart a chance-constrained solve"))
+    st,t = _resolve_stats!(e;warm,warm_barrier,x0)
+    _finish(e,st,t,check_psd,check_weights)
+end
+
+# Chance updates need the accepted point after each inner solve. Construct
+# the trajectory and run solution diagnostics only when returning to the user.
+function _resolve_stats!(e; warm, warm_barrier, x0)
+    ca = e.cache[]
+    ca === nothing && error(
+        "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
+        "once before `resolve!`.")
+    if x0 !== nothing
+        length(x0) == length(ca.model.meta.x0) || error(
+            "resolve!(e; x0 = ...) expects the FULL primal start vector, " *
+            "length $(length(ca.model.meta.x0)) for this model -- got length " *
+            "$(length(x0)).  This is not the initial STATE (length $(e.nx)); " *
+            "for that, call `update_boundary!(e; x0 = ...)` before `resolve!`.")
+        copyto!(ca.model.meta.x0, x0)
+    elseif warm && ca.last !== nothing
+        copyto!(ca.model.meta.x0, ca.last)
+    end
+    _check_observation_trajectory(e, ca.model.meta.x0)
+    _prepare_restart!(e, ca.model.meta.x0)
+    warmb = warm_barrier && warm && x0 === nothing && ca.last !== nothing
+    # A second `solve!` broadcasts the model's full x0 into MadNLP's primal
+    # vector, which fails if `MakeParameter` removed the fixed variables (hence
+    # `RelaxBound` in `build_solver`).
+    nred = length(MadNLP.variable(ca.solver.x))
+    length(ca.model.meta.x0) == nred || error(
+        "`resolve!` cannot restart this solver: MadNLP's primal vector has " *
+        "$nred entries against the model's $(length(ca.model.meta.x0)), because " *
+        "`fixed_variable_treatment = MakeParameter` removed fixed variables.  " *
+        "Re-run the first `solve` without overriding `fixed_variable_treatment`.")
+    _reset_counters!(ca.solver.cnt)
+    mu0 = warmb ? _warm_barrier(ca.solver) : nothing
+    r = ca.solver.intermediate_callback
+    if r isa _Restorer
+        r.tried = r.accepted = 0
+        r.last_k = -3  # outside the two-iteration cooldown
+        r.gain_start = nothing
+    end
+    S = _unwrap_ls(ca.solver.kkt.linear_solver)
+    if S isa SweepSolver
+        S.cnt = _SweepCounts()
+        S.dM_last = 0.0
+        S.inner isa BlockTridiagSolver && (S.inner.nfallback = 0)
+    end
+    t = @elapsed st = if mu0 === nothing
+        Base.invokelatest(MadNLP.solve!, ca.solver)
+    else
+        b = ca.solver.opt.barrier
+        keep = b.mu_init
+        b.mu_init = mu0
+        try
+            Base.invokelatest(MadNLP.solve!, ca.solver)
+        finally
+            b.mu_init = keep
+        end
+    end
+    _remember!(e, st)
+    st,t
+end
+
+"""
+    _warm_barrier(solver) -> mu_init or nothing
+
+The barrier a warm `resolve!` should start at, or `nothing` for MadNLP's own: only
+after a converged solve under a monotone barrier.  The restart point's KKT error on the
+current problem comes from a zero-iteration `solve!` (one evaluation of the model, no
+factorisation), which leaves the multipliers as they are.  That pass is silenced (its log
+would otherwise end in "Maximum Number of Iterations Exceeded" before every warm resolve).
+"""
+function _warm_barrier(ips)
+    b = ips.opt.barrier
+    b isa MadNLP.MonotoneUpdate || return nothing
+    ips.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) || return nothing
+    keep = ips.opt.max_iter
+    logger = MadNLP.get_logger(ips)
+    keep_pl, keep_fpl = logger.print_level, logger.file_print_level
+    ips.opt.max_iter = 0
+    logger.print_level = MadNLP.ERROR
+    logger.file_print_level = MadNLP.ERROR
+    try
+        Base.invokelatest(MadNLP.solve!, ips)
+    finally
+        ips.opt.max_iter = keep
+        logger.print_level, logger.file_print_level = keep_pl, keep_fpl
+    end
+    _reset_counters!(ips.cnt)
+    E = max(ips.inf_pr, ips.inf_du)
+    isfinite(E) || return nothing
+    # A parameter change can disturb the moment equations while leaving
+    # the bound slacks and their multipliers on the central path. Raising
+    # μ to the stationarity error then pushes interior controls away from
+    # the warm point. Preserve complementarity on nearby sweep restarts.
+    S = _unwrap_ls(ips.kkt.linear_solver)
+    if S isa SweepSolver && S.opt.sweep_mreg === :auto && E < b.mu_init
+        compl = MadNLP.get_inf_compl(ips)
+        isfinite(compl) && (E = min(E, compl))
+    end
+    clamp(E, b.mu_min, b.mu_init)
+end
+
+# MadNLP's restart (`reinitialize!`) keeps its counters, and `max_iter` is checked
+# against the cumulative iteration count: without this, a `resolve!` would only
+# get the iterations the earlier solves left over.  Reset in place, since the
+# counter object is shared with MadNLP's refinement iterator.
+function _reset_counters!(cnt::MadNLP.MadNLPCounters)
+    for f in fieldnames(MadNLP.MadNLPCounters)
+        T = fieldtype(MadNLP.MadNLPCounters, f)
+        T === Bool && setfield!(cnt, f, false)
+        T <: Integer && T !== Bool && setfield!(cnt, f, zero(T))
+        T <: AbstractFloat && setfield!(cnt, f, zero(T))
+    end
+    hasfield(MadNLP.MadNLPCounters, :phases) && empty!(cnt.phases)
+    cnt.start_time = isdefined(MadNLP, :_now) ? MadNLP._now() : time()
+    cnt
+end

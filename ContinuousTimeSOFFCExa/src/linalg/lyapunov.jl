@@ -8,6 +8,19 @@
 # Used by the sweeps, the coupled stage blocks and the moment Newton.
 # =============================================================================
 
+# Work buffers of one part (P or S), so the two sweeps can run on two threads.
+struct _PartBuf{T}
+    tv::Vector{T}
+    W1::Matrix{T}
+    W2::Matrix{T}
+    res::Vector{T}             # KKT-length
+    dx::Vector{T}              # KKT-length
+    st::Vector{Int}; sz::Vector{Int}   # Schur blocks
+end
+_PartBuf(::Type{T}, np, nx, n) where {T} = _PartBuf{T}(zeros(T, np), zeros(T, nx, nx),
+    zeros(T, nx, nx), zeros(T, n), zeros(T, n), zeros(Int, nx), zeros(Int, nx))
+_PartBuf(np, nx, n) = _PartBuf(Float64, np, nx, n)
+
 # The diagonal blocks of a real Schur form into st (start) and sz (size, 1 or 2);
 # returns their number.
 function _schur_blocks!(st, sz, T, n)

@@ -8,13 +8,6 @@
 # block lower bidiagonal in time, so one forward sweep of stage-block solves is an exact
 # Newton step.  Used by gain_start = :recursion (gainstart.jl), by the consistent start
 # of noise_order = 1 (build_solver) and by the structural restoration (restoration.jl).
-#
-# `_gain_target`, the gain update of gain_start = :recursion: the free gains'
-# stationarity, with the multipliers held fixed, is affine in L with the estimate
-# covariance as a right factor, (R~ L - B~' Y) Sigma = 0, so the optimal gain does not
-# depend on Sigma; it is evaluated at Sigma = I, where it fixes L in every direction.
-# Built from the generated objective and row Hessians, not from a hand-derived R (x)
-# Sigma: whatever puts L in the rows (multiplicative noise) is included.
 
 mutable struct _GainMap
     idx::Vector{UnitRange{Int}}                 # the gains of each stage
@@ -101,48 +94,6 @@ function _gain_map(e::Engine)
         zeros(nloc), zeros(nloc),
         newton && e.hasP && e.hasW ? _MomentLyap(e.nx, M, c.nw2) : nothing)
 end
-
-# The gains solving their stationarity at Sigma~ = I, the multipliers y fixed: in
-# gm.Lnew (stage b in column b), or `nothing` where a stage's gain block is not positive
-# definite.  One Cholesky factorisation per stage, on the solver's threads.
-function _gain_target(gm::_GainMap, e::Engine, v::Vector{Float64}, y::Vector{Float64})
-    c, np, M = e.code, e.npx, e.M
-    w, g, jv, G, H, Lnew, ok = gm.w, gm.g, gm.jv, gm.G, gm.H, gm.Lnew, gm.ok
-    copyto!(w, v)
-    for b in 1:M
-        o = (b-1)*e.nnode + c.oS
-        for k in 1:np; w[o+k] = gm.Ivech[k]; end
-    end
-    obj_grad!(g, w, e)
-    for b in 1:M, (l, j) in enumerate(gm.idx[b]); G[l, b] = g[j]; end
-    jacobian!(jv, w, e)
-    @inbounds for k in eachindex(gm.jpos)
-        G[gm.jl[k], gm.jt[k]] += jv[gm.jpos[k]] * y[gm.jrow[k]]
-    end
-    obj_hess!(gm.hov, w, e, 1.0)
-    hessian!(gm.hcv, w, y, e)
-    fill!(H, 0.0)
-    @inbounds for (vals, ent) in ((gm.hov, gm.ho), (gm.hcv, gm.hc)), (k, b, a, d) in ent
-        H[a, d, b] += vals[k]
-        a == d || (H[d, a, b] += vals[k])
-    end
-    # (names of their own inside the threaded loop: see _stage_lin)
-    Threads.@threads :static for b in 1:M
-        Hb = view(H, :, :, b)
-        Fb = cholesky!(Symmetric(Hb, :U); check=false)
-        if issuccess(Fb)
-            gb = view(G, :, b)
-            ldiv!(Fb, gb)
-            ib = gm.idx[b]
-            @inbounds for l in eachindex(ib); Lnew[l, b] = w[ib[l]] - gb[l]; end
-            ok[b] = true
-        else
-            ok[b] = false
-        end
-    end
-    all(ok) ? Lnew : nothing
-end
-
 
 # Sigma re-solved along the point's gains (P, x, u kept), from the generated rows: they
 # are linear in Sigma, so a forward sweep with their Jacobian blocks is exact; a second
@@ -242,4 +193,36 @@ function _sweep_blocks!(gm::_GainMap, r, w::Vector{Float64})
         @inbounds for k in eachindex(vb); w[vb[k]] += rhs[k]; dprev[k] = rhs[k]; end
     end
     w
+end
+
+# The multipliers of the moment rows at w (engine units, MadNLP's sign: L = f + y'c):
+# J_zz' y = -∇_z f, by a backward sweep over the transposed stage blocks.  Every other
+# row gets y = 0 (no other row reads a moment variable, nor a gain).  `nothing` if a
+# block is singular.
+function _moment_adjoint(gm::_GainMap, e::Engine, w::Vector{Float64})
+    _factor_blocks!(gm, e, w) || return nothing
+    jv, D, piv, M = gm.jv, gm.D, gm.piv, e.M
+    g = zeros(e.nvar)
+    obj_grad!(g, w, e)
+    y = zeros(e.ncon)
+    nloc = length(gm.srows[1])
+    rhs, carry = zeros(nloc), zeros(nloc)
+    ml = gm.ml
+    tb = ml === nothing ? nothing : _TBuf(ml::_MomentLyap)
+    for b in M:-1:1
+        vb = gm.svars[b]
+        @inbounds for k in 1:nloc; rhs[k] = -g[vb[k]] - carry[k]; end
+        if ml !== nothing && !(ml::_MomentLyap).dense[b]
+            _moment_solve_stage_t!(ml::_MomentLyap, view(D, :, :, b), b, rhs, tb)
+        else
+            LinearAlgebra.LAPACK.getrs!('T', view(D, :, :, b), view(piv, :, b), rhs)
+        end
+        all(isfinite, rhs) || return nothing
+        rb = gm.srows[b]
+        @inbounds for k in 1:nloc; y[rb[k]] = rhs[k]; end
+        fill!(carry, 0.0)
+        # stage b's rows read stage b-1's moments: their share of b-1's stationarity
+        b > 1 && @inbounds for (k, i, j) in gm.soff[b]; carry[j] += jv[k] * rhs[i]; end
+    end
+    y
 end

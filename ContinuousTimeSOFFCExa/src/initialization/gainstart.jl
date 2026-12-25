@@ -5,7 +5,7 @@
 # `gain_start = :recursion` (the default under noise_order = 1, unless the gains are
 # given).  The mean of the guess (x, u) is kept, and its gains are replaced by the best
 # gains for that mean, at the point MadNLP will start from (its push off the bounds
-# applied first, solver.jl).  This is policy iteration on
+# applied first, full/solver.jl).  This is policy iteration on
 # the moments:
 #
 #   1. forward:  P, Σ (and W) re-solved from their own rows along the current gains
@@ -29,89 +29,47 @@
 # The result goes to the IPM as its start.  Statistics: `restoration_stats(engine).gain_start`.
 # =============================================================================
 
-# t <- D0_b^-T t, D0 = [L_P 0; C L_Σ] (Lyapunov operators in vech coordinates, C the
-# Σ <- P block); x: output, length 2np
-function _moment_d0t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf)
-    np = ml.np
-    xP, xS = view(x, 1:np), view(x, np+1:2np)
-    tP, tS = view(t, 1:np), view(t, np+1:2np)
-    _lyap!(xS, view(ml.Z, :, :, 2, b), view(ml.T, :, :, 2, b), view(ml.Tt, :, :, 2, b),
-        view(ml.Mit, :, 2, b), tS, B, ml.pr, ml.pc, true)
-    mul!(tP, transpose(view(Db, np+1:2np, 1:np)), xS, -1, 1)
-    _lyap!(xP, view(ml.Z, :, :, 1, b), view(ml.T, :, :, 1, b), view(ml.Tt, :, :, 1, b),
-        view(ml.Mit, :, 1, b), tP, B, ml.pr, ml.pc, true)
-    x
-end
-
-# x = D_b^-T t, D = D0 + E with E's rows R: D^-T = D0^-T - D0^-T V' (I + V W)^-T (D0^-T .)[R]
-# (W = D0^-1 at the rows R, as _moment_factor_stage! made it); t is overwritten; w, t2,
-# y: scratch (length >= r, 2np, 2np)
-function _moment_dsolve_t!(x, ml::_MomentLyap, Db, b, t, B::_PartBuf, w, t2, y)
-    _moment_d0t!(x, ml, Db, b, t, B)
-    R = ml.R[b]; r = length(R)
-    if r > 0
-        s = _woodbury_t_coef!(w, x, R, ml.F[b])          # (stageblocks.jl)
-        mul!(t2, transpose(view(ml.V[b], 1:r, :)), s)
-        _moment_d0t!(y, ml, Db, b, t2, B)
-        x .-= y
+# Evaluate stationarity at Σ = I to fix the gain in every direction. The
+# generated Hessians include all contributions from multiplicative noise.
+# The gains solving their stationarity at Sigma~ = I, the multipliers y fixed: in
+# gm.Lnew (stage b in column b), or `nothing` where a stage's gain block is not positive
+# definite.  One Cholesky factorisation per stage, on the solver's threads.
+function _gain_target(gm::_GainMap, e::Engine, v::Vector{Float64}, y::Vector{Float64})
+    c, np, M = e.code, e.npx, e.M
+    w, g, jv, G, H, Lnew, ok = gm.w, gm.g, gm.jv, gm.G, gm.H, gm.Lnew, gm.ok
+    copyto!(w, v)
+    for b in 1:M
+        o = (b-1)*e.nnode + c.oS
+        for k in 1:np; w[o+k] = gm.Ivech[k]; end
     end
-    x
-end
-
-# the transposed stage solve's scratch, made once per adjoint
-_TBuf(ml::_MomentLyap) = (t1=zeros(2ml.np), w=zeros(max(2ml.np, 1)), t2=zeros(2ml.np),
-    x=zeros(2ml.np), y=zeros(2ml.np), c=zeros(ml.nw))
-
-# rhs <- D_b^-T rhs, stage b's whole block (with its lifted W bordered last):
-#   [D' Vw'; U' D_W'] [a; c] = [t1; t2]:  S_W' c = t2 - Y' t1,  a = D^-T (t1 - Vw' c)
-function _moment_solve_stage_t!(ml::_MomentLyap, Db, b, rhs, tb=_TBuf(ml))
-    np, nw = ml.np, ml.nw
-    n2 = 2np
-    t1, w, t2, x, c = tb.t1, tb.w, tb.t2, tb.x, tb.c
-    copyto!(t1, view(rhs, 1:n2))
-    B = ml.work[1][2]
-    if nw > 0
-        copyto!(c, view(rhs, n2+1:n2+nw))
-        mul!(c, transpose(ml.Y[b]), t1, -1, 1)
-        ldiv!(transpose(ml.SW[b]), c)
-        mul!(t1, transpose(view(Db, n2+1:n2+nw, 1:n2)), c, -1, 1)
-        @inbounds for j in 1:nw; rhs[n2+j] = c[j]; end
-    end
-    _moment_dsolve_t!(x, ml, Db, b, t1, B, w, t2, tb.y)
-    copyto!(view(rhs, 1:n2), x)
-    rhs
-end
-
-# The multipliers of the moment rows at w (engine units, MadNLP's sign: L = f + y'c):
-# J_zz' y = -∇_z f, by a backward sweep over the transposed stage blocks.  Every other
-# row gets y = 0 (no other row reads a moment variable, nor a gain).  `nothing` if a
-# block is singular.
-function _moment_adjoint(gm::_GainMap, e::Engine, w::Vector{Float64})
-    _factor_blocks!(gm, e, w) || return nothing
-    jv, D, piv, M = gm.jv, gm.D, gm.piv, e.M
-    g = zeros(e.nvar)
     obj_grad!(g, w, e)
-    y = zeros(e.ncon)
-    nloc = length(gm.srows[1])
-    rhs, carry = zeros(nloc), zeros(nloc)
-    ml = gm.ml
-    tb = ml === nothing ? nothing : _TBuf(ml::_MomentLyap)
-    for b in M:-1:1
-        vb = gm.svars[b]
-        @inbounds for k in 1:nloc; rhs[k] = -g[vb[k]] - carry[k]; end
-        if ml !== nothing && !(ml::_MomentLyap).dense[b]
-            _moment_solve_stage_t!(ml::_MomentLyap, view(D, :, :, b), b, rhs, tb)
-        else
-            LinearAlgebra.LAPACK.getrs!('T', view(D, :, :, b), view(piv, :, b), rhs)
-        end
-        all(isfinite, rhs) || return nothing
-        rb = gm.srows[b]
-        @inbounds for k in 1:nloc; y[rb[k]] = rhs[k]; end
-        fill!(carry, 0.0)
-        # stage b's rows read stage b-1's moments: their share of b-1's stationarity
-        b > 1 && @inbounds for (k, i, j) in gm.soff[b]; carry[j] += jv[k] * rhs[i]; end
+    for b in 1:M, (l, j) in enumerate(gm.idx[b]); G[l, b] = g[j]; end
+    jacobian!(jv, w, e)
+    @inbounds for k in eachindex(gm.jpos)
+        G[gm.jl[k], gm.jt[k]] += jv[gm.jpos[k]] * y[gm.jrow[k]]
     end
-    y
+    obj_hess!(gm.hov, w, e, 1.0)
+    hessian!(gm.hcv, w, y, e)
+    fill!(H, 0.0)
+    @inbounds for (vals, ent) in ((gm.hov, gm.ho), (gm.hcv, gm.hc)), (k, b, a, d) in ent
+        H[a, d, b] += vals[k]
+        a == d || (H[d, a, b] += vals[k])
+    end
+    # (names of their own inside the threaded loop: see _stage_lin)
+    Threads.@threads :static for b in 1:M
+        Hb = view(H, :, :, b)
+        Fb = cholesky!(Symmetric(Hb, :U); check=false)
+        if issuccess(Fb)
+            gb = view(G, :, b)
+            ldiv!(Fb, gb)
+            ib = gm.idx[b]
+            @inbounds for l in eachindex(ib); Lnew[l, b] = w[ib[l]] - gb[l]; end
+            ok[b] = true
+        else
+            ok[b] = false
+        end
+    end
+    all(ok) ? Lnew : nothing
 end
 
 # the moments of w re-solved along its gains, and inside the closed-loop domain
