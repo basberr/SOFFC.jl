@@ -7,10 +7,13 @@ const Sy = CT.Symbolics
 const Exa = CT.ExaModels
 
 include("mean.jl")
+include("oracle.jl")
+include("model.jl")
 include("moments.jl")
 include("adjoints.jl")
 include("openloop.jl")
 include("covariance.jl")
+include("oracle_covariance.jl")
 include("policy.jl")
 include("chain.jl")
 include("newton.jl")
@@ -102,11 +105,6 @@ function coefficient_expr(p, lifted, exact=false)
        val=CT._emit_expr(:iip,vals,z),jac=CT._emit_expr(:iip,j,z))
 end
 
-# Use exactly the same midpoint map for the mean dynamics and the moments.
-function ranges(e,i)
-    c,n,m,o = e.code,e.nx,e.nu,(i-1)*e.nnode
-    o+1:o+n,o+c.ou+1:o+c.ou+m,o+c.oxd+1:o+c.oxd+c.nxd
-end
 # The terminal weight affects both the terminal trace and the entire
 # backward Riccati sweep. Use the actual endpoint, never the midpoint.
 function terminal_expr(p, exact=false)
@@ -278,109 +276,6 @@ function initial_cost!(w,e,k,v)
     cost = refresh!(w,e,k,v)
     isfinite(cost) || throw(ArgumentError("cannot propagate moments at the initial guess"))
     cost
-end
-
-# Sparse Hessian coordinates follow the same column order as pack_curvature!.
-function append_triangle!(O,ids)
-    for j in eachindex(ids), i in j:lastindex(ids)
-        push!(O.I,ids[i])
-        push!(O.J,ids[j])
-    end
-    O
-end
-
-function control_pattern(nominal,e,HL)
-    O = (;I=copy(nominal.I),J=copy(nominal.J))
-    for i in 1:e.M
-        append_triangle!(O,ranges(e,i)[2])
-    end
-    offset = e.nvar
-    for H in HL
-        append_triangle!(O,offset+1:offset+size(H,1))
-        offset += size(H,1)
-    end
-    O
-end
-
-function pack_curvature!(out,j,blocks)
-    for H in blocks, col in axes(H,2), row in col:size(H,1)
-        j += 1
-        out[j] = H[row,col]
-    end
-    j
-end
-
-# All stochastic models cache a rollout at one point. The reverse pass
-# also fills the local curvature blocks, so a Hessian request may need it
-# even when MadNLP has only asked for the objective at this point.
-function moment_callbacks(e,nominal,x0,forward!,pullback!; initial=nothing,HL=())
-    T = CT._eltype(e)
-    Hu = [zeros(T,e.nu,e.nu) for _ in 1:e.M]
-    O = control_pattern(nominal.O,e,HL)
-    last = copy(x0)
-    cost = Ref(something(initial,Inf))
-    gradbuf = similar(x0)
-    gradient_ready = Ref(false)
-    function invalidate!()
-        last[1] = NaN
-        gradient_ready[] = false
-    end
-    isnothing(initial) && invalidate!()
-    function update!(v)
-        if last != v
-            invalidate!()
-            cost[] = forward!(v,Hu)
-            copyto!(last,v)
-        end
-        cost[]
-    end
-    obj(v) = nominal.obj(v)+update!(v)
-    function grad!(out,v)
-        isfinite(update!(v)) || return fill!(out,NaN)
-        nominal.grad!(out,v)
-        gradient_ready[] = false
-        pullback!(out,Hu)
-        gradient_ready[] = true
-        out
-    end
-    function ensure_gradient!(v)
-        isfinite(update!(v)) || return false
-        gradient_ready[] || grad!(gradbuf,v)
-        true
-    end
-    function objh!(out,v)
-        ensure_gradient!(v) || return fill!(out,NaN)
-        j = length(nominal.O.I)
-        nominal.objh!(view(out,1:j),v)
-        j = pack_curvature!(out,j,Hu)
-        pack_curvature!(out,j,HL)
-        out
-    end
-    cb = merge(nominal,(;obj=Callback(T,obj),grad! = Callback(T,grad!),objh! = Callback(T,objh!),O))
-    (;cb,update!,invalidate!,ensure_gradient!)
-end
-
-function build_oracle(e,k,nominal,meta,counts,w,initial,policy=nothing)
-    forward!(v,Hu) = isnothing(policy) ? refresh!(w,e,k,v) : policy_solve!(policy,w,e,k,v,Hu)
-    pullback!(out,Hu) = isnothing(policy) ? workspace_gradient!(out,e,k,w,Hu) : policy_gradient!(out,e,w,policy)
-    # With multiplicative noise the initial Riccati pass still needs policy iteration.
-    cached = isnothing(policy) ? initial : nothing
-    (;cb,update!,invalidate!,ensure_gradient!) =
-        moment_callbacks(e,nominal,meta.x0,forward!,pullback!;initial=cached)
-
-    # Return independent snapshots so later solver calls cannot mutate them.
-    function evaluate(v)
-        cost = update!(v)
-        isfinite(cost) || return nothing  # the workspace can contain an incomplete rollout
-        r = w.r
-        allP = copy.(r.allP)
-        P = allP[r.grid.edge]
-        k.openloop && return (;cost,P,allP)
-        allS = copy.(r.allS)
-        k.covariance && return (;cost,P,allP,allS,policy_snapshot(w,k)...)
-        (;cost,P,S=allS[r.grid.edge],allP,allS)
-    end
-    (;e,cb,meta,evaluate,nominal,counts,w,k,invalidate!,policy,ensure_gradient!)
 end
 
 """Extract physical trajectories and a bounded continuous control interpolant."""
