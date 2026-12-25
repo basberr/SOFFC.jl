@@ -140,78 +140,53 @@ end
     return nothing
 end
 
+# Each chunk owns its scratch buffers. Small interiors are faster without
+# the thread barrier, using the first chunk's scratch for every stage.
+function _foreach_bt_stage(f::F, B::BlockTridiagSolver, width::Int) where {F}
+    if B.nch > 1 && width >= 16
+        ch = B.ch
+        @batch per=thread for c in 1:B.nch
+            for b in ch[c]:ch[c+1]-1
+                f(b, c)
+            end
+        end
+    else
+        for b in 1:B.M
+            f(b, 1)
+        end
+    end
+    nothing
+end
+
 function _solve_tridiag!(B::BlockTridiagSolver, x::AbstractVector)
     M, nc, nI, nB = B.M, B.nc, B.nI, B.nB
     idxI, idxB = B.map.idxI, B.map.idxB
 
     if B.use_def
         def = B.def::_BTDef
-        par_def = B.nch > 1 && def.nw >= 16
-        if par_def
-            ch = B.ch
-            @batch per=thread for c in 1:B.nch
-                for b in ch[c]:ch[c+1]-1
-                    _solve_def_step1!(B, def, x, b, c)
-                end
-            end
-        else
-            for b in 1:M
-                _solve_def_step1!(B, def, x, b, 1)
-            end
+        _foreach_bt_stage(B, def.nw) do b, c
+            _solve_def_step1!(B, def, x, b, c)
         end
         _sweep_solve!(B.swB, B.ev, B.tmp_x, M, nc)
-        if par_def
-            ch = B.ch
-            @batch per=thread for c in 1:B.nch
-                for b in ch[c]:ch[c+1]-1
-                    _solve_def_step4!(B, def, x, b, c)
-                end
-            end
-        else
-            for b in 1:M
-                _solve_def_step4!(B, def, x, b, 1)
-            end
+        _foreach_bt_stage(B, def.nw) do b, c
+            _solve_def_step4!(B, def, x, b, c)
+        end
+    elseif B.condensed && nI > 0
+        _foreach_bt_stage(B, nI) do b, c
+            _solve_l1_step1!(B, x, b, c)
+        end
+        _sweep_solve!(B.swB, B.ev, B.tmp_x, M, nc)
+        _foreach_bt_stage(B, nI) do b, c
+            _solve_l1_step4!(B, x, b, c)
         end
     elseif B.condensed
         rB = B.swB.r
-        # Avoid thread-barrier overhead on tiny interiors (e.g. nI = 6 controls only)
-        par_l1 = B.nch > 1 && nI >= 16
-        if nI > 0
-            if par_l1
-                ch = B.ch
-                @batch per=thread for c in 1:B.nch
-                    for b in ch[c]:ch[c+1]-1
-                        _solve_l1_step1!(B, x, b, c)
-                    end
-                end
-            else
-                for b in 1:M
-                    _solve_l1_step1!(B, x, b, 1)
-                end
-            end
-        else
-            @inbounds for b in 1:M, l in 1:nB
-                rB[l, b] = x[idxB[l, b]]
-            end
+        @inbounds for b in 1:M, l in 1:nB
+            rB[l, b] = x[idxB[l, b]]
         end
         _sweep_solve!(B.swB, B.ev, B.tmp_x, M, nc)
-        if nI > 0
-            if par_l1
-                ch = B.ch
-                @batch per=thread for c in 1:B.nch
-                    for b in ch[c]:ch[c+1]-1
-                        _solve_l1_step4!(B, x, b, c)
-                    end
-                end
-            else
-                for b in 1:M
-                    _solve_l1_step4!(B, x, b, 1)
-                end
-            end
-        else
-            @inbounds for b in 1:M, l in 1:nB
-                x[idxB[l, b]] = rB[l, b]
-            end
+        @inbounds for b in 1:M, l in 1:nB
+            x[idxB[l, b]] = rB[l, b]
         end
     else
         swF = B.swF::_BTSweep

@@ -485,9 +485,9 @@ end
         x = MadNLP.solve_linear_system!(bt, copy(rhs))
         @test norm(A_full * x - rhs) / norm(rhs) < 1e-13
     end
-    # 64 defining variables per stage with cumulative growth across columns:
-    # Frobenius-norm guard ||S_b||_F^2 <= 1e6 must keep direct-solve accuracy tight
-    let
+    # Exercise both threaded stage solves. Growth in the second chain triggers
+    # the Frobenius-norm guard and switches to dense interior elimination.
+    for growth in (0.75, 1.15)
         M, nc, nu, nw = 2, 2, 2, 64
         nnode = nc + nu + nw
         nrow = nc + nw
@@ -514,10 +514,9 @@ end
                 add_sym!(ro + i, vo + i, 1.0)
                 b > 1 && add_sym!(ro + i, (b - 2) * nnode + i, -1.0)
             end
-            # Chain J_ww with mild amplification per row so entries stay < 1e4 but ||S||_F^2 > 1e6
             for i in 1:nw
                 add_sym!(ro + nc + i, vo + nc + nu + i, 1.0)
-                i > 1 && add_sym!(ro + nc + i, vo + nc + nu + i - 1, -1.15)
+                i > 1 && add_sym!(ro + nc + i, vo + nc + nu + i - 1, -growth)
                 i == 1 && add_sym!(ro + nc + 1, vo + nc + 1, 1.0)
             end
         end
@@ -525,8 +524,10 @@ end
         L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
             1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
-        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, 1)
+        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, M)
         MadNLP.factorize!(bt)
+        @test bt.use_def == (growth < 1)
+        @test bt.condensed && !bt.use_fallback
         A_full = Symmetric(Matrix(csc), :L)
         rng = MersenneTwister(123)
         worst = 0.0

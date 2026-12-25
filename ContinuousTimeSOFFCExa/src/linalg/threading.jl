@@ -31,26 +31,20 @@ function _pfor(f::F, b::Vector{Int}) where {F}
     end
     nothing
 end
-# The same, f returning a Float64 per chunk: their sum (partial sums in `part`, one
-# slot per chunk, so a reduction rides along a parallel loop at no extra pass)
-function _pfor_sum(f::F, b::Vector{Int}, part::Vector{Float64}) where {F}
+
+# Reduce in chunk order, reusing one scratch slot per chunk. The maximum
+# reduction is used for absolute residuals, so both operations start at zero.
+function _pfor_reduce(f::F, op::O, b::Vector{Int}, part::Vector{Float64}) where {F,O}
     nch = length(b) - 1
     nch == 1 && return f(b[1], b[2] - 1)
     @batch per=thread for c in 1:nch
         part[c] = f(b[c], b[c+1] - 1)
     end
-    s = 0.0
-    @inbounds for c in 1:nch; s += part[c]; end
-    s
-end
-# ... their maximum
-function _pfor_max(f::F, b::Vector{Int}, part::Vector{Float64}) where {F}
-    nch = length(b) - 1
-    nch == 1 && return f(b[1], b[2] - 1)
-    @batch per=thread for c in 1:nch
-        part[c] = f(b[c], b[c+1] - 1)
+    result = 0.0
+    @inbounds for c in 1:nch
+        result = op(result, part[c])
     end
-    m = 0.0
-    @inbounds for c in 1:nch; m = max(m, part[c]); end
-    m
+    result
 end
+_pfor_sum(f, b, part) = _pfor_reduce(f, +, b, part)
+_pfor_max(f, b, part) = _pfor_reduce(f, max, b, part)
