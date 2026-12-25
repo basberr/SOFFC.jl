@@ -11,8 +11,8 @@ const Exa = CT.ExaModels
 
 include("coefficients.jl")
 include("mean.jl")
-include("oracle.jl")
 include("model.jl")
+include("oracle.jl")
 include("moments.jl")
 include("adjoints.jl")
 include("openloop.jl")

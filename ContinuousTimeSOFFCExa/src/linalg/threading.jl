@@ -35,19 +35,19 @@ function _pfor(f::F, b::Vector{Int}) where {F}
     nothing
 end
 
-# Reduce in chunk order, reusing one scratch slot per chunk. The maximum
-# reduction is used for absolute residuals, so both operations start at zero.
+# Reduce in chunk order, reusing one Float64 slot per chunk. _balanced always
+# supplies at least one chunk, so its value can seed either reduction.
 function _pfor_reduce(f::F, op::O, b::Vector{Int}, part::Vector{Float64}) where {F,O}
     nch = length(b) - 1
-    nch == 1 && return f(b[1], b[2] - 1)
+    nch == 1 && return Float64(f(b[1], b[2] - 1))
     @batch per=thread for c in 1:nch
         part[c] = f(b[c], b[c+1] - 1)
     end
-    result = 0.0
-    @inbounds for c in 1:nch
+    result = part[1]
+    @inbounds for c in 2:nch
         result = op(result, part[c])
     end
     result
 end
-_pfor_sum(f, b, part) = _pfor_reduce(f, +, b, part)
-_pfor_max(f, b, part) = _pfor_reduce(f, max, b, part)
+@inline _pfor_sum(f::F, b, part) where {F} = _pfor_reduce(f, +, b, part)
+@inline _pfor_max(f::F, b, part) where {F} = _pfor_reduce(f, max, b, part)

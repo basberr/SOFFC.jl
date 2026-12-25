@@ -5,8 +5,10 @@
     build_solver(prob; method=:full_kkt, kwargs...) -> MadNLPSolver
 
 `build_model` plus the solver options, returning a `MadNLPSolver` ready for
-`MadNLP.solve!`.  Full KKT applies `autoscale` before the model is built.  Takes
-everything `solve` takes; unrecognised keywords are forwarded to MadNLP.
+`MadNLP.solve!`. Full KKT applies `autoscale` before the model is built.
+Use `guess` to initialize the model. To restore a saved primal-dual state,
+call [`solve`](@ref) with `warm=ws`. The `warm_start` option is available here
+to configure MadNLP's initial barrier and bound push.
 
 For `method=:reduced_kkt`, the solver defaults to 400 iterations.
 See [`solve`](@ref) for the Hessian choices and defaults.
@@ -55,8 +57,13 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-build_solver(prob::AbstractOptimalControlProblem; kwargs...) =
+function build_solver(prob::AbstractOptimalControlProblem; warm=nothing, kwargs...)
+    isnothing(warm) || throw(ArgumentError(
+        "build_solver cannot restore a warm state. Use solve(prob; warm=ws) instead."))
     last(_setup_solver(prob, nothing; kwargs...))
+end
+
+_full_kkt_only(name) = throw(ArgumentError("$name requires method=:full_kkt"))
 
 # Both entry points construct the same model and solver. Only solve needs the
 # engine afterwards to restore multipliers and assemble the solution.
@@ -77,6 +84,15 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
               warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess,
               L_guess, L_lb, L_ub)
     if method === :reduced_kkt
+        # Allow shared option sets with default values. Reject overrides before
+        # synchronizing the caller's engine with new parameters and boundary data.
+        isnothing(scale_P) || _full_kkt_only(:scale_P)
+        isnothing(scale_S) || _full_kkt_only(:scale_S)
+        isnothing(structural_restoration) || _full_kkt_only(:structural_restoration)
+        structural_order || _full_kkt_only(:structural_order)
+        gain_start === :auto || _full_kkt_only(:gain_start)
+        sweep_dual_init === :auto || _full_kkt_only(:sweep_dual_init)
+        isnothing(_chance) || _full_kkt_only(:_chance)
         e = _reduced_engine(prob; gain_policy, engine, code, verbose, backend, eval_on,
                             codegen, eltype, use_cache, cache_dir)
         ips = _build_reduced_solver(e; common..., use_cache, cache_dir, warm, kwargs...)

@@ -7,6 +7,19 @@
 
 using SparseArrays
 
+@testset "PCG chunk reductions" begin
+    ct = ContinuousTimeSOFFCExa
+    values = Float32[-7, -3, -9, -1]
+    partial_sum(lo, hi) = sum(@view values[lo:hi])
+    partial_max(lo, hi) = maximum(@view values[lo:hi])
+    for nch in (1, 2, 4)
+        bounds = ct._balanced(ones(Int, length(values)), nch)
+        part = fill(NaN, nch)
+        @test (@inferred ct._pfor_sum(partial_sum, bounds, part)) === -20.0
+        @test (@inferred ct._pfor_max(partial_max, bounds, part)) === -1.0
+    end
+end
+
 const MADNLP_RULE = (; sweep_reduced_regularization=false, sweep_dual_init=:madnlp,
     sweep_mreg=true)
 

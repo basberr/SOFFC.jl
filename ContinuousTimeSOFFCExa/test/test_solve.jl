@@ -47,6 +47,39 @@ end
     end
 end
 
+@testset "Full KKT options are checked before reduced engine reuse" begin
+    prob = build_det(11)
+    method = :reduced_kkt
+    engine = Engine(prob; method)
+    moved = [1.5, 0.0]
+    update_boundary!(engine; x0=moved)
+    overrides = (; scale_P=true, scale_S=false, structural_restoration=false,
+                 structural_order=false, gain_start=:guess, sweep_dual_init=:madnlp, _chance=(;))
+    for entry in (solve, build_solver), (name, value) in pairs(overrides)
+        @test_throws ArgumentError entry(prob; method, engine, name => value)
+    end
+    @test engine.nominal.x0c == moved
+    @test engine.cache[] === nothing
+    defaults = (; scale_P=nothing, scale_S=nothing, structural_restoration=nothing,
+                structural_order=true, gain_start=:auto, sweep_dual_init=:auto, _chance=nothing)
+    sol = solve(prob; method, engine, autoscale=true, defaults...)
+    @test sol.status == :SOLVE_SUCCEEDED
+end
+
+@testset "Only solve restores a saved warm state" begin
+    prob = build_det(11)
+    for method in (:full_kkt, :reduced_kkt)
+        sol = solve(prob; method)
+        engine = sol.engine
+        previous = engine.cache[].solver
+        ws = warm_state(sol)
+        @test_throws ArgumentError build_solver(prob; method, engine, warm=ws)
+        @test engine.cache[].solver === previous
+        @test solve(prob; method, warm=ws).objective ≈ sol.objective rtol=1e-6
+        @test build_solver(prob; method, warm=nothing, warm_start=true) isa MadNLP.MadNLPSolver
+    end
+end
+
 @testset "resolve!: same engine, moved boundary" begin
     prob = build_soffc(21)
     e = Engine(prob)
