@@ -38,6 +38,21 @@ See [results and restarts](docs/src/guide.md) for repeated solves,
 [state chance constraints](docs/src/chance.md) for probability targets
 and the [API reference](docs/src/api.md) for exported functions.
 
+## Source layout
+
+Start at [`solve`](src/api.jl) to follow a solve, or see
+[`ContinuousTimeSOFFCExa.jl`](src/ContinuousTimeSOFFCExa.jl) for exports and include order.
+
+| Directory | Contents |
+|---|---|
+| [`symbolic/`](src/symbolic/) | Symbolic traces, derivatives, cost weights and caching |
+| [`full/`](src/full/) | NLP engine, model, oracles, scaling and MadNLP setup |
+| [`sweeps/`](src/sweeps/) | Structured full KKT solver, projected PCG and MadNLP integration |
+| [`linalg/`](src/linalg/) | Shared Lyapunov and block-tridiagonal solvers, KKT layout and ordering |
+| [`initialization/`](src/initialization/) | Initial values, moment and gain recursions, restoration and restarts |
+| [`reduced/`](src/reduced/) | Implicit midpoint formulation, adjoints, curvature and reduced KKT solver |
+| [`chance/`](src/chance/) | Chance events, terminal regions, outer iterations and full KKT penalties |
+
 ## Build the manual
 
 ```bash
