@@ -1,3 +1,6 @@
+# Assemble the reduced midpoint problem, trace its coefficients and select the
+# moment integration grid and gain policy.
+
 module Midpoint
 
 using LinearAlgebra, SparseArrays
@@ -13,7 +16,6 @@ include("moments.jl")
 include("adjoints.jl")
 include("openloop.jl")
 include("covariance.jl")
-include("oracle_covariance.jl")
 include("policy.jl")
 include("chain.jl")
 include("newton.jl")

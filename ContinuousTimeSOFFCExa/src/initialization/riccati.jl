@@ -1,3 +1,6 @@
+# Solve implicit Riccati steps for the initial guess with damped Newton iterations
+# and Lyapunov solves.
+
 # Integrate dX/dt = F(X) over one interval of length `dt`, substepping by a bound
 # on the local rate.  Riccati flows are stiff: explicit Euler at the collocation
 # step and a fixed-point sweep on the implicit step both diverge.

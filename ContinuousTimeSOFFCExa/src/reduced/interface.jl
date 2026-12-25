@@ -1,3 +1,6 @@
+# Connect the reduced midpoint solver to the public engine, model, solve, restart
+# and solution APIs.
+
 # The nominal engine owns the deterministic trace. Keep the original stochastic
 # problem on the outer engine so accessors and continuation see the right model.
 struct ReducedEngine{P,E,B}

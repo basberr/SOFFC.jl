@@ -1,3 +1,6 @@
+# Evaluate reduced chance margins and propagate their penalties through the mean
+# and covariance derivatives.
+
 # Rows for the same event share the compiled value, gradient and Hessian.
 struct ChanceRow{T}
     node::Int

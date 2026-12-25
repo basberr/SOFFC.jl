@@ -1,3 +1,6 @@
+# Assemble coefficient and terminal second derivatives and differentiate open-loop
+# covariance steps for the exact reduced Hessian.
+
 function coefficient_work(a,cols)
     R = CT._eltype(a.e)
     k = a.k

@@ -1,3 +1,6 @@
+# Build the moment workspace, propagate the filter and regulator equations and
+# evaluate their contribution to the cost.
+
 # One pivoted LU per Hamiltonian and one per graph step. Allocate the
 # factors and pivot buffers once. Each numeric pass overwrites both.
 lu_storage(n,T=Float64) = lu!(Matrix{T}(I,n,n))

@@ -1,3 +1,6 @@
+# Differentiate the filter and regulator Riccati steps to apply the exact reduced
+# Hessian for :cost_to_go.
+
 struct RiccatiTangent{R}
     flow::MomentFlow{R}
     J::Matrix{R}       # U⁻¹ r(Θ)₁₂

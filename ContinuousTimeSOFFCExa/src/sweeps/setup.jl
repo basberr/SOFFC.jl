@@ -1,3 +1,6 @@
+# Construct the sweep solver from the sparse KKT pattern and prepare index maps,
+# work buffers and solver options.
+
 # (row, column, position in the KKT's nzval) of every stored entry of K[rows, cols]
 # (lower triangle: the caller asks only for blocks below the diagonal or for a
 # principal block, whose lower triangle is stored).

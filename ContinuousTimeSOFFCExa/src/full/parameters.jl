@@ -1,3 +1,6 @@
+# Update parameters and boundary data in place and check whether an existing
+# engine can be reused.
+
 """
     params(engine) -> NamedTuple
 

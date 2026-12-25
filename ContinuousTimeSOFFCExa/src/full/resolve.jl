@@ -1,3 +1,6 @@
+# Reuse a built solver for repeated solves and manage the primal, dual and barrier
+# state across restarts.
+
 "Remember the solution of a solve on `e`'s built model, for a warm `resolve!`."
 function _remember!(e::Engine, st)
     ca = e.cache[]

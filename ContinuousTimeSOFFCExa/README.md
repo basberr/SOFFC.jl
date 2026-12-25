@@ -56,10 +56,10 @@ Start at [`solve`](src/api.jl) to follow a solve, or see
 Both formulations separate numerical evaluation ([full oracle](src/full/oracle.jl),
 [reduced oracle](src/reduced/oracle.jl)) from ExaModels registration
 ([full model](src/full/model.jl), [reduced model](src/reduced/model.jl)).
-For reduced covariance with explicit feedback gains,
-[`oracle_covariance.jl`](src/reduced/oracle_covariance.jl) extends the decision
-vector and connects the [covariance recursions](src/reduced/covariance.jl)
-to the objective.
+In the reduced oracle, `build_oracle` handles SOOC, `:cost_to_go` and
+`:covariance` with eliminated gains. Only `:covariance` with
+`gain_policy=:explicit` uses `covariance_oracle` to add gain variables
+and connect the [covariance recursions](src/reduced/covariance.jl) to the objective.
 
 ## Build the manual
 

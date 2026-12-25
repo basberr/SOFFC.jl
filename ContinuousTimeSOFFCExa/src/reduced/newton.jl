@@ -1,3 +1,6 @@
+# Apply the exact reduced Hessian using local curvature blocks and cross-interval
+# products in a Newton–Krylov solve.
+
 # One local Hessian per control interval, one tangent map per integration step.
 # dz = T * dx[ids] collects only the variables used by the moment equations.
 struct MomentBlock{R}

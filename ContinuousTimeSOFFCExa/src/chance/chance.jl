@@ -1,3 +1,6 @@
+# Build state chance events and coordinate the inner solves and penalty updates
+# for solve_chance.
+
 using SpecialFunctions: erfcinv
 
 """

@@ -1,3 +1,5 @@
+# Evaluate full KKT chance penalties and their derivatives on the device.
+
 # Full KKT with a bounded terminal target. The outer loop integrates the
 # probability on the host. A fixed quadratic approximation in x and a linear
 # price on P + Σ are all that the inner solve needs.

@@ -1,4 +1,6 @@
-# The nonlinear model, MadNLP and the low-rank updates stay on the host.
+# Offload the reduced sparse linear system to a device solver while keeping
+# nonlinear evaluations on the host.
+
 # Send the sparsity pattern once, then only values and right-hand sides.
 struct DeviceSolver{T,V,S} <: MN.AbstractLinearSolver{T}
     values::Vector{T}

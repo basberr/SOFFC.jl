@@ -1,3 +1,6 @@
+# Solve a factored block-tridiagonal system, recover eliminated variables and
+# check the backward error.
+
 # Shared sequential forward + backward sweep for sw.r (already populated).
 function _sweep_solve!(sw::_BTSweep, ev::Matrix, tmp_x::Vector, M::Int, nc::Int)
     Mmat, ipiv, Y, r, off = sw.Mmat, sw.ipiv, sw.Y, sw.r, sw.off

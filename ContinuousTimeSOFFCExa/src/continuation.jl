@@ -1,3 +1,6 @@
+# Solve a sequence of related problems, using each solution to initialize the next
+# solve.
+
 """
     solve_continuation(prob, :name => values; guess, engine, on_failure, kwargs...) -> Vector{Solution}
     solve_continuation(prob, steps::Vector{<:NamedTuple}; ...)

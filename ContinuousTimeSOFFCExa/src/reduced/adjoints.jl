@@ -1,3 +1,6 @@
+# Differentiate the moment cost through the filter and regulator recursions and
+# accumulate gradients in the mean variables.
+
 # Ω = U⁻¹ Λ U⁻ᵀ using the factors from the forward evaluation.
 function congruence!(Ω, U, Λ)
     ldiv!(U, copyto!(Ω, Λ))

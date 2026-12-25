@@ -1,3 +1,6 @@
+# Configure the reduced MadNLP solver and manage SR1 curvature updates, iterative
+# refinement and restarts.
+
 module RoundoffFilter
 import MadNLP as MN
 struct Guard <: MN.AbstractUserCallback

@@ -1,3 +1,6 @@
+# Partition solver work across threads and combine partial sums and residual
+# maxima in chunk order.
+
 # The threads the parallel loops use: `sweep_threads`, or all of Julia's.
 _sweep_nthreads(opt) = opt.sweep_threads > 0 ? clamp(opt.sweep_threads, 1, Threads.nthreads()) :
                        Threads.nthreads()

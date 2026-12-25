@@ -1,3 +1,6 @@
+# Reconstruct bounded piecewise-linear control and gain signals from midpoint
+# samples and compare them over time.
+
 module LinearControls
 
 """Connect interval midpoint samples over a uniform grid. Extrapolate the two

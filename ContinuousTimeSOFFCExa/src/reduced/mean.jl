@@ -1,4 +1,6 @@
-# Sparse pullback of the existing deterministic engine to midpoint states.
+# Map decision variables to midpoint states and assemble the sparse chain rule for
+# residuals and derivatives.
+
 # The final temporary block reads the true endpoint for the terminal cost.
 # A free clock makes h*xdot bilinear. Average endpoints in that case
 # so the midpoint pullback remains linear even with a descriptor lift.

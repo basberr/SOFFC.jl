@@ -1,3 +1,6 @@
+# Build the closed-loop domain check used to reject invalid covariance trials
+# during line search.
+
 """
     _closed_loop_domain(engine) -> (v -> Bool) or nothing
 

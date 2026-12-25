@@ -1,5 +1,6 @@
-# The open-loop covariance follows the filter graph with D = 0. No inverse
-# control weight, observations or backward regulator are needed.
+# Propagate the SOOC covariance and compute its cost and adjoint without
+# observations or feedback.
+
 openloop_running(c,P0,P1) = (dot(c.Q,P0)+dot(c.Q,P1))/2
 
 # The upper right block of r(Θ) vanishes. Its top left block is U

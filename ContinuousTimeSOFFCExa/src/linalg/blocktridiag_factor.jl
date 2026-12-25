@@ -1,3 +1,6 @@
+# Factor the block-tridiagonal KKT system and compute its inertia, with a sparse
+# fallback for failed pivots.
+
 # Reuse LAPACK work buffers across stages and thread chunks.
 for (T, routine) in ((Float32, :ssytrf_), (Float64, :dsytrf_))
     @eval function _sytrf!(A::AbstractMatrix{$T}, ipiv::AbstractVector{LinearAlgebra.BlasInt},

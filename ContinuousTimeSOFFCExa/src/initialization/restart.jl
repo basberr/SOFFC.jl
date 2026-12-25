@@ -1,3 +1,6 @@
+# Save and restore primal-dual warm starts, including gain scaling and covariance
+# multiplier initialization.
+
 """
     WarmState
 

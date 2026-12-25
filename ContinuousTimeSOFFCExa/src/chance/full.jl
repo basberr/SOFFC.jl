@@ -1,3 +1,6 @@
+# Compile full KKT chance events and register them as constraints or objective
+# penalties.
+
 # One scalar event, evaluated at successive full-KKT stages or only at T.
 # Only initial events that depend on the duration need an NLP row.
 struct _EventBlock

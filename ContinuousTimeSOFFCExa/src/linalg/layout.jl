@@ -1,3 +1,6 @@
+# Locate moment variables and constraints in the KKT system, including terminal
+# and lifted blocks.
+
 """
     SweepLayout
 

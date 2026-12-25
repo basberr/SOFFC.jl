@@ -1,3 +1,6 @@
+# Evaluate Gaussian probabilities for terminal target regions and update their
+# local penalty models.
+
 using SpecialFunctions: erfc
 
 """Closed one-dimensional target. One endpoint may be infinite."""

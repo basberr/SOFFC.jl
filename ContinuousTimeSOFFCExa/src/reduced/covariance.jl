@@ -1,3 +1,6 @@
+# Propagate the error and estimate covariances for explicit gains and
+# differentiate their cost. Also compute Riccati gains for initialization.
+
 function regulator_sample!(S,f,U,r,j,remaining)
     remaining == r.dt[j] && return copyto!(S,r.allS[j])
     c = r.nodes[j].c

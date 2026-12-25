@@ -1,3 +1,5 @@
+# Define the sweep solver, its options, MadNLP interface and solve statistics.
+
 # The z variables and rows are the moment blocks, including the terminal
 # cost-to-go or lifted observation inverse when present. The y block holds
 # everything else. The constraint Jacobian has J_yz = 0, and J_zz is swept

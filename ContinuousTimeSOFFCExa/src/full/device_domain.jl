@@ -1,3 +1,6 @@
+# Check closed-loop stability and covariance feasibility on the device for the
+# full covariance formulation.
+
 # Small dense matrices, one independent system per device lane.
 # Solve A X = B in place with row pivoting. Both arguments are scratch.
 @inline function _device_solve!(A,B)

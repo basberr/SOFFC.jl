@@ -1,3 +1,6 @@
+# Expose the continuous-time optimal control API and load the full and reduced KKT
+# implementations.
+
 module ContinuousTimeSOFFCExa
 
 using LinearAlgebra, SparseArrays

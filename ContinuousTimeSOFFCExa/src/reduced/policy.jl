@@ -1,3 +1,6 @@
+# Eliminate feedback gains for :covariance. With first-order noise, iterate the
+# policy and differentiate its optimized cost.
+
 # Unbounded feedback. Freeze the multiplicative noise and its shadow
 # prices, then solve the ordinary pair of continuous Riccati equations.
 function policy_storage(w,e,k)

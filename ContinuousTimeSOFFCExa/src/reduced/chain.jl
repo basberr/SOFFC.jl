@@ -1,3 +1,5 @@
+# Factor and solve the reduced KKT system as a chain of coupled time stages.
+
 # Endpoint averaging couples both primal and dual rows to the previous
 # node. Store the chain in reverse time so the lower link E_i has
 # columns in the next time step. Keep only its active columns.
