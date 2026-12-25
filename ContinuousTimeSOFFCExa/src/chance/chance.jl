@@ -192,6 +192,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,autoscale=:auto,
         x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         warm_start=nothing,mu_init=nothing,kwargs...)
+    _check_scaling_keywords(kwargs)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
     T = _solver_type(eltype,backend)
     tol = something(tol,T === Float32 ? 1e-4 : 1e-8)

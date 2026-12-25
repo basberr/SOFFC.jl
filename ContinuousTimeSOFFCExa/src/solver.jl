@@ -65,6 +65,13 @@ end
 
 _full_kkt_only(name) = throw(ArgumentError("$name requires method=:full_kkt"))
 
+# Catch obsolete options before they reach MadNLP or disappear into extra guess fields.
+function _check_scaling_keywords(kw)
+    (haskey(kw, :scale_P) || haskey(kw, :scale_S)) && throw(ArgumentError(
+        "scale_P and scale_S were removed. Use autoscale (target for autoscale!) " *
+        "with :P, :S, true or false."))
+end
+
 # Both entry points construct the same model and solver. Only solve needs the
 # engine afterwards to restore multipliers and assemble the solution.
 function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing, linear_solver=:auto,
@@ -72,7 +79,6 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     code=nothing, engine=nothing, tol=nothing,
     print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=:auto,
-    scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
     guess=nothing, verbose::Bool=false,
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
@@ -80,14 +86,13 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     sweep_dual_init::Symbol=:auto, _chance=nothing,
     x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
+    _check_scaling_keywords(kwargs)
     common = (; guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
               warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess,
               L_guess, L_lb, L_ub)
     if method === :reduced_kkt
         # Allow shared option sets with default values. Reject overrides before
         # synchronizing the caller's engine with new parameters and boundary data.
-        isnothing(scale_P) || _full_kkt_only(:scale_P)
-        isnothing(scale_S) || _full_kkt_only(:scale_S)
         isnothing(structural_restoration) || _full_kkt_only(:structural_restoration)
         structural_order || _full_kkt_only(:structural_order)
         gain_start === :auto || _full_kkt_only(:gain_start)
@@ -116,13 +121,12 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
         # Restore the saved units before writing the boundary and building the model.
         _restore_scales!(e, warm)
         common = merge(common, (; autoscale=false))
-        scale_P = scale_S = nothing
         kwargs = (; dual_initialized=true, kwargs...)
     end
     if engine !== nothing || warm !== nothing
         _sync_engine!(e, prob)
     end
-    ips = _build_full_solver(prob, e; common..., scale_P, scale_S, structural_restoration,
+    ips = _build_full_solver(prob, e; common..., structural_restoration,
                              structural_order, gain_start, sweep_dual_init, _chance, kwargs...)
     e, ips
 end

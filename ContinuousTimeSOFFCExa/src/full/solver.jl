@@ -3,7 +3,7 @@
 
 function _build_full_solver(prob, e; guess, linear_solver, max_iter=200, tol, print_level,
         nlp_scaling, autoscale, warm_start, mu_init, x_guess, u_guess, tf_guess,
-        P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub, scale_P, scale_S,
+        P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub,
         structural_restoration, structural_order, gain_start, sweep_dual_init, _chance, kwargs...)
     T = _eltype(e)
     tol = tol === nothing ? (T === Float32 ? 1e-4 : 1e-6) : float(tol)
@@ -27,7 +27,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=200, tol, pr
     end
     # Keep explicit solver configurations and manually scaled engines unchanged.
     if autoscale === :auto
-        autoscale = (auto_sweeps || (!isnothing(_chance) && linear_solver === :sweeps)) && isnothing(scale_P) && isnothing(scale_S) &&
+        autoscale = (auto_sweeps || (!isnothing(_chance) && linear_solver === :sweeps)) &&
                     all(isone, scales_P(e)) && all(isone, scales_S(e))
     end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
@@ -61,9 +61,8 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=200, tol, pr
     gain = L_guess === nothing ? get(gk, :L_guess, nothing) : L_guess
     # The scale is a change of variables, so it comes before the model; a guess
     # widens it (see `_envelope_diag`).
-    if autoscale ∉ (false, :none, :off, nothing) || scale_P !== nothing || scale_S !== nothing
-        autoscale!(e; target=autoscale, scale_P=scale_P, scale_S=scale_S,
-            P_guess=pg, S_guess=sg, Σ_guess=Σg, x_guess=xg, u_guess=ug)
+    if autoscale ∉ (false, :none, :off, nothing)
+        autoscale!(e; target=autoscale, P_guess=pg, S_guess=sg, Σ_guess=Σg, x_guess=xg, u_guess=ug)
     end
     # gain_start = :recursion replaces the gains anyway: a start outside the closed-loop
     # domain (an unconverged solution's gains) is built with its gains shrunk instead,

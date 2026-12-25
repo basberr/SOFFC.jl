@@ -41,7 +41,7 @@ On CPU, deterministic, open-loop and cost-to-go solves default to `:blocktridiag
 Use `:mumps` to compare direct solvers on the same grid. Leave
 `nlp_scaling=false`. Moment guesses and the shared `autoscale` option have
 no effect. Both `solve` and `build_solver` reject non-default values of the
-full KKT options `scale_P`, `scale_S`, `structural_restoration`,
+full KKT options `structural_restoration`,
 `structural_order`, `gain_start` and `sweep_dual_init`.
 
 ## Accuracy and cost

@@ -37,8 +37,14 @@ Float32 models, deterministic problems, other KKT layouts and `nlp_scaling=true`
 
 With MadNLP 0.10 or 0.11, load `MadNLPHSL` for HSL solvers other than
 `:ma77`, which requires MadNLP 0.12.
-When choosing a solver explicitly, set `autoscale=true` to scale the
-moments. Use the same guess and scaling to compare solvers.
+When choosing a solver explicitly, set `autoscale=true` to scale both
+moment blocks. Use `autoscale=:P` or `autoscale=:S` to scale just one.
+In the covariance formulation, `:S` selects the estimate covariance `Σ`
+and the associated gain columns. An unselected block keeps its current
+scale. Use `autoscale=false` to preserve both scales. For an existing
+engine, pass the same choices as `target` to [`autoscale!`](@ref).
+
+Use the same guess and scaling to compare solvers.
 
 ```julia
 direct = solve(prob; method=:full_kkt, linear_solver=:mumps, autoscale=true, guess)

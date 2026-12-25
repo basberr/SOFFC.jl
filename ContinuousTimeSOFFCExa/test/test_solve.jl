@@ -53,14 +53,14 @@ end
     engine = Engine(prob; method)
     moved = [1.5, 0.0]
     update_boundary!(engine; x0=moved)
-    overrides = (; scale_P=true, scale_S=false, structural_restoration=false,
+    overrides = (; structural_restoration=false,
                  structural_order=false, gain_start=:guess, sweep_dual_init=:madnlp, _chance=(;))
     for entry in (solve, build_solver), (name, value) in pairs(overrides)
         @test_throws ArgumentError entry(prob; method, engine, name => value)
     end
     @test engine.nominal.x0c == moved
     @test engine.cache[] === nothing
-    defaults = (; scale_P=nothing, scale_S=nothing, structural_restoration=nothing,
+    defaults = (; structural_restoration=nothing,
                 structural_order=true, gain_start=:auto, sweep_dual_init=:auto, _chance=nothing)
     sol = solve(prob; method, engine, autoscale=true, defaults...)
     @test sol.status == :SOLVE_SUCCEEDED

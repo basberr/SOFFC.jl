@@ -120,8 +120,7 @@ function _congruent_scales(e::Engine{T}) where {T}
 end
 
 """
-    autoscale!(engine; target=:both, scale_P=nothing, scale_S=nothing,
-               P_guess=nothing, S_guess=nothing, Σ_guess=nothing,
+    autoscale!(engine; target=:both, P_guess=nothing, S_guess=nothing, Σ_guess=nothing,
                x_guess=nothing, u_guess=nothing) -> NamedTuple
 
 Compute the P scale from P0 and the S scale from Qf. In the covariance formulation
@@ -129,14 +128,14 @@ the second scale uses the diagonal envelope of `Σ_guess`, starting from zero,
 and its diagonal square roots also scale the gain columns.
 - `target`: `:both` / `true` (default), `:P`, `:S`, or `:none` / `false`.  A block
   left out is not reset, it keeps whatever scale it had.
-- `scale_P`, `scale_S`: explicit booleans that override `target`.
 - `P_guess`, `S_guess`: optional `np x N` trajectories (or anything `_spread`
   accepts) that widen the boundary-only scale by their envelope.  `build_solver`
   passes the guess's automatically. A Float32 engine without `P_guess` estimates
   the covariance along the starting `x_guess` and `u_guess` when scaling P.
 """
-function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
+function autoscale!(e::Engine; target=:both,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, x_guess=nothing, u_guess=nothing, kw...)
+    _check_scaling_keywords(kw)
     Σ_guess !== nothing && !_covariance(e.prob) && throw(ArgumentError("Σ_guess requires formulation=:covariance"))
     do_P, do_S = if target in (:none, :off, false, nothing)
         (false, false)
@@ -149,8 +148,6 @@ function autoscale!(e::Engine; target=:both, scale_P::Union{Nothing,Bool}=nothin
     else
         (true, true)
     end
-    scale_P !== nothing && (do_P = scale_P)
-    scale_S !== nothing && (do_S = scale_S)
 
     nx, np, N = e.nx, e.npx, e.M + 1
     di = _diag_vech(nx)
