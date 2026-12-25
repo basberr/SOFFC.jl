@@ -1,7 +1,7 @@
 # Assemble the full KKT model and configure its linear solver, scaling,
 # gain initialization and restoration in MadNLP.
 
-function _build_full_solver(prob, e; guess, linear_solver, max_iter, tol, print_level,
+function _build_full_solver(prob, e; guess, linear_solver, max_iter=200, tol, print_level,
         nlp_scaling, autoscale, warm_start, mu_init, x_guess, u_guess, tf_guess,
         P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub, scale_P, scale_S,
         structural_restoration, structural_order, gain_start, sweep_dual_init, _chance, kwargs...)

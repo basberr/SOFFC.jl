@@ -82,33 +82,15 @@ most `tol * max(1, abs(objective))`. `sol.stats` and warm restarts use the raw r
 
 See docs/src/guide.md for all of this at length.
 """
-function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, code=nothing, engine=nothing,
+function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     check_psd::Bool=true, check_weights::Bool=true,
     guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
-    backend=nothing, eval_on::Symbol=:auto,
-    codegen::Symbol=:auto, eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
-    verbose::Bool=false,
-    use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR, kwargs...)
-    if method === :reduced_kkt
-        return _solve_reduced(prob; engine, code, guess, warm, backend, eval_on, codegen,
-            eltype, use_cache, cache_dir, verbose, check_psd, check_weights, kwargs...)
+    kwargs...)
+    e, ips = _setup_solver(prob, warm; method, guess, kwargs...)
+    if warm !== nothing
+        return _restart_warm!(e, ips, warm; check_psd, check_weights)
     end
-    method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
-    engine isa ReducedEngine && throw(ArgumentError("a reduced engine needs method=:reduced_kkt"))
-    if engine === nothing
-        e = Engine(prob; code=code,
-            verbose=verbose, backend=backend, eval_on=eval_on, codegen=codegen,
-            eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
-    else
-        eltype === nothing || eltype === _eltype(engine) || throw(ArgumentError(
-            "supplied engine has eltype $(_eltype(engine)), but eltype = $eltype was requested. " *
-            "Build a new Engine(prob; eltype = $eltype) or omit `eltype`."))
-        e = engine
-    end
-    warm === nothing ||
-        return _solve_warm(prob, e, warm, guess, check_psd, check_weights; kwargs...)
-    ips = build_solver(prob; engine=e, guess=guess, kwargs...)
-    if _can_seed_covariance_duals(e, guess, kwargs)
+    if e isa Engine && _can_seed_covariance_duals(e, guess, kwargs)
         w = Base.invokelatest(_covariance_dual_seed, e, ips, guess)
         w === nothing || return _restart_with_duals!(e, ips, w...;
             check_psd, check_weights)

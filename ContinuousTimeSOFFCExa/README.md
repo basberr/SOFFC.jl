@@ -54,7 +54,10 @@ Start at [`solve`](src/api.jl) to follow a solve, or see
 | [`reduced/`](src/reduced/) | Implicit midpoint formulation, adjoints, curvature and reduced KKT solver |
 | [`chance/`](src/chance/) | Chance events, terminal regions, outer iterations and full KKT penalties |
 
-[`Engine`](src/engine.jl) and [`build_solver`](src/solver.jl) select the KKT method.
+[`solve`](src/api.jl) and [`build_solver`](src/solver.jl) share `_setup_solver`,
+which selects the KKT method, prepares the [engine](src/engine.jl) and builds
+the MadNLP solver. The iteration limit defaults to 200 for full KKT and 400
+for reduced KKT.
 Both methods support [parameter and boundary updates](src/parameters.jl).
 [`resolve!` and `solve_continuation`](src/resolve.jl) reuse a compatible solver
 across successive solves.
@@ -63,6 +66,11 @@ across successive solves.
 [`caching.jl`](src/caching.jl) manages the disk and session caches.
 [`evaluation.jl`](src/evaluation.jl) evaluates generated coefficients and
 cost weights at a physical state for initialization and diagnostics.
+
+For reduced KKT, [`midpoint.jl`](src/reduced/midpoint.jl) assembles the problem
+and selects the moment grid. [`coefficients.jl`](src/reduced/coefficients.jl)
+generates and caches the midpoint kernels. [`solution.jl`](src/reduced/solution.jl)
+reconstructs physical trajectories and feedback gains from the solver output.
 
 Both formulations separate numerical evaluation ([full oracle](src/full/oracle.jl),
 [reduced oracle](src/reduced/oracle.jl)) from ExaModels registration

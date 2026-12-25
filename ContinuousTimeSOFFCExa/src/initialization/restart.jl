@@ -120,16 +120,19 @@ function _rescale_warm_gains!(x, zl, zu, e, factors)
 end
 warm_state(s::Solution) = warm_state(s.engine)
 
-# `solve(prob; warm = ws)`: the model and solver are built in ws's scales, MadNLP is
-# initialised by a zero-iteration pass, ws's point and multipliers are put in its place,
-# and the solve is a warm `resolve!`, which picks the barrier from the KKT error of that
-# point on `prob` (so a state from a far problem falls back to MadNLP's own restart).
-function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_weights; kwargs...)
-    engine_given = e.cache[] !== nothing
+function _restore_scales!(e::Engine, ws::WarmState)
     e.hasP && !isempty(ws.sP) && set_scales!(e; sP=ws.sP)
     e.hasW && !isempty(ws.sS) && set_scales!(e; sS=ws.sS)
-    kw = (k => v for (k, v) in pairs(kwargs) if k ∉ (:autoscale, :scale_P, :scale_S))
-    ips = build_solver(prob; engine=e, guess=guess, autoscale=false, dual_initialized=true, kw...)
+    e
+end
+
+# Reduced starts are already in solver coordinates. The reduced model builder
+# checks their dimensions when it uses the trajectory to select the moment grid.
+function _restart_warm!(e::ReducedEngine, ips, ws::WarmState; check_psd, check_weights)
+    _restart_with_duals!(e, ips, ws.x, ws.y, ws.zl, ws.zu, ws.mu; check_psd, check_weights)
+end
+
+function _restart_warm!(e::Engine, ips, ws::WarmState; check_psd, check_weights)
     ca = e.cache[]
     n = length(ca.model.meta.x0)
     (length(ws.x) == n && length(ws.y) == length(ips.y) &&
@@ -137,7 +140,7 @@ function _solve_warm(prob, e::Engine, ws::WarmState, guess, check_psd, check_wei
         "this WarmState has $(length(ws.x)) variables and $(length(ws.y)) constraints; the " *
         "problem has $n and $(length(ips.y)) (another horizon N, or another problem)")
     x, zl, zu = ws.x, ws.zl, ws.zu
-    if _covariance(prob)
+    if _covariance(e.prob)
         x, zl, zu = copy(x), copy(zl), copy(zu)
         _rescale_warm_gains!(x, zl, zu, e, _gain_column_scales(scales_S(e), e.nx))
     end

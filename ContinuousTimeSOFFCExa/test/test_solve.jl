@@ -31,6 +31,22 @@
     @test r.ok
 end
 
+@testset "solve and build_solver share KKT defaults and overrides" begin
+    prob = build_det(11)
+    for (method, limit, tolerance) in ((:full_kkt, 200, 1e-6), (:reduced_kkt, 400, 1e-8))
+        engine = Engine(prob; method)
+        for options in ((;), (; max_iter=75, tol=1e-7))
+            direct = build_solver(prob; method, engine, options...)
+            sol = solve(prob; method, engine, options...)
+            @test sol.status == :SOLVE_SUCCEEDED
+            @test sol.engine === engine
+            actual = engine.cache[].solver
+            @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, limit)
+            @test actual.opt.tol == direct.opt.tol == get(options, :tol, tolerance)
+        end
+    end
+end
+
 @testset "resolve!: same engine, moved boundary" begin
     prob = build_soffc(21)
     e = Engine(prob)

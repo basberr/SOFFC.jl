@@ -55,10 +55,15 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, gain_policy=nothing, linear_solver=:auto,
+build_solver(prob::AbstractOptimalControlProblem; kwargs...) =
+    last(_setup_solver(prob, nothing; kwargs...))
+
+# Both entry points construct the same model and solver. Only solve needs the
+# engine afterwards to restore multipliers and assemble the solution.
+function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing, linear_solver=:auto,
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
-    code=nothing, engine=nothing, max_iter=(method === :reduced_kkt ? 400 : 200), tol=nothing,
+    code=nothing, engine=nothing, tol=nothing,
     print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=:auto,
     scale_P::Union{Nothing,Bool}=nothing, scale_S::Union{Nothing,Bool}=nothing,
     guess=nothing, verbose::Bool=false,
@@ -68,13 +73,14 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     sweep_dual_init::Symbol=:auto, _chance=nothing,
     x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
-    common = (; guess, linear_solver, max_iter, tol, print_level, nlp_scaling, autoscale,
+    common = (; guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
               warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess,
               L_guess, L_lb, L_ub)
     if method === :reduced_kkt
         e = _reduced_engine(prob; gain_policy, engine, code, verbose, backend, eval_on,
                             codegen, eltype, use_cache, cache_dir)
-        return _build_reduced_solver(e; common..., use_cache, cache_dir, kwargs...)
+        ips = _build_reduced_solver(e; common..., use_cache, cache_dir, warm, kwargs...)
+        return e, ips
     end
     isnothing(gain_policy) || throw(ArgumentError("gain_policy requires method=:reduced_kkt"))
     method === :full_kkt || throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))
@@ -82,18 +88,27 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     sweep_dual_init in (:auto, :adjoint, :madnlp) ||
         throw(ArgumentError("sweep_dual_init must be :auto, :adjoint or :madnlp"))
     if engine === nothing
-        e = Engine(prob; code=code, verbose=verbose, backend=backend, eval_on=eval_on,
-            codegen=codegen, eltype=eltype, use_cache=use_cache, cache_dir=cache_dir)
+        e = Engine(prob; code, verbose, backend, eval_on, codegen, eltype, use_cache, cache_dir)
     else
         eltype === nothing || eltype === _eltype(engine) || throw(ArgumentError(
             "supplied engine has eltype $(_eltype(engine)), but eltype = $eltype was requested. " *
             "Build a new Engine(prob; eltype = $eltype) or omit `eltype`."))
-        # `prob` is what gets solved: its x0, P0 and parameter values go into the engine
         _check_engine_problem(prob, engine)
-        e = _sync_engine!(engine, prob)
+        e = engine
     end
-    _build_full_solver(prob, e; common..., scale_P, scale_S, structural_restoration,
-                       structural_order, gain_start, sweep_dual_init, _chance, kwargs...)
+    if warm !== nothing
+        # Restore the saved units before writing the boundary and building the model.
+        _restore_scales!(e, warm)
+        common = merge(common, (; autoscale=false))
+        scale_P = scale_S = nothing
+        kwargs = (; dual_initialized=true, kwargs...)
+    end
+    if engine !== nothing || warm !== nothing
+        _sync_engine!(e, prob)
+    end
+    ips = _build_full_solver(prob, e; common..., scale_P, scale_S, structural_restoration,
+                             structural_order, gain_start, sweep_dual_init, _chance, kwargs...)
+    e, ips
 end
 
 """

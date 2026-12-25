@@ -211,6 +211,8 @@ end
 """Solve the reduced model with roundoff-aware filter pruning."""
 optimize(a;kwargs...) = MN.solve!(solver_model(a;kwargs...).solver)
 
+default_tol(T) = T === Float32 ? 1e-4 : 1e-8
+
 function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:auto,hessian=nothing,opts...)
     T = CT._eltype(a.e)
     deterministic = isnothing(a.w)
@@ -270,7 +272,7 @@ function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:aut
         general_chain=!local_midpoint(e),sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
-        tol=T === Float32 ? 1e-4 : 1e-8,acceptable_tol=T === Float32 ? 1e-3 : 1e-10,
+        tol=default_tol(T),acceptable_tol=T === Float32 ? 1e-3 : 1e-10,
         max_iter,print_level=MN.ERROR,opts...)
     settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)),T)
     ips = MN.MadNLPSolver(m;settings...)
