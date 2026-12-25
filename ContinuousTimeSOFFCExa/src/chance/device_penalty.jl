@@ -39,8 +39,7 @@ end
         lagged = length(y) == 2
         w = lagged ? λ/(2a) : zero(λ)
         c = lagged ? y[1]+a : y[1]
-        μ = max(zero(λ),λ+ρ*c)
-        term = μ == 0 ? -λ^2/(2ρ) : c*(λ+ρ*c/2)
+        μ,term = _chance_penalty(λ,ρ,c)
         cost[i] = lagged ? term+w*(y[2]-a^2) : term
         weights = SVector(μ,μ > 0 ? ρ : zero(ρ),w)
         isempty(grad) || jac!(view(grad,:,i),v,weights,p)
@@ -112,10 +111,7 @@ function _device_augmented_callbacks(cb,s,I,J,b)
     # Update coefficients once per outer iteration, including any scaling
     # of the two packed covariance vectors in the NLP.
     function sync!()
-        B = _region_weight(r)
-        v = pack_vech(2B-Diagonal(B))
-        par = s.par[]
-        copyto!(linear,T.([r.g;[v;v].*par[end-2length(v)+1:end]]))
+        copyto!(linear,T.([r.g;_region_covariance_gradient(s)]))
         copyto!(anchor,T.(r.anchor))
         copyto!(W,T.(r.W))
         isempty(s.ids) || copyto!(params,T.(permutedims([s.λ[s.ids] s.anchor[s.ids]])))

@@ -194,6 +194,13 @@ function _full_penalty!(s,x)
     s.outer_cost[] = cost
 end
 
+# Packed off-diagonals contribute twice. Apply the physical scales of P and Σ.
+function _region_covariance_gradient(s)
+    B = _region_weight(s.region)
+    v = pack_vech(2B-Diagonal(B))
+    [v;v] .* s.par[][end-2length(v)+1:end]
+end
+
 function _penalty_derivative!(out,s,x,hessian)
     _full_penalty!(s,x)
     row = offset = 0
@@ -215,11 +222,7 @@ function _penalty_derivative!(out,s,x,hessian)
         if hessian
             out[offset+1:end] .= 2 .* pack_vech(W)
         else
-            # Packed off-diagonal entries change both halves of V.
-            B = _region_weight(s.region)
-            v = pack_vech(2B-Diagonal(B))
-            par = s.par[]
-            out[offset+1:end] .= [_region_gradient(s.region); [v;v].*par[end-2length(v)+1:end]]
+            out[offset+1:end] .= [_region_gradient(s.region); _region_covariance_gradient(s)]
         end
     end
     out

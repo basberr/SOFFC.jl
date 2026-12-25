@@ -24,10 +24,7 @@ function _closed_loop_domain(e::Engine)
     c, nx, M = e.code, e.nx, e.M
     I, J = Int[], Int[]
     jac_structure!(I, J, e)
-    q = zeros(Int, nx, nx)                    # vech position of (i, k)
-    for (n, (r, cc)) in enumerate((r, cc) for cc in 1:nx for r in cc:nx)
-        q[r, cc] = q[cc, r] = n
-    end
+    q = _vech_positions(nx)
     oSr = nx + (e.hasP ? e.npx : 0)
     # G[i, k] is the entry of row (i, k) in column (k, k), halved on the diagonal
     want = Dict{Tuple{Int,Int},Tuple{Int,Int,Int}}()

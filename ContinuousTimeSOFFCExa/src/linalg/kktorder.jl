@@ -35,6 +35,17 @@ struct KKTPairing
     ncon::Int
 end
 
+# On an unsupported layout let the direct solver choose its own ordering.
+function _try_kkt_pairing(e::Engine, layout=nothing)
+    try
+        _kkt_pairing(e, isnothing(layout) ? sweep_layout(e) : layout)
+    catch err
+        err isa InterruptException && rethrow()
+        @debug "no structural pairing: $(sprint(showerror, err))"
+        nothing
+    end
+end
+
 function _kkt_pairing(e::Engine, L::SweepLayout)
     c = e.code
     nx, np, nnode, nrow, nvar, M = e.nx, e.npx, e.nnode, e.nrow, e.nvar, e.M

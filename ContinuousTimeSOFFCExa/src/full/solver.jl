@@ -366,13 +366,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
     if lsym === :ma97 && structural_order && !haskey(kwargs, :ma97_order) &&
        !haskey(kwargs, :kkt_ordering) &&
        (_has_kkt_ordering() && hsl_functional() || _structural_ma97_available())
-        pairing = try
-            _kkt_pairing(e, sweep_layout(e))
-        catch err
-            err isa InterruptException && rethrow()
-            @debug "no structural pairing: $(sprint(showerror, err))"
-            nothing
-        end
+        pairing = _try_kkt_pairing(e)
         if pairing !== nothing
             if _has_kkt_ordering() && _builtin_hsl()
                 use_kkt_ordering = true
@@ -415,13 +409,7 @@ function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_
         end
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
         # one (an unexpected layout) the fallback orders the KKT itself
-        opts[:sweep_pairing] = try
-            _kkt_pairing(e, opts[:sweep_layout])
-        catch err
-            err isa InterruptException && rethrow()
-            @debug "no structural pairing: $(sprint(showerror, err))"
-            nothing
-        end
+        opts[:sweep_pairing] = _try_kkt_pairing(e, opts[:sweep_layout])
         # Leave margin for MadNLP's refinement check on the full KKT system.
         rtol_cap = T === Float64 ? _SWEEP_RTOL : 1e-5
         opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), rtol_cap)

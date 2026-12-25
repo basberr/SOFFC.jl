@@ -123,9 +123,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     cross = L.covariance ? _Coupling{T}[sub(L.rS[b], L.vP[b]) for b in 1:M] : _Coupling{T}[]
 
     # positions of F's entries: F_ik = B[(i,k),(k,k)] (i != k), F_kk = B[(k,k),(k,k)]/2
-    prs = [(r, c) for c in 1:nx for r in c:nx]
-    kidx = zeros(Int, nx, nx)
-    for (i, (r, c)) in enumerate(prs); kidx[r, c] = i; kidx[c, r] = i; end
+    pr, pc, kidx = _vech_indices(nx)
     function fpos(rows, cols)
         P = zeros(Int, nx, nx)
         for k in 1:nx, i in 1:nx
@@ -190,7 +188,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
 
     S = SweepSolver{T}(csc, L, opt, logger, Zv, Zc, Yv, Yc, Iy,
         zy_ptr, zy_pos, parts, cross, zeros(T, L.covariance ? n : 0),
-        first.(prs), last.(prs), tail_p, nothing,
+        pr, pc, tail_p, nothing,
         Ky, Ky_p, nothing, itype, iopt,
         ntuple(_ -> zeros(T, n), 8), zeros(T, length(Iy)),
         nothing, 0, -1, false, false,

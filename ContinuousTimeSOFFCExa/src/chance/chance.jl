@@ -103,11 +103,16 @@ end
 
 # The derivative of the augmented term is the projected multiplier.
 # Use the expanded active branch to avoid subtracting two large squares.
+@inline function _chance_penalty(λ,ρ,c)
+    μ = max(zero(λ),λ+ρ*c)
+    cost = μ == 0 ? -λ^2/(2ρ) : c*(λ+ρ*c/2)
+    μ,cost
+end
+
 function _chance_step!(s,i,c)
     s.c[i] = c
-    λ,ρ = s.λ[i],s.ρ[]
-    μ = s.μ[i] = max(0.,λ+ρ*c)
-    cost = μ == 0 ? -λ^2/(2ρ) : c*(λ+ρ*c/2)
+    μ,cost = _chance_penalty(s.λ[i],s.ρ[],c)
+    s.μ[i] = μ
     μ,cost
 end
 

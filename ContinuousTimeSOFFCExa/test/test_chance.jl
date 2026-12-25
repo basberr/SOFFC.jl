@@ -3,6 +3,14 @@
     mid = ct.Midpoint
     ex = ChanceExperiment
 
+    @testset "Projected multiplier and penalty" begin
+        for T in (Float32, Float64), c in T[-1, -0.5, 0.25]
+            μ, cost = ct._chance_penalty(one(T), T(2), c)
+            @test μ === max(zero(T), one(T) + 2c)
+            @test cost === (μ^2 - one(T)) / 4
+        end
+    end
+
     @testset "Actuator saturation" begin
         @test saturation(.4) ≈ .4 atol=3e-5
         @test 0 < saturation(-10.) < 1e-5

@@ -315,8 +315,7 @@ end
 # (row (a, m), column (l, m)) must be stored, in a few stages.
 function _coupled_pattern_ok(S::SweepSolver)
     L, nx, csc = S.L, S.L.nx, S.csc
-    kidx = zeros(Int, nx, nx)
-    for (i, (r, c)) in enumerate(zip(S.pr, S.pc)); kidx[r, c] = i; kidx[c, r] = i; end
+    kidx = _vech_positions(nx)
     for b in unique([1, max(1, L.M ÷ 2), L.M]),
         (posF, rows, vars) in ((S.parts[1].posF, L.rP[b], L.vP[b]), (S.parts[2].posF, L.rS[b], L.vS[b]))
         for l in 1:nx, a in 1:nx

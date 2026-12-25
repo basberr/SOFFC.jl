@@ -83,6 +83,21 @@ function unpack_P(v::AbstractVector, nx::Int)
     P
 end
 
+# Map both (i,j) and (j,i) to their common packed position.
+_vech_positions(nx::Int) = unpack_P(1:_np(nx), nx)
+
+# The Lyapunov solves also need the inverse map, from packed entry to (row, column).
+function _vech_indices(nx::Int)
+    positions = _vech_positions(nx)
+    rows = Vector{Int}(undef, _np(nx))
+    cols = similar(rows)
+    for c in 1:nx, r in c:nx
+        k = positions[r, c]
+        rows[k], cols[k] = r, c
+    end
+    rows, cols, positions
+end
+
 "Positions of the diagonal entries inside a vech."
 function _diag_vech(nx::Int)
     idx = Vector{Int}(undef, nx)

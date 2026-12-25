@@ -37,12 +37,10 @@ end
 
 function _MomentLyap(nx::Int, M::Int, nw::Int=0)
     np = nx * (nx + 1) ÷ 2
-    prs = [(r, c) for c in 1:nx for r in c:nx]
-    kidx = zeros(Int, nx, nx)
-    for (i, (r, c)) in enumerate(prs); kidx[r, c] = i; kidx[c, r] = i; end
+    pr, pc, kidx = _vech_indices(nx)
     nch = max(1, Threads.nthreads())
     emptyLU = lu!(zeros(0, 0))
-    _MomentLyap(np, nx, first.(prs), last.(prs), kidx,
+    _MomentLyap(np, nx, pr, pc, kidx,
         zeros(nx, nx, 2, M), zeros(nx, nx, 2, M), zeros(nx, nx, 2, M), zeros(2nx * (nx + 2), 2, M),
         zeros(2nx * (nx + 2), 2, M),
         [Int[] for _ in 1:M], [zeros(0, 2np) for _ in 1:M], [zeros(2np, 0) for _ in 1:M],
