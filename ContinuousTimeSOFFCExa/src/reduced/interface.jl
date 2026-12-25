@@ -1,25 +1,7 @@
 # Connect the reduced midpoint solver to the public engine, model, solve, restart
 # and solution APIs.
 
-# The nominal engine owns the deterministic trace. Keep the original stochastic
-# problem on the outer engine so accessors and continuation see the right model.
-struct ReducedEngine{P,E,B}
-    prob::P
-    nominal::E
-    model_backend::B
-    trace_key::NamedTuple  # the stochastic maps are absent from nominal.code
-    gain_policy::Symbol
-    P0::Matrix{Float64}
-    nx::Int
-    nu::Int
-    M::Int
-    nvar::Int
-    ncon::Int
-    cache::Base.RefValue{Any}
-end
-params(e::ReducedEngine) = params(e.nominal)
 _coefficient_key(e::ReducedEngine) = e.trace_key
-_engine_fits(p,e::ReducedEngine) = _same_problem(p,e.prob)
 _weight_node(::ReducedEngine,X,t,h) = ((X[:,t-1]+X[:,t])/2,(t-1.5)*h)
 scales_P(::ReducedEngine) = Float64[]
 scales_S(::ReducedEngine) = Float64[]
@@ -58,25 +40,6 @@ function _reduced_engine(p; gain_policy=nothing, code=nothing, backend=nothing, 
     n = b.nvar + (_covariance(p) && policy === :explicit ? b.nx*b.nu*b.M : 0)
     trace = p isa DetProblem ? b.code.trace_key : compute_trace_key(p)
     ReducedEngine(p,b,backend,trace,policy,Matrix(d.P0),b.nx,b.nu,b.M,n,b.ncon,Ref{Any}(nothing))
-end
-
-function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
-    isnothing(P0) || size(P0)==size(e.P0) || throw(DimensionMismatch("invalid P0"))
-    _update_boundary!(e.nominal,e.prob,x0,nothing)
-    isnothing(P0) || copyto!(e.P0,P0)
-    e
-end
-function update_params!(e::ReducedEngine;kw...)
-    _update_params!(e.nominal,e.nominal.x0c,kw,e.prob)
-    e
-end
-function _sync_engine!(e::ReducedEngine,p)
-    d = p.data
-    # Validate the new state and parameters together before changing either.
-    _check_observation(p,d.x0,0.,_pnum(d))
-    _sync_engine!(e.nominal,p)
-    copyto!(e.P0,d.P0)
-    e
 end
 
 function _reduced_model(e; guess=nothing,x_guess=nothing,u_guess=nothing,tf_guess=nothing,
@@ -162,15 +125,8 @@ function _build_reduced_solver(e; guess=nothing, x_guess=nothing,u_guess=nothing
     ca.solver
 end
 
-function _remember!(e::ReducedEngine,st)
-    e.cache[] = merge(e.cache[],(;last=copy(st.solution)))
-end
 function _check_observation_trajectory(e::ReducedEngine,v)
     _check_observation(e.prob,e.nominal.x0c,0.,_pnum(e.prob.data,params(e)))
-end
-function resolve!(e::ReducedEngine;warm=true,warm_barrier=true,x0=nothing,
-                  check_psd=true,check_weights=true)
-    _resolve!(e;warm,warm_barrier,x0,check_psd,check_weights)
 end
 
 _grid_data(e) = (;params=params(e),x0=copy(e.nominal.x0c),P0=copy(e.P0))
@@ -321,8 +277,6 @@ function _finish(e::ReducedEngine,st,t,check_psd,check_weights)
                              st.iter,t,st,params(e),Σ,L,tr)
     _check_solution(sol,check_psd,check_weights)
 end
-
-_eltype(e::ReducedEngine) = _eltype(e.nominal)
 
 function _solution_feedback(s::Solution{<:ReducedEngine};propagate_covariance::Bool)
     _hasW(s.engine.prob) || throw(ArgumentError("feedback_gain_cov requires a SOFFC solution"))

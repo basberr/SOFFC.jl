@@ -104,7 +104,7 @@ function _check_engine_problem(prob, e::Engine)
 end
 
 "Can `e`'s traced code and layout solve `prob`?  (See `_check_engine_problem`.)"
-_engine_fits(prob, e::Engine) = _same_problem(prob, e.prob)
+_engine_fits(prob, e::Union{Engine,ReducedEngine}) = _same_problem(prob, e.prob)
 function _same_problem(prob, q)
     prob === q && return true
     a, b = prob.data, q.data
@@ -149,5 +149,28 @@ function _sync_engine!(e::Engine, prob)
     d = prob.data
     d.params === nothing || _update_params!(e, d.x0, pairs(d.params))
     update_boundary!(e; x0=d.x0, P0=e.hasP ? d.P0 : nothing)
+    e
+end
+
+# Reduced engines share the nominal parameters and store the initial covariance separately.
+
+params(e::ReducedEngine) = params(e.nominal)
+
+function update_boundary!(e::ReducedEngine; x0=nothing,P0=nothing)
+    isnothing(P0) || size(P0)==size(e.P0) || throw(DimensionMismatch("invalid P0"))
+    _update_boundary!(e.nominal,e.prob,x0,nothing)
+    isnothing(P0) || copyto!(e.P0,P0)
+    e
+end
+function update_params!(e::ReducedEngine;kw...)
+    _update_params!(e.nominal,e.nominal.x0c,kw,e.prob)
+    e
+end
+function _sync_engine!(e::ReducedEngine,p)
+    d = p.data
+    # Validate the new state and parameters together before changing either.
+    _check_observation(p,d.x0,0.,_pnum(d))
+    _sync_engine!(e.nominal,p)
+    copyto!(e.P0,d.P0)
     e
 end

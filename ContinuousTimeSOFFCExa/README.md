@@ -45,13 +45,24 @@ Start at [`solve`](src/api.jl) to follow a solve, or see
 
 | Directory | Contents |
 |---|---|
-| [`symbolic/`](src/symbolic/) | Symbolic traces, derivatives, cost weights and caching |
-| [`full/`](src/full/) | NLP engine, model, oracles, scaling and MadNLP setup |
+| [`src/`](src/) | Shared API, engines, parameters, evaluation, caching, solver options, restarts and results |
+| [`symbolic/`](src/symbolic/) | Symbolic expressions, derivatives, trace keys and kernel generation |
+| [`full/`](src/full/) | Full KKT model, oracles, scaling, domain checks and MadNLP setup |
 | [`sweeps/`](src/sweeps/) | Structured full KKT solver, projected PCG and MadNLP integration |
 | [`linalg/`](src/linalg/) | Shared Lyapunov and block-tridiagonal solvers, KKT layout and ordering |
-| [`initialization/`](src/initialization/) | Initial values, moment and gain recursions, restoration and restarts |
+| [`initialization/`](src/initialization/) | Initial values, moment and gain recursions, restoration and saved warm starts |
 | [`reduced/`](src/reduced/) | Implicit midpoint formulation, adjoints, curvature and reduced KKT solver |
 | [`chance/`](src/chance/) | Chance events, terminal regions, outer iterations and full KKT penalties |
+
+[`Engine`](src/engine.jl) and [`build_solver`](src/solver.jl) select the KKT method.
+Both methods support [parameter and boundary updates](src/parameters.jl).
+[`resolve!` and `solve_continuation`](src/resolve.jl) reuse a compatible solver
+across successive solves.
+
+[`symbolic/build.jl`](src/symbolic/build.jl) generates the node expressions.
+[`caching.jl`](src/caching.jl) manages the disk and session caches.
+[`evaluation.jl`](src/evaluation.jl) evaluates generated coefficients and
+cost weights at a physical state for initialization and diagnostics.
 
 Both formulations separate numerical evaluation ([full oracle](src/full/oracle.jl),
 [reduced oracle](src/reduced/oracle.jl)) from ExaModels registration

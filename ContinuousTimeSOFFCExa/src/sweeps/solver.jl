@@ -249,7 +249,6 @@ function sweep_stats(S::SweepSolver)
         negative_curvature=c.nnegcurv, m_shifts=c.nmreg, m_shift_last=S.dM_last,
         inertia_check=isempty(c.chk) ? nothing : NamedTuple(c.chk), dual_init=c.dual_init)
 end
-_unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
 sweep_stats(e::Engine) = (c = e.cache[];
     c === nothing || c.solver === nothing ? nothing : sweep_stats(_unwrap_ls(c.solver.kkt.linear_solver)))
 sweep_stats(::Any) = nothing          # another linear solver

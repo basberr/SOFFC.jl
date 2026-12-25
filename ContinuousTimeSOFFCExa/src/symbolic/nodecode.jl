@@ -1,6 +1,5 @@
-# =============================================================================
-# nodecode.jl --- the generated-code containers and the symbolic predicates
-# =============================================================================
+# Describe the node layout, stored symbolic expressions and compiled kernels
+# and test their structural sparsity.
 
 """
     NodeLayout
@@ -65,6 +64,43 @@ Base.@kwdef struct NodeLayout
     jcol::Vector{Int32}
     hrow::Vector{Int32}
     hcol::Vector{Int32}
+end
+
+struct TailAST
+    nv::Int
+    nr::Int
+    nin::Int
+    res_expr::Any
+    jac_expr::Any
+    hes_expr::Any
+    jrow::Vector{Int32}
+    jcol::Vector{Int32}
+    hrow::Vector{Int32}
+    hcol::Vector{Int32}
+end
+
+struct ObjectiveAST
+    l_val_expr::Any
+    l_grad_expr::Any
+    l_hexpr::Any
+    l_hrow::Vector{Int32}
+    l_hcol::Vector{Int32}
+    phi_val_expr::Any
+    phi_grad_expr::Any
+    phi_hexpr::Any
+    phi_hrow::Vector{Int32}
+    phi_hcol::Vector{Int32}
+end
+
+"What `build_node_code` produces before compilation, and what is stored on disk."
+struct NodeAST
+    layout::NodeLayout
+    res_expr::Any
+    jac_expr::Any
+    hes_expr::Any
+    tail_ast::Union{Nothing,TailAST}
+    obj_ast::ObjectiveAST
+    times::NamedTuple
 end
 
 """

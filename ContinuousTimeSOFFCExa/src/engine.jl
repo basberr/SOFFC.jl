@@ -1,7 +1,6 @@
-# =============================================================================
-# engine.jl --- the layout: node blocks, tail, clock, sparsity counts, boundary data
-# =============================================================================
-#
+# Construct both KKT engines. The full model uses Engine directly and the
+# reduced model wraps a deterministic Engine for its mean trajectory.
+
 # One NODE BLOCK per stage: stage t holds x, P, u and the lifted helpers at node
 # t+1, and S_t, the cost-to-go at node t (the S row runs backward).  `x_1`, `P_1`
 # and a constant `S_N = Qpsi` are data, not variables.
@@ -64,7 +63,29 @@ struct Engine{T<:AbstractFloat,P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT
     opc::VI
 end
 
+# The nominal engine owns the deterministic trace. Keep the original stochastic
+# problem on the outer engine so accessors and continuation see the right model.
+struct ReducedEngine{P,E,B}
+    prob::P
+    nominal::E
+    model_backend::B
+    trace_key::NamedTuple  # the stochastic maps are absent from nominal.code
+    gain_policy::Symbol
+    P0::Matrix{Float64}
+    nx::Int
+    nu::Int
+    M::Int
+    nvar::Int
+    ncon::Int
+    cache::Base.RefValue{Any}
+end
+
 _eltype(::Engine{T}) where {T} = T
+_eltype(e::ReducedEngine) = _eltype(e.nominal)
+
+# Set in `__init__`; `Engine()` checks it before allowing a device model.
+const _ka_extension_loaded = Ref(false)
+
 _is_metal(backend) = backend !== nothing && nameof(typeof(backend)) === :MetalBackend
 
 function _solver_type(precision,backend)

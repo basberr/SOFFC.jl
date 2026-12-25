@@ -29,27 +29,34 @@ export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
 include("utils.jl")
 include("problems.jl")
 
-# Shared symbolic traces and pointwise evaluation.
+# Symbolic traces, derivatives and code generation.
 include("symbolic/nodecode.jl")
+include("symbolic/codegen.jl")
 include("symbolic/coefficients.jl")
 include("symbolic/weights.jl")
-include("symbolic/caching.jl")
+include("symbolic/trace_key.jl")
 include("symbolic/build.jl")
 include("symbolic/pointwise.jl")
 
-# The reduced mean model also uses Engine and its initial values.
-include("full/engine.jl")
-include("full/parameters.jl")
-include("full/resolve.jl")
+# Shared engine state, numerical evaluation and solver configuration.
+include("caching.jl")
+include("evaluation.jl")
+include("engine.jl")
+include("parameters.jl")
+include("callbacks.jl")
+include("solver.jl")
+include("initialization/values.jl")
+
+# Full KKT model and solver.
 include("full/scaling.jl")
 include("full/oracle.jl")
 include("full/device_domain.jl")
 include("full/domain.jl")
-include("initialization/values.jl")
 include("full/model.jl")
 include("full/solver.jl")
 
 # KKT layout, shared numerical kernels and direct solvers.
+include("linalg/schur.jl")
 include("linalg/layout.jl")
 include("linalg/threading.jl")
 include("linalg/lyapunov.jl")
@@ -80,7 +87,7 @@ include("initialization/restoration.jl")
 include("initialization/restart.jl")
 
 include("api.jl")
-include("continuation.jl")
+include("resolve.jl")
 include("reduced/midpoint.jl")
 include("reduced/interface.jl")
 include("chance/full.jl")

@@ -67,24 +67,6 @@ function _qf_const(prob)
 end
 
 """
-    _qf_at(prob, x, t=prob.data.T, p=prob.data.params) -> Matrix{Float64}
-
-`_qf_sym` evaluated numerically at one state (start values, `complete_guess`).
-"""
-_qf_at(prob, x, t=prob.data.T, p=prob.data.params, code=nothing) =
-    _qf_eval(prob, collect(float.(x)), t, _with_tf(prob.data, p, t), code)
-
-"`_qf_sym` evaluated numerically, with the map arguments `t`, `p` used as given."
-function _qf_eval(prob, xf, t, p, code=nothing)
-    Qf = prob.data.Qf
-    Qf isa AbstractMatrix && !isempty(Qf) && return copy(Qf)
-    out = zeros(length(xf), length(xf))
-    isnothing(code) && (code = _weight_code(prob))
-    code.terminal!(out, xf, t, _point_args(p))
-    out
-end
-
-"""
     gn_weight(r) -> Function
 
 The Gauss-Newton terminal weight for a cost `phi(x) = ||r(x)||^2`, as a `Qf(x)`:
@@ -116,19 +98,3 @@ function _u1(prob, w::_GNWeight, x, t, p)
 end
 _jac_any(r, x::AbstractVector{Num}, rest...) =
     Matrix(Symbolics.jacobian(collect(r(x, rest...)), x))
-# Direct numeric calls to gn_weight outside a solve have no problem trace.
-function _jac_any(r, x, rest...)
-    z = Symbolics.variables(:x, 1:length(x))
-    J = _jac_any(r, z, rest...)
-    out = zeros(size(J))
-    _point_function(J, z)(out, x)
-    out
-end
-
-# A constant boundary is stored in the trace. A variable one is evaluated
-# at the live initial state only to seed the backward sweep.
-function _terminal_S(e, code=nothing)
-    isnothing(e.code.fixed_Qf) || return e.code.fixed_Qf
-    isnothing(code) && (code = _weight_code(e.prob, e.code.trace_key))
-    _qf_at(e.prob, e.x0c, e.prob.data.T, params(e), code)
-end

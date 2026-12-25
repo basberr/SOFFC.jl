@@ -124,45 +124,8 @@ end
 
 _vars(name, n) = n == 0 ? Num[] : Symbolics.variables(name, 1:n)
 
-"""
-    build_node_code(prob; verbose=false, codegen=:rgf, use_cache=true, cache_dir) -> NodeCode
-
-Trace the node-local flow constraints and the objective, and emit their kernels.
-
-The descriptor equations are linear in the lifted variables at fixed state,
-control, time and parameters. Lifting avoids a symbolic solve with the mass
-matrix.
-"""
-function build_node_code(prob::AbstractOptimalControlProblem;
-    verbose::Bool=false, codegen::Symbol=:rgf,
-    eltype::Type{<:AbstractFloat}=Float64,
-    use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR)
-
-    # Every NodeCode carries its provenance, including code traced without a cache.
-    trace_key = compute_trace_key(prob)
-    use_cache || return _build_node_code(prob, trace_key, nothing, verbose, codegen, eltype, cache_dir)
-    key = compute_cache_key(prob, trace_key)
-    lock(_CODE_LOCK) do
-        _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_dir)
-    end
-end
-
-function _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_dir)
-    if key !== nothing
-        hit = get(_SESSION_CODE, (key, codegen, eltype), nothing)
-        if hit !== nothing
-            verbose && (println("  [session hit] reusing compiled node code for ",
-                prob.data.problem_name, " :", kind_of(prob),
-                " (codegen = :", codegen, ", eltype = ", eltype, ")");
-                flush(stdout))
-            return hit
-        end
-        cached_ast = load_cached_node_ast(prob; cache_dir=cache_dir, verbose=verbose, key=key)
-        cached_ast !== nothing &&
-            return _SESSION_CODE[(key, codegen, eltype)] = materialize_node_code(
-                cached_ast, key.trace; codegen=codegen, eltype=eltype)
-    end
-
+# Generate the symbolic node and objective expressions before compilation.
+function _trace_node_ast(prob, verbose)
     d = prob.data
     nx, nu, ny = d.nx, d.nu, d.ny
     np = _np(nx)
@@ -517,10 +480,5 @@ function _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_
         nw2=nwv2, nr2, ntf, npar, cross, liftrows=lift, colsA, colsB, colsG, icC, njg, jgcols, nnode, nflow,
         nPS, ox, oP, oS, ou, oxd, oa, ob, og, ojg, oc, ow, oR, otf, jrow, jcol, hrow, hcol)
     times = (defining=t_def, moments=t_mom, jacobian=t_jac, hessian=t_hess, codegen=t_gen)
-    ast = NodeAST(layout, res_expr, jac_expr, hes_expr, tail_ast, obj_ast, times)
-
-    cd = materialize_node_code(ast, trace_key; codegen=codegen, eltype=eltype)
-    key === nothing && return cd
-    save_cached_node_ast(prob, ast; cache_dir=cache_dir, verbose=verbose, key=key)
-    _SESSION_CODE[(key, codegen, eltype)] = cd
+    NodeAST(layout, res_expr, jac_expr, hes_expr, tail_ast, obj_ast, times)
 end

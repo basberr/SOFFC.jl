@@ -49,3 +49,41 @@ function _cost_weights(l, x, u; control=true, cross=false)
     N = cross ? Symbolics.simplify.(Symbolics.jacobian(Symbolics.gradient(l, x), u) ./ 2) : nothing
     Q, R, N
 end
+
+"""
+    _inv_const(M) -> inv(M + _eps_shift(M)*I)
+
+The inverse of a matrix that is constant along the trajectory (`H*H'`, `R`), for the
+trace.  Numbers are inverted numerically; entries that depend on declared parameters
+stay symbolic and are inverted by LU.  Never Symbolics' default `inv`: it expands
+cofactors, O(n * n!) even when every entry is a number.
+"""
+function _inv_const(M)
+    vals = Symbolics.value.(M)
+    if all(v -> v isa Number, vals)
+        A = Float64.(vals)
+        return Num.(inv(A + _eps_shift(A) * I))
+    end
+    inv(M + _eps_shift(M) * I; laplace=false)
+end
+
+"""
+    _check_posdef_or_warn(M, label) -> M
+
+Warn when a CONSTANT matrix about to be inverted as `inv(M + _eps_shift(M)*I)` is not
+safely positive definite: that inverse never errors, it silently puts ~1e12 / (mean
+eigenvalue) on a missing direction.  Parameter-dependent matrices cannot be checked
+at trace time.
+"""
+function _check_posdef_or_warn(M, label::String)
+    vals = Symbolics.value.(M)
+    all(v -> v isa Number, vals) || return M
+    A = Float64.(vals)
+    lo = eigmin(Symmetric(A))
+    lo <= 1e-8 * max(1.0, maximum(abs, A)) && @warn(
+        "$label is singular or not positive definite (smallest eigenvalue " *
+        "$lo) -- inv($label + $_EPS*tr/n*I) will silently put ~1e12/(tr/n) on the missing " *
+        "direction(s).  Check that every control (for R) / every output (for " *
+        "H*H') is actually penalised / noisy in the cost or model you wrote.")
+    M
+end

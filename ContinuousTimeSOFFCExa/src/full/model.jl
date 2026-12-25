@@ -8,29 +8,15 @@
 # `eval_on = :device`, on host threads otherwise; `adapt` is true only when a
 # device model is evaluated on the host.
 
-# Set in `__init__`; `Engine()` checks it before allowing a device model.
-const _ka_extension_loaded = Ref(false)
-
 # ExaModels and MadNLP specialize on the types of their callbacks. Erase
 # only the CPU engine type, dispatching once per bulk operation. Each model
 # has its own scratch space, just like Engine.objbuf and Engine.ohbuf.
-const _OracleView{T} = SubArray{T,1,Vector{T},Tuple{UnitRange{Int}},true}
 struct _CPUOracleContext{T}
     engine::Engine
     inside::Union{Nothing,Function}
     value::Base.RefValue{T}
     views::NTuple{3,Base.RefValue{_OracleView{T}}}
 end
-
-# Vectors already travel by reference. Passing an inline SubArray through
-# dynamic dispatch would box it. Stage its descriptor in a reusable slot.
-_cpu_arg(slot, a) = a
-function _cpu_arg(slot::Base.RefValue{V}, a::V) where V
-    slot[] = a
-    slot
-end
-_cpu_unwrap(a) = a
-_cpu_unwrap(a::Base.RefValue) = a[]
 
 function _cpu_eval!(f::F, e::Engine, out, x, y) where F
     if y === nothing
