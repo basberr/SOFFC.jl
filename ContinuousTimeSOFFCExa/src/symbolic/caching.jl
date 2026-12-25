@@ -52,7 +52,7 @@ end
 # The source files that shape the AST.  Their code (not comments or docstrings)
 # is part of the cache key, so editing the generator invalidates old traces.
 # Files that only consume the AST are left out.
-const _GENERATOR_FILES = ("build.jl", "utils.jl", "weights.jl", "problems.jl",
+const _GENERATOR_FILES = ("build.jl", "../utils.jl", "weights.jl", "../problems.jl",
                           "nodecode.jl", "coefficients.jl", "caching.jl")
 
 # Drop line numbers and docstrings, so only code changes change the fingerprint.

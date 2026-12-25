@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_madnlp.jl --- MadNLP internals specialised for :sweeps
+# sweeps/madnlp.jl --- MadNLP internals specialised for :sweeps
 # =============================================================================
 #
 # Methods of MadNLP's own (internal) `mul!` (K x, threaded) and `regularize_diagonal!`

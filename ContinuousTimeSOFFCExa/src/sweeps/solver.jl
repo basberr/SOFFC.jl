@@ -52,7 +52,7 @@ function sweep_layout(e::Engine)
     vT = e.otail == 0 ? (1:0) : e.otail .+ (1:np)
     rT = e.otail == 0 ? (1:0) : nvar + e.rtail .+ (1:np)
     # noise_order = 1 with a state-dependent H: W̃ = E[H H']^-1 is lifted and its rows read
-    # P + Σ, so W joins z (the third part of each stage block, sweeps_coupled.jl).  Its rows
+    # P + Σ, so W joins z (the third part of each stage block, sweeps/coupled.jl).  Its rows
     # come after the lifted and C rows among the defining rows, before R's.
     nw = _noise1(e.prob) && e.hasW ? c.nw2 : 0
     oWr = c.nflow - c.nr2 - c.nw2
@@ -235,7 +235,7 @@ MadNLP linear solver for the SOFFC/SOOC KKT systems: P and S eliminated by
 Lyapunov sweeps, projected PCG on the exact matrix (a factorisation with a dual
 regularisation goes to the direct fallback), and `sweep_inner` on the
 deterministic-size block (`:blocktridiag` by default).
-`linear_solver = :sweeps`; see the header of `sweeps.jl`.
+`linear_solver = :sweeps`; see the header of `sweeps/solver.jl`.
 """
 mutable struct SweepSolver{T<:LinearAlgebra.BlasReal} <: MadNLP.AbstractLinearSolver{T}
     csc::SparseMatrixCSC{T,Int32}

@@ -155,7 +155,7 @@ are solved from their own rows along the guess.  MadNLP's default push off the b
 (1e-2) moves controls that sit at a bound and breaks those rows again; from a solution,
 `warm_start = true` keeps the start.  `linear_solver = :sweeps` takes the
 P <- Σ coupling of each stage by Woodbury, and a lifted W (H depending on x: W's rows
-read P + Σ) as a third part of the stage by a Schur complement (sweeps_coupled.jl);
+read P + Σ) as a third part of the stage by a Schur complement (sweeps/coupled.jl);
 the structural restoration re-solves P, Σ and W together by Newton on their own rows
 (x, u and the gains kept).
 

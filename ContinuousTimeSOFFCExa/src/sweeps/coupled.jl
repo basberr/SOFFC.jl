@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_coupled.jl --- :sweeps under first-order multiplicative noise (noise_order = 1)
+# sweeps/coupled.jl --- :sweeps under first-order multiplicative noise (noise_order = 1)
 # =============================================================================
 #
 # With noise_order = 1 the P rows of stage b also read Σ_b (the term

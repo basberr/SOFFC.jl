@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_inner_def.jl --- block-triangular defining-row elimination for Level 1
+# linalg/blocktridiag_def.jl --- block-triangular defining-row elimination for Level 1
 # =============================================================================
 #
 # When a stage interior I_b contains n_w > 0 defining equality rows (descriptor

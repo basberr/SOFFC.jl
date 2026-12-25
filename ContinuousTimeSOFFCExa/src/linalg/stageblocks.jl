@@ -1,6 +1,6 @@
 # =============================================================================
 # stageblocks.jl --- the stage-block algebra shared by the coupled sweeps
-# (sweeps_coupled.jl), the moment Newton (momentblocks.jl) and the gain recursion
+# (sweeps/coupled.jl), the moment Newton (momentblocks.jl) and the gain recursion
 # (gainstart.jl)
 # =============================================================================
 #
@@ -19,7 +19,7 @@
 # The three users store D0 differently (the sweeps on K's own entries and Schur forms,
 # the moment Newton on dense stage blocks), so what is shared is the algebra: the
 # Lyapunov operator's entries, from which both read E, and the Woodbury steps.  The
-# Lyapunov solves themselves are `_lyap!` (sweeps_lyap.jl), whose small Schur-block inverses
+# Lyapunov solves themselves are `_lyap!` (linalg/lyapunov.jl), whose small Schur-block inverses
 # are orientation-specific: a user that solves both ways keeps both (`_small_invs!`
 # with transposed = false and true).
 # =============================================================================

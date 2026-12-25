@@ -139,7 +139,7 @@ end
     @test sr.objective ≈ s1.objective rtol=1e-7
     @test restoration_stats(e1).gain_start.converged
     # a lifted W (H depending on x) reads P and Σ: :sweeps takes it as a third part of
-    # each stage block, by a Schur complement on W (sweeps_coupled.jl)
+    # each stage block, by a Schur complement on W (sweeps/coupled.jl)
     s2 = solve(p1; engine=e1, guess=s0, linear_solver=:sweeps, tol=1e-9, print_level=MadNLP.ERROR)
     @test s2.status == :SOLVE_SUCCEEDED
     @test s2.objective ≈ s1.objective rtol=1e-7
@@ -164,7 +164,7 @@ end
     @test norm(yw[Sw.Zc] - Jw' \ dw[Sw.Zv]) <= 1e-12 * norm(yw[Sw.Zc])
 
     # constant H: :sweeps, the P <- Σ coupling (and G's x-dependence in the P block)
-    # taken by Woodbury per stage (sweeps_coupled.jl)
+    # taken by Woodbury per stage (sweeps/coupled.jl)
     pc = mk(Gm, Hc, 1)
     ec = Engine(pc)
     @test ec.code.nw2 == 0

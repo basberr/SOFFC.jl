@@ -1,4 +1,4 @@
-# linear_solver = :sweeps (src/sweeps*.jl): P and S eliminated by Lyapunov sweeps,
+# linear_solver = :sweeps (src/sweeps/): P and S eliminated by Lyapunov sweeps,
 # projected PCG on the exact KKT.  The Newton steps are exact, so with MadNLP's own
 # regularisation rule (`sweep_reduced_regularization = false`) the iterates must be
 # those of a direct solver: same iteration count, same objective to rounding.  The

@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_factor.jl --- the :sweeps factorisation
+# sweeps/factor.jl --- the :sweeps factorisation
 # =============================================================================
 #
 # `MadNLP.factorize!` for a SweepSolver: the Schur forms of the 2M Lyapunov blocks
@@ -75,7 +75,7 @@ function _check_lyapunov!(S::SweepSolver)
     worst = 0.0
     for b in unique([1, max(1, M ÷ 2), M])
         # noise_order = 1: the P block may carry more than the Lyapunov operator, which
-        # the Woodbury terms take (sweeps_coupled.jl)
+        # the Woodbury terms take (sweeps/coupled.jl)
         (isempty(L.vP) || L.coupled) || (worst = max(worst, _lyap_deviation(S, L.rP[b], L.vP[b], S.parts[1].posF, b)))
         isempty(L.vS) || (worst = max(worst, _lyap_deviation(S, L.rS[b], L.vS[b], S.parts[2].posF, b)))
     end

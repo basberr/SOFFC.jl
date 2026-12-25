@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_pcg.jl --- projected PCG
+# sweeps/pcg.jl --- projected PCG
 # =============================================================================
 #
 # CG in the null space of the exact Jacobian, M doing the projection (Gould, Hribar and

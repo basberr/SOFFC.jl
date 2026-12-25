@@ -5,7 +5,7 @@
 # The moment Newton re-solves P and Σ per stage (momentnewton.jl), each pass a forward
 # sweep through the stage Jacobians D_b (rows [P; Σ] x variables [P; Σ]).  A dense LU of
 # D_b is O((2 np)^3), np = nx(nx+1)/2.  D_b has the structure that :sweeps' coupled mode
-# exploits (sweeps_coupled.jl): Lyapunov blocks for P and Σ, the cross block Σ <- P, and
+# exploits (sweeps/coupled.jl): Lyapunov blocks for P and Σ, the cross block Σ <- P, and
 # a correction E with few nonzero rows (the noise the feedback causes).  So D_b is
 # factored as two real Schur forms (O(nx^3)) plus Woodbury on E's r rows, and a solve is
 # two Lyapunov solves, the cross product and O(r np).  A stage where E has more than np

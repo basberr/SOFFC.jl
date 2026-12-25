@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_solve.jl --- the J_zz solves, M^-1 and the solve
+# sweeps/solve.jl --- the J_zz solves, M^-1 and the solve
 # =============================================================================
 #
 # The sweeps through one part of J_zz (`_sweep!`, `_sweep_t!`), the two parts together

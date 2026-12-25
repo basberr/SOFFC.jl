@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_lyap.jl --- one Lyapunov block
+# linalg/lyapunov.jl --- one Lyapunov block
 # =============================================================================
 #
 # X -> F X + X F' and its transpose, solved on the real Schur form F = Z T Z':

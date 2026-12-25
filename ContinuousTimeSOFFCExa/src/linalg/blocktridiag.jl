@@ -1,5 +1,5 @@
 # =============================================================================
-# sweeps_inner.jl --- pure-Julia 2-level block-tridiagonal LBL' solver for K_y
+# linalg/blocktridiag.jl --- pure-Julia 2-level block-tridiagonal LBL' solver for K_y
 # =============================================================================
 #
 # Replaces MUMPS/MA27 on the deterministic-size KKT matrix K_y inside :sweeps
