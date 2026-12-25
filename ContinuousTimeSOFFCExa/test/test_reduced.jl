@@ -45,7 +45,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         old = Base.structdiff(mp.coefficient_expr(p,true),(;openloop=nothing))
         mktempdir() do cache_dir
             ct.save_cached_node_ast(p,(old,mp.terminal_expr(p));key,cache_dir)
-            delete!(mp.traces,key)
+            delete!(mp.traces, (key, Float64))
             # Independent engines share compiled kernels even on a concurrent miss.
             tasks = [Threads.@spawn mp.problem(p;cache_dir,exact=false) for _ in 1:2]
             disk,session = fetch.(tasks)
@@ -59,6 +59,26 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
             @test !isnothing(exact.k.contract)
             @test isnothing(mp.problem(p;cache_dir,exact=false).k.contract)
             @test mp.problem(build_sooc(21);use_cache=false).k.openloop
+        end
+    end
+    @testset "Clear midpoint kernels by whole problem name" begin
+        mp = ct.Midpoint
+        named(name) = SOFFCProblem(plant_data(11; problem_name=name), f_plant, G_plant,
+            g_plant, H_plant, ell_plant, phi_plant; mass_matrix=M_plant)
+        first_problem, other = named("cache_plant"), named("cache_plant_other")
+        key(prob) = merge(ct.compute_cache_key(prob), (; midpoint=mp.trace_version, lifted=true, exact=false))
+        mktempdir() do cache_dir
+            for prob in (first_problem, other)
+                mp.problem(prob; cache_dir, exact=false)
+                @test haskey(mp.traces, (key(prob), Float64))
+            end
+            redirect_stdout(devnull) do
+                ct.clear_cache!(first_problem.data.problem_name; cache_dir)
+            end
+            @test !haskey(mp.traces, (key(first_problem), Float64))
+            @test haskey(mp.traces, (key(other), Float64))
+            @test !isfile(ct.cache_filepath(first_problem, key(first_problem); cache_dir))
+            @test isfile(ct.cache_filepath(other, key(other); cache_dir))
         end
     end
     @testset "A matching nominal model can have different diffusion" begin

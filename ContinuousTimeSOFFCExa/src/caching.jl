@@ -205,9 +205,10 @@ function clear_cache!(problem_name::Union{Nothing,String}=nothing; cache_dir::St
         filter!(kv -> problem_name !== nothing && first(kv).problem_name != problem_name, _POINT_CODE)
     end
     lock(_CODE_LOCK) do
-        keep(key) = problem_name !== nothing && key.problem_name != problem_name
-        filter!(kv -> keep(first(kv)), Midpoint.traces)
-        filter!(kv -> keep(first(first(kv))), _SESSION_CODE)
+        # Both session caches key compiled kernels by (trace key, options...).
+        keep(entry) = problem_name !== nothing && first(entry.first).problem_name != problem_name
+        filter!(keep, Midpoint.traces)
+        filter!(keep, _SESSION_CODE)
         isdir(cache_dir) || return
         for f in readdir(cache_dir)
             _is_cache_file(f, problem_name) || continue
