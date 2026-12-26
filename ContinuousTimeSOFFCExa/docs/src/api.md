@@ -68,6 +68,7 @@ Engine
 build_node_code
 build_model
 build_solver
+can_resolve
 resolve!
 restoration_stats
 ```
@@ -78,16 +79,22 @@ restoration_stats
 for kinds that do not carry them, so generic code can test `isempty` rather than
 branch on the kind.
 
-`sol.stats` is MadNLP's own result object; `sol.stats.multipliers` are the
-Lagrange multipliers, which are a different object from `S`.
+`sol.stats` is MadNLP's own result object. Its `multipliers` field holds
+the Lagrange multipliers, which are a different object from `S`.
+Use the module prefix `ContinuousTimeSOFFCExa.` for `can_resolve`,
+`is_solved`, `solver_stats`, `feedback_gains` and `kalman_gains`.
 
 ```@docs
 Solution
+is_solved
+solver_stats
 states
 controls
 psdstates_cov
 psdstates_cost
 feedback_gain_cov
+feedback_gains
+kalman_gains
 final_time
 times
 nominal_grid

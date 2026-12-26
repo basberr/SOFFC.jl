@@ -1,7 +1,11 @@
+# Eliminate feedback gains for :covariance. With first-order noise, iterate the
+# policy and differentiate its optimized cost.
+
 # Unbounded feedback. Freeze the multiplicative noise and its shadow
 # prices, then solve the ordinary pair of continuous Riccati equations.
 function policy_storage(w,e,k)
     k.noise || return nothing
+    T = CT._eltype(e)
     r = w.r
     stages = [policy_stage(r.nodes[a].c,k) for a in r.grid.edge[1:end-1]]
     # Nominal data are frozen per control interval. Effective noise and
@@ -16,23 +20,26 @@ function policy_storage(w,e,k)
         end
     end
     steps = [policy_step(r.nodes[j].c) for j in eachindex(r.nodes)]
-    scratch = [(zeros(k.nv),zeros(e.nu,e.nu)) for _ in w.chunk]
-    (;stages,steps,scratch,terminal=zeros(e.nx,e.nx),
-        correction=zeros(length(steps)),errors=zeros(length(steps)),stats=Ref((0,0.)))
+    scratch = [(zeros(T,k.nv),zeros(T,e.nu,e.nu)) for _ in w.chunk]
+    (;stages,steps,scratch,terminal=zeros(T,e.nx,e.nx),
+        correction=zeros(T,length(steps)),errors=zeros(T,length(steps)),stats=Ref((0,0.)))
 end
 
 function policy_shifts(c)
+    T = eltype(c.B)
     n,m = size(c.B)
     ny = size(c.C,1)
-    (zeros(n,n),zeros(ny,ny),zeros(n,n),zeros(m,m),zeros(n,m))
+    (zeros(T,n,n),zeros(T,ny,ny),zeros(T,n,n),zeros(T,m,m),zeros(T,n,m))
 end
 
 function policy_step(c)
+    T = eltype(c.B)
     n,m = size(c.B)
-    (;delta=policy_shifts(c),target=policy_shifts(c),fac=zeros(m,m),K=zeros(m,n))
+    (;delta=policy_shifts(c),target=policy_shifts(c),fac=zeros(T,m,m),K=zeros(T,m,n))
 end
 
 function policy_stage(c,k)
+    T = eltype(c.B)
     n,m = size(c.B)
     ny = size(c.C,1)
     maps = noise_storage(c,k)
@@ -45,7 +52,7 @@ function policy_stage(c,k)
         if active(offset+j) || active(offset+nw+j)]
     sensors = [j for j in eachindex(maps.hx) if active(offset+2nw+j)]
     (;maps,channels,sensors,base=policy_shifts(c),
-        T=zeros(n,n),U=zeros(n,m),X=zeros(n,m),price=zeros(ny,ny),sensor=zeros(ny,n))
+        T=zeros(T,n,n),U=zeros(T,n,m),X=zeros(T,n,m),price=zeros(T,ny,ny),sensor=zeros(T,ny,n))
 end
 
 function policy_setup!(policy,w,k,e,x)
@@ -84,8 +91,8 @@ function policy_update!(node,s,step,h,work)
     mul!(c.L,c.BR,c.B')
     # Complete the square with Z = R⁻¹ Ncᵀ stored in step.K.
     ldiv!(F,transpose!(step.K,c.N))
-    mul!(copyto!(c.Ac,c.A),c.B,step.K,-1.,1.)
-    mul!(copyto!(c.Qc,c.Q),c.N,step.K,-1.,1.)
+    mul!(copyto!(c.Ac,c.A),c.B,step.K,-1,1)
+    mul!(copyto!(c.Qc,c.Q),c.N,step.K,-1,1)
     refresh_flow!(node.fp,h,c.A,c.D,c.V)
     refresh_flow!(node.fs,h,c.Ac',c.L,c.Qc)
 end
@@ -108,11 +115,11 @@ function noise_moments!(s,j,hasx,hasu,q,r)
     gx,gu = s.maps.gx[j],s.maps.gu[j]
     if hasx
         mul!(s.T,gx,q)
-        hasu && mul!(s.T,gu,s.X',1.,1.)
+        hasu && mul!(s.T,gu,s.X',1,1)
     end
     if hasu
         mul!(s.U,gu,r)
-        hasx && mul!(s.U,gx,s.X,1.,1.)
+        hasx && mul!(s.U,gx,s.X,1,1)
     end
     gx,gu
 end
@@ -124,36 +131,36 @@ function policy_target!(s, step, c, work, h)
     # ΓQ/h, X/h and ΓR/h are the state, state-control and control
     # covariance blocks. ΓW/h and ΓY/h value the two noise sources.
     ΓR, ΓY = work.blocks[8], s.price
-    mul!(ΓR, mul!(work.BT, c.BR', ΓDu), c.BR, -1., 0.)
+    mul!(ΓR, mul!(work.BT, c.BR', ΓDu), c.BR, -1, 0)
     mul!(work.BT, c.B', work.crossA)
-    mul!(work.BT, c.N', work.crossQ, 1., 1.)
+    mul!(work.BT, c.N', work.crossQ, 1, 1)
     ldiv!(Cholesky(step.fac, 'U', 0), work.BT)
-    mul!(X, work.crossQ, K', -1., 0.)
+    mul!(X, work.crossQ, K', -1, 0)
     X .-= work.BT'
     X .*= 0.5
-    mul!(ΓR, work.BT, K', 1., 1.)
+    mul!(ΓR, work.BT, K', 1, 1)
     sym!(ΓR)
-    mul!(ΓY, mul!(work.blocks[5], c.WC, ΓD), c.WC', -1., 0.)
+    mul!(ΓY, mul!(work.blocks[5], c.WC, ΓD), c.WC', -1, 0)
     # With F = [Gx Gu], add F Cov Fᵀ to ΔW and Fᵀ ΓW F / h to the
     # joint cost weight. Both updates divide by h in the final loop.
     foreach(D->fill!(D, 0.), step.target)
     for (j, hasx, hasu) in s.channels
         gx, gu = noise_moments!(s, j, hasx, hasu, ΓQ, ΓR)
         if hasx
-            mul!(ΔW, T, gx', 1., 1.)
-            mul!(ΔQ, gx', mul!(T, ΓW, gx), 1., 1.)
+            mul!(ΔW, T, gx', 1, 1)
+            mul!(ΔQ, gx', mul!(T, ΓW, gx), 1, 1)
         end
         if hasu
-            mul!(ΔW, U, gu', 1., 1.)
+            mul!(ΔW, U, gu', 1, 1)
             mul!(U, ΓW, gu)
-            mul!(ΔR, gu', U, 1., 1.)
-            hasx && mul!(ΔNc, gx', U, 1., 1.)
+            mul!(ΔR, gu', U, 1, 1)
+            hasx && mul!(ΔNc, gx', U, 1, 1)
         end
     end
     for j in s.sensors
         hx = s.maps.hx[j]
-        mul!(ΔY, mul!(s.sensor, hx, ΓQ), hx', 1., 1.)
-        mul!(ΔQ, hx', mul!(s.sensor, ΓY, hx), 1., 1.)
+        mul!(ΔY, mul!(s.sensor, hx, ΓQ), hx', 1, 1)
+        mul!(ΔQ, hx', mul!(s.sensor, ΓY, hx), 1, 1)
     end
     for D in step.target
         D ./= h
@@ -167,22 +174,22 @@ function policy_pullback!(out, Hu, s, step, k, c, z, work, h)
     ΓA, ΓD, ΓW, ΓDu, ΓQ = work.adj
     b, ΓY = work.blocks, s.price
     copyto!(b[2], ΓA)
-    mul!(b[3], ΓDu, c.BR, 2., 0.)
-    mul!(b[3], work.crossA, step.K', -1., 1.)
-    mul!(b[4], ΓW, c.G, 2., 0.)
-    mul!(b[5], c.WC, ΓD, 2., 0.)
-    mul!(b[6], ΓY, c.H, 2., 0.)
+    mul!(b[3], ΓDu, c.BR, 2, 0)
+    mul!(b[3], work.crossA, step.K', -1, 1)
+    mul!(b[4], ΓW, c.G, 2, 0)
+    mul!(b[5], c.WC, ΓD, 2, 0)
+    mul!(b[6], ΓY, c.H, 2, 0)
     copyto!(b[7], ΓQ)
     k.cross && (b[9] .= 2 .* s.X)
     o = s.maps.offset
     nw = length(s.maps.gx)
     for (j, hasx, hasu) in s.channels
         noise_moments!(s, j, hasx, hasu, ΓQ, b[8])
-        hasx && mul!(b[o+j], ΓW, s.T, 2/h, 0.)
-        hasu && mul!(b[o+nw+j], ΓW, s.U, 2/h, 0.)
+        hasx && mul!(b[o+j], ΓW, s.T, 2/h, 0)
+        hasu && mul!(b[o+nw+j], ΓW, s.U, 2/h, 0)
     end
     for j in s.sensors
-        mul!(b[o+2nw+j], ΓY, mul!(s.sensor, s.maps.hx[j], ΓQ), 2/h, 0.)
+        mul!(b[o+2nw+j], ΓY, mul!(s.sensor, s.maps.hx[j], ΓQ), 2/h, 0)
     end
     cov_pullback!(out, k, c, z, s.maps, work, s.channels)
     control_curvature!(Hu, work, k, c, z)
@@ -195,7 +202,7 @@ function policy_solve!(policy,w,e,k,v,Hu)
         val = try
             policy_iterate!(policy,w,e,k,v,Hu)
         catch err
-            err isa Union{SingularException,PosDefException} || rethrow()
+            err isa MomentFailure || rethrow()
             Inf
         end
         isfinite(val) && return val
@@ -246,7 +253,7 @@ end
 function policy_iterate!(policy,w,e,k,v,Hu)
     r = w.r
     policy_setup!(policy,w,k,e,v) || return Inf
-    tol = 1e-10
+    tol = max(1e-10,32eps(CT._eltype(e)))
     for iter in 1:80
         policy_flows!(policy,w) || return Inf
         value = propagate!(w)

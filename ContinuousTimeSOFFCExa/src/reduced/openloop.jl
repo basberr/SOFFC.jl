@@ -1,5 +1,6 @@
-# The open-loop covariance follows the filter graph with D = 0. No inverse
-# control weight, observations or backward regulator are needed.
+# Propagate the SOOC covariance and compute its cost and adjoint without
+# observations or feedback.
+
 openloop_running(c,P0,P1) = (dot(c.Q,P0)+dot(c.Q,P1))/2
 
 # The upper right block of r(Θ) vanishes. Its top left block is U
@@ -28,7 +29,7 @@ end
 
 function openloop_integral(c,P0,h,m)
     n = size(P0,1)
-    f,fac = flow_storage(n),lu_storage(n)
+    f,fac = flow_storage(n,eltype(c.A)),lu_storage(n,eltype(c.A))
     refresh_flow!(f,h/m,c.A,c.D,c.V)
     openloop_factor!(fac,f.E)
     X,Y = copy(P0),similar(P0)
@@ -74,7 +75,7 @@ function openloop_weights!(work,w,steps)
     jm,ja,_,jg,_,_,jq = work.blocks
     fill!(jm,0.)
     mass_pullback!(work,c.fac,copyto!(ja,ΓA),c.A)
-    mul!(jg,sym!(ΓW),c.G,2.,0.)
+    mul!(jg,sym!(ΓW),c.G,2,0)
     mass_pullback!(work,c.fac,jg,c.G)
     copyto!(jq,ΓQ)
     nothing

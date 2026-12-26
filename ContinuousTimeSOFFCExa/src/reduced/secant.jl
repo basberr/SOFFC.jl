@@ -1,3 +1,6 @@
+# Configure the reduced MadNLP solver and manage SR1 curvature updates, iterative
+# refinement and restarts.
+
 module RoundoffFilter
 import MadNLP as MN
 struct Guard <: MN.AbstractUserCallback
@@ -9,7 +12,7 @@ Guard() = Guard(nothing)
 function prune!(entries,phi,tol)
     isfinite(phi) || return 0
     before = length(entries)
-    band = 64eps(Float64)*max(1.,abs(phi))
+    band = 64eps(typeof(phi))*max(1.,abs(phi))
     filter!(entries) do (theta,f)
         !(theta <= tol && abs(f-phi) <= band)
     end
@@ -41,7 +44,7 @@ function (guard::Guard)(s,::MN.UserCallbackRegular)
         isdefined(MN,:get_filter) && isdefined(MN,:get_varphi) &&
             applicable(MN.get_filter,s) && applicable(MN.get_varphi,s) || return true
         entries = MN.get_filter(s)
-        if entries isa Vector{Tuple{Float64,Float64}}
+        if entries isa Vector{Tuple{typeof(tol),typeof(tol)}}
             prune!(entries,MN.get_varphi(s),tol)
         end
     end
@@ -49,29 +52,34 @@ function (guard::Guard)(s,::MN.UserCallbackRegular)
 end
 end
 
+include("device.jl")
+
 Base.@kwdef mutable struct Options <: MN.AbstractOptions
     sweep_layout::Union{Nothing,CT.SweepLayout} = nothing
+    kkt_backend::Any = nothing
     general_chain::Bool = false
     reduced_nvar::Int = 0
     sr1_memory::Int = 6
 end
 
-mutable struct Solver <: MN.AbstractLinearSolver{Float64}
-    base::MN.AbstractLinearSolver{Float64}
+mutable struct Solver{T,UView} <: MN.AbstractLinearSolver{T}
+    base::MN.AbstractLinearSolver{T}
     dim::Int
-    U::typeof(view(zeros(0,0),:,1:0))
+    U::UView
     active::Int  # Rank factored for the current base matrix.
-    Z::Matrix{Float64}
-    W::typeof(lu_storage(1))
-    tmp::Vector{Float64}
-    newton::Union{Nothing,NewtonKrylov}
+    Z::Matrix{T}
+    W::LU{T,Matrix{T},Vector{LinearAlgebra.BlasInt}}
+    tmp::Vector{T}
+    newton::Union{Nothing,NewtonKrylov{T}}
     reset_sr1!::Union{Nothing,Function}
 end
-Solver(base,dim,n) = Solver(base,dim,view(zeros(n,0),:,1:0),0,
-    zeros(dim,0),lu_storage(0),Float64[],nothing,nothing)
+Solver(base::MN.AbstractLinearSolver{T},dim,n) where T = Solver(base,dim,view(zeros(T,n,0),:,1:0),0,
+    zeros(T,dim,0),lu_storage(0,T),T[],nothing,nothing)
 
 function Solver(csc;opt,logger=MN.MadNLPLogger())
-    base = if isnothing(opt.sweep_layout)
+    base = if !isnothing(opt.kkt_backend)
+        DeviceSolver(csc,opt.kkt_backend,opt.reduced_nvar,logger)
+    elseif isnothing(opt.sweep_layout)
         CT._make_linear_solver(MN.MumpsSolver,csc;opt=MN.default_options(MN.MumpsSolver),logger)
     elseif opt.general_chain
         ChainSolver(csc,opt.sweep_layout,max(1,opt.sr1_memory))
@@ -85,7 +93,7 @@ if isdefined(MN,:create_linear_solver)
 end
 MN.default_options(::Type{Solver}) = Options()
 MN.input_type(::Type{Solver}) = :csc
-MN.is_supported(::Type{Solver}, ::Type{Float64}) = true
+MN.is_supported(::Type{Solver}, ::Type{T}) where {T<:Union{Float32,Float64}} = true
 MN.inertia(B::Solver) = MN.inertia(B.base)
 MN.is_inertia(::Solver) = true
 MN.improve!(::Solver) = false
@@ -104,7 +112,7 @@ function solve_updates!(base,Z,U)
     end
 end
 
-function MN.factorize!(B::Solver)
+function MN.factorize!(B::Solver{T}) where T
     B.active = 0
     MN.factorize!(B.base)
     n,m = size(B.U)
@@ -117,7 +125,7 @@ function MN.factorize!(B::Solver)
     # Let MadNLP correct an indefinite base before applying Woodbury.
     m > 0 && MN.inertia(B.base) == (n,0,B.dim-n) || return
     if size(B.Z,2) < m
-        B.Z = Matrix{Float64}(undef,B.dim,m)
+        B.Z = Matrix{T}(undef,B.dim,m)
         resize!(B.tmp,m)
     end
     Z = view(B.Z,:,1:m)
@@ -126,7 +134,7 @@ function MN.factorize!(B::Solver)
     solve_updates!(B.base,Z,B.U)
     # A residual check can replace the chain factorization with a sparse one.
     MN.inertia(B.base) == (n,0,B.dim-n) || return
-    size(B.W,1) == m || (B.W = lu_storage(m))
+    size(B.W,1) == m || (B.W = lu_storage(m,T))
     W = B.W.factors
     mul!(W,B.U',view(Z,1:n,:))
     for j in 1:m
@@ -136,7 +144,7 @@ function MN.factorize!(B::Solver)
     B.active = m
     nothing
 end
-function MN.solve_linear_system!(B::Solver,x::AbstractVector{Float64})
+function MN.solve_linear_system!(B::Solver{T},x::AbstractVector{T}) where T
     base_solve!(B.base,x)
     nk = B.newton
     if nk !== nothing && nk.active
@@ -155,7 +163,7 @@ function MN.solve_linear_system!(B::Solver,x::AbstractVector{Float64})
         rhs = view(B.tmp,1:m)
         mul!(rhs,B.U',view(x,1:n))
         ldiv!(B.W,rhs)
-        mul!(x,view(B.Z,:,1:m),rhs,-1.,1.)
+        mul!(x,view(B.Z,:,1:m),rhs,-1,1)
     end
     x
 end
@@ -168,7 +176,7 @@ end
 # Feasibility restoration sets the objective weight to zero in the sparse
 # Hessian. Its matrix-free objective terms must vanish as well.
 function MN.eval_lag_hess_wrapper!(s::MN.AbstractMadNLPSolver,
-    kkt::MN.SparseKKTSystem{T,VT,MT,QN,Solver}, x::MN.PrimalVector{T},
+    kkt::MN.SparseKKTSystem{T,VT,MT,QN,<:Solver}, x::MN.PrimalVector{T},
     y::AbstractVector{T};is_resto=false) where {T,VT,MT,QN<:MN.ExactHessian}
     h = invoke(MN.eval_lag_hess_wrapper!,
         Tuple{typeof(s),MN.AbstractKKTSystem,typeof(x),typeof(y)},s,kkt,x,y;is_resto)
@@ -185,7 +193,7 @@ end
 
 # The iterative refinement residual must include exactly the same update.
 function MN.mul!(w::MN.AbstractKKTVector{T},
-    kkt::MN.SparseKKTSystem{T,VT,MT,QN,Solver}, x::MN.AbstractKKTVector,
+    kkt::MN.SparseKKTSystem{T,VT,MT,QN,<:Solver}, x::MN.AbstractKKTVector,
     α=one(T),β=zero(T)) where {T,VT,MT,QN<:MN.ExactHessian}
     invoke(MN.mul!,Tuple{typeof(w),MN.SparseKKTSystem{T,VT,MT,QN},
         typeof(x),typeof(α),typeof(β)},w,kkt,x,α,β)
@@ -196,14 +204,17 @@ function MN.mul!(w::MN.AbstractKKTVector{T},
     end
     iszero(B.active) && return w
     U = B.U
-    mul!(MN.primal(w),U,U'*MN.primal(x),α,one(T))
+    mul!(MN.primal(w),U,U'*MN.primal(x),T(α),one(T))
     w
 end
 
 """Solve the reduced model with roundoff-aware filter pruning."""
 optimize(a;kwargs...) = MN.solve!(solver_model(a;kwargs...).solver)
 
-function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothing,opts...)
+default_tol(T) = T === Float32 ? 1e-4 : 1e-8
+
+function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:auto,hessian=nothing,opts...)
+    T = CT._eltype(a.e)
     deterministic = isnothing(a.w)
     hessian = something(hessian,deterministic || a.k.openloop ? :exact : :approx)
     hessian in (:exact,:approx) || throw(ArgumentError("reduced hessian must be :exact or :approx"))
@@ -217,14 +228,20 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     !deterministic && hessian === :exact && isnothing(a.k.contract) &&
         throw(ArgumentError("hessian=:exact requires Midpoint.problem(...; exact=true)"))
     memory isa Integer && memory >= 0 || throw(ArgumentError("memory must be a nonnegative integer"))
-    linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
-        "reduced KKT supports :auto, :mumps and :blocktridiag"))
+    if isnothing(backend)
+        linear_solver in (:auto,:mumps,:blocktridiag) || throw(ArgumentError(
+            "reduced CPU solves support :auto, :mumps and :blocktridiag"))
+    else
+        device_solver = CT._is_metal(backend) ? :sds : :cudss
+        linear_solver in (:auto,device_solver) ||
+            throw(ArgumentError("this backend requires linear_solver=:$device_solver"))
+    end
     hessian === :exact && (memory = 0)
     n = length(a.meta.x0)
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag does not support explicit feedback gains"))
-    layout = block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
+    layout = isnothing(backend) && block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     e = a.e
     solver = Ref{Solver}()
     function objective(a)
@@ -233,13 +250,13 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
         elseif iszero(memory)
             return a.cb,Returns(nothing),nothing
         end
-        (secant_callbacks(a,solver,n,memory)...,nothing)
+        (secant_callbacks(a,solver,n,memory,T)...,nothing)
     end
     callbacks,reset!,nk = objective(a)
     # Subdivision changes the moment tape, never the outer sparsity or
     # variable layout. Keep MadNLP's three objective handles stable.
-    handles = (;obj=Callback(callbacks.obj.f),grad! = Callback(callbacks.grad!.f),
-               objh! = Callback(callbacks.objh!.f))
+    handles = (;obj=Callback(T,callbacks.obj.f),grad! = Callback(T,callbacks.grad!.f),
+               objh! = Callback(T,callbacks.objh!.f))
     function regrid!(next)
         cb,reset_next!,newton = objective(next)
         handles.obj.f = cb.obj.f
@@ -251,11 +268,14 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     end
     reset_sr1! = iszero(memory) ? nothing : () -> solver[].reset_sr1!()
     m = model(e,merge(callbacks,handles),a.meta)
-    ips = MN.MadNLPSolver(m; linear_solver=Solver,sweep_layout=layout,reduced_nvar=n,
+    options = (;linear_solver=Solver,kkt_backend=backend,sweep_layout=layout,reduced_nvar=n,
         general_chain=!local_midpoint(e),sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
-        nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=1e-12,
-        tol=1e-8,acceptable_tol=1e-10,max_iter,print_level=MN.ERROR,opts...)
+        nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
+        tol=default_tol(T),acceptable_tol=T === Float32 ? 1e-3 : 1e-10,
+        max_iter,print_level=MN.ERROR,opts...)
+    settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)),T)
+    ips = MN.MadNLPSolver(m;settings...)
     solver[] = ips.kkt.linear_solver
     solver[].newton = nk
     # Restoration also needs the reset when a user supplies their own callback.
@@ -263,14 +283,14 @@ function solver_model(a;memory=6,max_iter=400,linear_solver=:auto,hessian=nothin
     (;solver=ips,model=m,last=nothing,reset!,regrid!,a)
 end
 
-function secant_callbacks(a,solver,n,memory)
+function secant_callbacks(a,solver,n,memory,T=Float64)
     # Save the stochastic gradient. Only form secants at Hessian evaluations.
     cb,nominal = a.cb,a.nominal
-    g,nom = zeros(n),zeros(n)
-    lastg,lastx,at = similar(g),fill(NaN,n),fill(NaN,n)
-    history = Tuple{Vector{Float64},Vector{Float64}}[]
-    basis = Matrix{Float64}(undef,n,memory)
-    projection = zeros(memory)
+    g,nom = zeros(T,n),zeros(T,n)
+    lastg,lastx,at = similar(g),fill(T(NaN),n),fill(T(NaN),n)
+    history = Tuple{Vector{T},Vector{T}}[]
+    basis = Matrix{T}(undef,n,memory)
+    projection = zeros(T,memory)
     function grad!(out,x)
         cb.grad!(out,x)
         nominal.grad!(nom,x)
@@ -313,7 +333,7 @@ function secant_callbacks(a,solver,n,memory)
                     residual .= q .- residual
                 end
                 b = dot(p,residual)
-                if b > max(0.1*abs(dot(p,q)),1e-6*norm(p)*norm(residual))
+                if b > max(T(0.1)*abs(dot(p,q)),max(T(1e-6),32eps(T))*norm(p)*norm(residual))
                     rank += 1
                     basis[:,rank] .= residual ./ sqrt(b)
                 end
@@ -331,5 +351,5 @@ function secant_callbacks(a,solver,n,memory)
         solver[].active = 0
         solver[].U = view(basis,:,1:0)
     end
-    merge(cb,(;grad! = Callback(grad!),objh! = Callback(objh!))),reset!
+    merge(cb,(;grad! = Callback(T,grad!),objh! = Callback(T,objh!))),reset!
 end

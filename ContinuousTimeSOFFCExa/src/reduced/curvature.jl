@@ -1,9 +1,13 @@
+# Assemble coefficient and terminal second derivatives and differentiate open-loop
+# covariance steps for the exact reduced Hessian.
+
 function coefficient_work(a,cols)
+    R = CT._eltype(a.e)
     k = a.k
-    raw = zeros(k.edges[end])
+    raw = zeros(R,k.edges[end])
     blocks = [reshape(view(raw,k.edges[t]+1:k.edges[t+1]),k.sizes[t]) for t in eachindex(k.sizes)]
     ids = [findall(==(c),k.cols) for c in cols]
-    (;raw,blocks,ids,rows=k.idx[k.rows],adjoint=similar(raw),values=zeros(length(k.contract.rows)))
+    (;raw,blocks,ids,rows=k.idx[k.rows],adjoint=similar(raw),values=zeros(R,length(k.contract.rows)))
 end
 
 function coefficient_direction!(u,t,j)
@@ -37,11 +41,12 @@ function terminal_block!(b,J,r,ΓQf)
 end
 
 function open_work(a,cols)
+    R = CT._eltype(a.e)
     n,g = a.e.nx,a.k.sizes[4][2]
     p = length(cols)
-    (;coeff=coefficient_work(a,cols),fac=lu_storage(n),mats=ntuple(_->zeros(n,n),9),
-      wide=ntuple(_->zeros(n,n+g),6),narrow=ntuple(_->zeros(n,g),4),
-      tape=ntuple(_->zeros(n*(3n+2g),p),2),H=zeros(p,p))
+    (;coeff=coefficient_work(a,cols),fac=lu_storage(n,R),mats=ntuple(_->zeros(R,n,n),9),
+      wide=ntuple(_->zeros(R,n,n+g),6),narrow=ntuple(_->zeros(R,n,g),4),
+      tape=ntuple(_->zeros(R,n*(3n+2g),p),2),H=zeros(R,p,p))
 end
 
 # For scaled A=h*M⁻¹J and G=√h*M⁻¹G_rhs, block elimination of the Padé
@@ -53,7 +58,7 @@ function open_step!(f,H,i,t,k,w,u)
     c = r.nodes[i].c
     n = size(c.A,1)
     X,h = r.allP[i],r.dt[i]
-    rt,sc = sqrt(h),1/sqrt(12.)
+    rt,sc = sqrt(h),inv(sqrt(eltype(X)(12)))
     q = u.coeff
     openloop_weights!(t,w,i:i)
     A,ΛP,ΛF,FX,Wr,dR,tmp,da,Rgrad = u.mats
@@ -84,21 +89,21 @@ function open_step!(f,H,i,t,k,w,u)
     for j in 1:n
         F[j,j] += 1
     end
-    mul!(V,A,U,sc,0.)
+    mul!(V,A,U,sc,0)
     mul!(FX,F,X)
     mul!(ΛF,ΛP,F)
     # K and Wr are the adjoints of the right-hand side and denominator
     # of R*Z=[A G]. Wag weights the descriptor solve in the same units.
-    mul!(Wv,ΛP,V,2.,0.)
+    mul!(Wv,ΛP,V,2,0)
     @views begin
-        mul!(K[:,1:n],ΛP,FX,2.,0.)
-        mul!(K[:,n+1:end],ΛP,U,2.,0.)
-        mul!(K[:,n+1:end],A',Wv,sc,1.)
+        mul!(K[:,1:n],ΛP,FX,2,0)
+        mul!(K[:,n+1:end],ΛP,U,2,0)
+        mul!(K[:,n+1:end],A',Wv,sc,1)
         Wag[:,1:n] .= t.blocks[2]./h
         Wag[:,n+1:end] .= t.blocks[4]./rt
     end
     ldiv!(fac',K)
-    mul!(Wr,K,Z',-1.,0.)
+    mul!(Wr,K,Z',-1,0)
     dA = view(dAG,:,1:n)
     dG = view(dAG,:,n+1:size(dAG,2))
     dF = view(dZ,:,1:n)
@@ -107,20 +112,20 @@ function open_step!(f,H,i,t,k,w,u)
         M,J,_,G,_,_,Q = coefficient_direction!(q,t,j)
         dA .= h.*J
         dG .= rt.*G
-        mul!(dA,M,A,-1.,1.)
-        mul!(dG,M,c.G,-rt,1.)
+        mul!(dA,M,A,-1,1)
+        mul!(dG,M,c.G,-rt,1)
         mass_solve!(c.fac,dAG,t)
         mul!(dR,A,dA)
-        mul!(dR,dA,A,1.,1.)
+        mul!(dR,dA,A,1,1)
         dR .= dR./12 .- 0.5.*dA
         copyto!(dZ,dAG)
-        mul!(dZ,dR,Z,-1.,1.)
+        mul!(dZ,dR,Z,-1,1)
         ldiv!(fac,dZ)
-        mul!(dV,A,dU,sc,0.)
-        mul!(dV,dA,U,sc,1.)
+        mul!(dV,A,dU,sc,0)
+        mul!(dV,dA,U,sc,1)
         mul!(tmp,dF,FX')
-        mul!(tmp,dU,U',1.,1.)
-        mul!(tmp,dV,V',1.,1.)
+        mul!(tmp,dU,U',1,1)
+        mul!(tmp,dV,V',1,1)
         B = reshape(view(f.B,:,j),n,n)
         B .= tmp .+ tmp'
         mul!(tmp,dF',ΛF)
@@ -129,7 +134,7 @@ function open_step!(f,H,i,t,k,w,u)
         # The trapezoid weight acts on both the incoming and outgoing P.
         if !iszero(Q)
             mul!(tmp,Q,F)
-            mul!(C,F',tmp,h/2,1.)
+            mul!(C,F',tmp,h/2,1)
             C .+= (h/2).*Q
         end
         # The second variation pairs each tangent with its adjoint variation.
@@ -138,10 +143,10 @@ function open_step!(f,H,i,t,k,w,u)
         mul!(view(WZ,:,1:n),ΛP,tmp)
         mul!(view(WZ,:,n+1:size(WZ,2)),ΛP,dU)
         mul!(lv,ΛP,dV)
-        mul!(WZ,dR',K,-1.,1.)
-        mul!(Rgrad,Wr,dA',1/12,0.)
-        mul!(Rgrad,Wv,dU',sc,1.)
-        mul!(da,Wag,dAG',-1.,0.)
+        mul!(WZ,dR',K,-1,1)
+        mul!(Rgrad,Wr,dA',inv(eltype(X)(12)),0)
+        mul!(Rgrad,Wv,dU',sc,1)
+        mul!(da,Wag,dAG',-1,0)
         off = (j-1)*size(a1,1)
         for (v,wgt) in ((dZ,WZ),(dV,lv),(dA,Rgrad),(M,da))
             copyto!(a1,off+1,v,1,length(v))

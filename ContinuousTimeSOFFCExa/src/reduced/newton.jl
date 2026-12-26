@@ -1,22 +1,27 @@
+# Apply the exact reduced Hessian using local curvature blocks and cross-interval
+# products in a Newton–Krylov solve.
+
 # One local Hessian per control interval, one tangent map per integration step.
 # dz = T * dx[ids] collects only the variables used by the moment equations.
-struct MomentBlock
+struct MomentBlock{R}
     ids::Vector{Int}
-    T::Matrix{Float64}
-    D::Matrix{Float64}
-    dz::Vector{Float64}
-    dg::Vector{Float64}
+    T::Matrix{R}
+    D::Matrix{R}
+    dz::Vector{R}
+    dg::Vector{R}
 end
 function MomentBlock(ids,T)
+    R = eltype(T)
     p = size(T,1)
-    MomentBlock(ids,T,zeros(p,p),zeros(p),zeros(p))
+    MomentBlock(ids,T,zeros(R,p,p),zeros(R,p),zeros(R,p))
 end
 
 function stage_block(e,i,cols)
+    R = CT._eltype(e)
     ix,iu,id = ranges(e,i)
     vars = [ix;iu;id]
     e.oclk == 0 || push!(vars,clock(e,i))
-    entries = Tuple{Int,Int,Float64}[]
+    entries = Tuple{Int,Int,R}[]
     for (j,c) in enumerate(cols)
         if c > e.nx
             push!(entries,(j,vars[c],1.))
@@ -27,8 +32,9 @@ function stage_block(e,i,cols)
             i > 1 && push!(entries,(j,ix[c]-e.nnode,0.5))
         end
     end
-    ids = sort!(unique(getindex.(entries,2)))
-    T = zeros(length(cols),length(ids))
+    # Constant coefficients leave an empty block with no variable indices.
+    ids = sort!(unique(Int[col for (_,col,_) in entries]))
+    T = zeros(R,length(cols),length(ids))
     for (j,c,v) in entries
         T[j,searchsortedfirst(ids,c)] = v
     end
@@ -37,25 +43,25 @@ end
 
 # dY = F*dX*F' + B*dz. C is the mixed derivative of the scalarized
 # step with respect to the incoming matrix X and the local inputs z.
-struct MomentFlow
-    F::Matrix{Float64}
-    B::Matrix{Float64}
-    C::Matrix{Float64}
+struct MomentFlow{R}
+    F::Matrix{R}
+    B::Matrix{R}
+    C::Matrix{R}
 end
-MomentFlow(n,p) = MomentFlow(zeros(n,n),zeros(n*n,p),zeros(n*n,p))
+MomentFlow(n,p,R=Float64) = MomentFlow(zeros(R,n,n),zeros(R,n*n,p),zeros(R,n*n,p))
 
 include("curvature.jl")
 include("feedback_curvature.jl")
 
-mutable struct NewtonKrylov
-    blocks::Vector{MomentBlock}
+mutable struct NewtonKrylov{R}
+    blocks::Vector{MomentBlock{R}}
     cols::Vector{Int}
     parent::Vector{Int}
-    open::Vector{MomentFlow}
-    feedback::Vector{FeedbackStep}
-    terminal::Matrix{Float64}
-    scratch::NTuple{5,Matrix{Float64}}
-    work::NTuple{6,Vector{Float64}}
+    open::Vector{MomentFlow{R}}
+    feedback::Vector{FeedbackStep{R}}
+    terminal::Matrix{R}
+    scratch::NTuple{5,Matrix{R}}
+    work::NTuple{6,Vector{R}}
     ready::Bool
     active::Bool
     solved::Bool
@@ -65,22 +71,23 @@ end
 
 function NewtonKrylov(a)
     e,k,r = a.e,a.k,a.w.r
+    R = CT._eltype(e)
     n = e.nx
     cols = sort!(unique(k.cols))
     p = length(cols)
     blocks = [stage_block(e,i,cols) for i in 1:e.M]
-    terminal = zeros(n*n,0)
+    terminal = zeros(R,n*n,0)
     if !(r.weight isa AbstractMatrix)
         ids = collect(first(ranges(e,e.M)))
         e.oclk == 0 || push!(ids,clock(e,e.M))
-        terminal = zeros(n*n,length(ids))
-        push!(blocks,MomentBlock(ids,Matrix{Float64}(I,length(ids),length(ids))))
+        terminal = zeros(R,n*n,length(ids))
+        push!(blocks,MomentBlock(ids,Matrix{R}(I,length(ids),length(ids))))
     end
     parent = r.grid.parent
-    open = k.openloop ? [MomentFlow(n,p) for _ in parent] : MomentFlow[]
-    feedback = k.openloop ? FeedbackStep[] : [FeedbackStep(n,p,h) for h in r.dt]
-    NewtonKrylov(blocks,cols,parent,open,feedback,terminal,ntuple(_->zeros(n,n),5),
-        ntuple(_->zeros(e.nvar+e.ncon),6),false,false,false,0,0)
+    open = k.openloop ? [MomentFlow(n,p,R) for _ in parent] : MomentFlow{R}[]
+    feedback = k.openloop ? FeedbackStep{R}[] : [FeedbackStep(n,p,h) for h in r.dt]
+    NewtonKrylov(blocks,cols,parent,open,feedback,terminal,ntuple(_->zeros(R,n,n),5),
+        ntuple(_->zeros(R,e.nvar+e.ncon),6),false,false,false,0,0)
 end
 
 function moment_blocks!(nk,a,x,cache)
@@ -121,7 +128,7 @@ finite_flow(f::RiccatiTangent) = finite_flow(f.flow) && all(isfinite,f.J) &&
 
 # The sparse preconditioner already contains T'DT. Apply the remaining
 # cross-stage terms by differentiating the moment and adjoint recursions.
-function coupling!(out,nk,x,alpha=1.)
+function coupling!(out,nk,x,alpha=1)
     for b in nk.blocks
         mul!(b.dz,b.T,view(x,b.ids))
         fill!(b.dg,0.)
@@ -132,7 +139,7 @@ function coupling!(out,nk,x,alpha=1.)
         feedback_coupling!(nk)
     end
     for b in nk.blocks
-        mul!(view(out,b.ids),b.T',b.dg,alpha,1.)
+        mul!(view(out,b.ids),b.T',b.dg,eltype(out)(alpha),1)
     end
     out
 end
@@ -142,10 +149,10 @@ function open_coupling!(nk)
     fill!(P,0.)
     for (i,f) in enumerate(nk.open)
         b = nk.blocks[nk.parent[i]]
-        mul!(b.dg,f.C',vec(P),1.,1.)
+        mul!(b.dg,f.C',vec(P),1,1)
         mul!(W,f.F,P)
         mul!(P,W,f.F')
-        mul!(vec(P),f.B,b.dz,1.,1.)
+        mul!(vec(P),f.B,b.dz,1,1)
     end
     if isempty(nk.terminal)
         fill!(P,0.)
@@ -156,10 +163,10 @@ function open_coupling!(nk)
     end
     for i in reverse(eachindex(nk.open))
         b,f = nk.blocks[nk.parent[i]],nk.open[i]
-        mul!(b.dg,f.B',vec(P),1.,1.)
+        mul!(b.dg,f.B',vec(P),1,1)
         mul!(W,f.F',P)
         mul!(P,W,f.F)
-        mul!(vec(P),f.C,b.dz,1.,1.)
+        mul!(vec(P),f.C,b.dz,1,1)
     end
 end
 
@@ -169,14 +176,18 @@ end
 function newton_solve!(B,x,nk)
     r,v,p,q,Ep,step = nk.work
     fill!(r,0.)
-    coupling!(r,nk,x,-1.)
+    T = eltype(r)
+    coupling!(r,nk,x,-1)
     # MadNLP refines the outer residual with the same cross-stage product.
-    tol = max(1e-10,1e-6*norm(r,Inf))
+    rtol = max(T(1e-6),32eps(T))
+    tol = max(T(1e-10),rtol*norm(r,Inf))
+    # rho is a squared preconditioned residual.
+    rho_tol = max(T(1e-14),(32eps(T))^2)
     fill!(step,0.)
     fill!(p,0.)
     fill!(q,0.)
-    prev = 1.
-    initial = 0.
+    prev = one(T)
+    initial = zero(T)
     for j in 1:60
         if isfinite(tol) && norm(r,Inf) <= tol
             x .+= step
@@ -188,7 +199,7 @@ function newton_solve!(B,x,nk)
         j == 1 && (initial = rho)
         # A residual in the range of the constraint transpose can still
         # change the multipliers after the primal step has converged.
-        if rho <= initial*1e-14 || rho <= 0
+        if rho <= initial*rho_tol || rho <= 0
             coupling!(fill!(Ep,0.),nk,v)
             if norm(Ep,Inf) <= 100tol
                 x .+= step .+ v
@@ -196,7 +207,7 @@ function newton_solve!(B,x,nk)
             end
         end
         rho > 0 || return false
-        beta = j == 1 ? 0. : rho/prev
+        beta = j == 1 ? zero(T) : rho/prev
         p .= v .+ beta.*p
         q .= r .+ beta.*q
         coupling!(fill!(Ep,0.),nk,p)
@@ -236,5 +247,5 @@ function newton_callbacks(a)
         nk.iterations = nk.fallbacks = 0
         nk.ready = nk.active = false
     end
-    merge(cb,(;O,objh! = Callback(objh!))),restart!,nk
+    merge(cb,(;O,objh! = Callback(CT._eltype(a.e),objh!))),restart!,nk
 end

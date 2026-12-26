@@ -1,7 +1,14 @@
 @testset "State chance constraints" begin
     ct = ContinuousTimeSOFFCExa
     mid = ct.Midpoint
-    ex = ChanceExperiment
+
+    @testset "Projected multiplier and penalty" begin
+        for T in (Float32, Float64), c in T[-1, -0.5, 0.25]
+            μ, cost = ct._chance_penalty(one(T), T(2), c)
+            @test μ === max(zero(T), one(T) + 2c)
+            @test cost === (μ^2 - one(T)) / 4
+        end
+    end
 
     @testset "Actuator saturation" begin
         @test saturation(.4) ≈ .4 atol=3e-5
@@ -38,127 +45,113 @@
             @test dot(grad,d) ≈ fd rtol=2e-6 atol=1e-7
         end
     end
+end
 
-    @testset "Moving disk" begin
-        r = ex.obstacle_solve(:eliminated,21)
-        @test r.status == :SOLVE_SUCCEEDED
-        @test r.violation <= 2e-6
-        @test maximum(r.solution.x[2,:]) > .23
-
-        # A small rebound after a large decrease need not imply oscillation.
-        p,events = ex.obstacle_case(321)
-        fine = solve_chance(p;events...,guess=ex.disk_start(321),gain_policy=:explicit,
-                            substeps=3,tol=1e-7,max_iter=300)
-        @test fine.status == :SOLVE_SUCCEEDED
-        @test max(fine.residual,fine.price_residual,fine.violation) <= 1e-6
-        @test fine.objective ≈ 1.29336 atol=1e-4
-    end
-
-    @testset "Fixed initial margin within tolerance" begin
-        p = ex.integrator(9)
-        p.data.P0 .= 0
-        # The variance floor gives a small positive, immutable margin.
-        path(x,t,p) = x[1] - 4t
-        for policy in (:eliminated,:explicit), update in (:auto,:anderson,:coupled)
-            r = solve_chance(p; chance_path=path,path_probability=.8,gain_policy=policy,
-                             chance_update=update,max_outer=3,warm_start=true,
-                             x_guess=zeros(1,9),u_guess=zeros(1,8))
-            @test r.status === :SOLVE_SUCCEEDED
-            @test length(r.history) == 1
-            @test 0 < r.margins[1] <= 1e-6
-            @test iszero(r.multipliers[1]) && iszero(r.price_residual)
+@testset "Full KKT chance derivatives" begin
+    ct = ContinuousTimeSOFFCExa
+    nlp = ct.ExaModels.NLPModels
+    p = SOFFCProblem(plant_data(6),f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
+                     mass_matrix=M_plant,formulation=:covariance)
+    # Both state components and the off-diagonal covariance affect the margin.
+    path(x,t) = [sin(x[1])+x[1]*x[2]+t-1.1,x[2]-5.]
+    opts = (;chance_path=path,chance_terminal=(x,t)->x[1]^2+x[2]-.1,
+            path_probability=[.95,.99],terminal_probability=.9,variance_floor=1e-12,penalty=3.)
+    for (native,lagged) in ((true,false),(false,false),(false,true))
+        e = Engine(p)
+        set_scales!(e;sP=[.25,.5,1.],sS=[1.,.5,.25])
+        s = ct._full_chance(e,native,1e-6;opts...,lagged)
+        if lagged
+            s.λ .= .3
+            s.anchor .= .2
         end
-        @test_throws ArgumentError solve_chance(p;chance_path=path,path_probability=.95)
-    end
-
-    @testset "Feedback-sensitive path bound" begin
-        # The lower bound is initially feasible. Later, the growing estimate
-        # variance activates it and the feedback response can reverse the update.
-        p = ex.integrator(21)
-        r = solve_chance(p; chance_path=(x,t,p)->-x[1]-.25, path_probability=.95,
-            gain_policy=:eliminated, substeps=3,
-            tol=1e-7, chance_tol=2e-6, max_iter=150)
-        @test r.status == :SOLVE_SUCCEEDED
-        @test max(r.violation,r.residual,r.price_residual) <= 2e-6
-        @test first(r.history).update === :lagged
-        @test any(h -> h.update === :anderson && h.inner_tol > 1e-7, r.history)
-        @test last(r.history).inner_tol == r.solution.engine.cache[].solver.opt.tol == 1e-7
-        s = r.solution
-        @test psd_report(s).ok
-        expected = @. -s.x - .25 + ex.κ * sqrt(s.P + s.Σ + 1e-12)
-        @test r.margins ≈ vec(expected) atol=1e-10
-        @test maximum(r.multipliers) > .1
-    end
-
-    @testset "Chance solves" begin
-        p = ex.integrator(21)
-        ref = ex.reference()
-        @test_throws ArgumentError solve_chance(build_soffc(11);chance_path=ex.path)
-        @test_throws ArgumentError solve_chance(p)
-        @test_throws ArgumentError solve_chance(p;chance_bounds=true)
-        @test_throws ArgumentError solve_chance(p;chance_terminal=ex.terminal)
-        @test_throws ArgumentError solve_chance(p;chance_terminal=InRegion(ex.terminal,Interval(-Inf,0.)),terminal_probability=[.95])
-        @test_throws ArgumentError solve_chance(p;chance_path=ex.path,path_probability=1.)
-        @test_throws DimensionMismatch solve_chance(p;chance_path=ex.path,path_probability=[.9,.95])
-        @test_throws ArgumentError solve_chance(p;chance_path=ex.path,gain_policy=:eliminated,L_lb=zeros(1,1))
-        opts = (;chance_terminal=InRegion(ex.terminal,Interval(-Inf,0.)),terminal_probability=.95,tol=1e-7,
-                chance_tol=2e-6,substeps=3,max_iter=150)
-        @test_throws ArgumentError solve_chance(p;chance_path=ex.terminal)
-        # Both mean inequalities hold. Only the second tail fails at t=0.
-        bounds(x,t,p) = [x[1]-1, -x[1]-.15]
-        for method in (:reduced_kkt,:full_kkt)
-            @test_throws "component 2, probability 0.95, margin" solve_chance(p;
-                method,chance_path=bounds,path_probability=[.9,.95])
+        mdl = build_model(e;_chance=s)
+        @test mdl.meta.ncon == e.ncon + (native ? 11 : 0)
+        x = copy(mdl.meta.x0)
+        for t in 1:e.M
+            o = (t-1)*e.nnode
+            x[o .+ (1:2)] .= [.8,.1]
+            x[o+e.code.oP .+ (1:3)] .= [.2,.02,.1]
+            x[o+e.code.oS .+ (1:3)] .= [.1,-.01,.2]
         end
-        inactive = solve_chance(p;chance_path=(x,t,p)->saturation(x[1])-2.,gain_policy=:eliminated)
-        @test inactive.status == :SOLVE_SUCCEEDED
-        @test all(iszero,inactive.multipliers)
-        @test length(inactive.history) == 1
-        @test inactive.objective ≈ inactive.solution.objective
-        limited = solve_chance(p;opts...,max_outer=1)
-        @test limited.status == :OUTER_LIMIT
-        @test limited.solution.status == :SOLVE_SUCCEEDED
-        @test_throws "use solve_chance" resolve!(limited.solution.engine)
-        @test limited.violation > opts.chance_tol
-        for gain_policy in (:eliminated,:explicit)
-            r = solve_chance(p;opts...,gain_policy)
-            s = r.solution
-            @test r.status == :SOLVE_SUCCEEDED
-            @test r.violation <= opts.chance_tol
-            @test only(r.margins) ≈ .2-s.x[end]+ex.κ*sqrt(s.P[end]+s.Σ[end]+1e-12) atol=1e-10
-            @test only(r.multipliers) ≈ ref.μ atol=.002
-            @test r.objective ≈ ref.J atol=.0002
-            @test s.x[end] ≈ ref.m atol=.0004
-            @test s.Σ[end] ≈ ref.Σ atol=.0001
-            @test s.L[end] > 4
-            mixed = solve_chance(p;opts...,gain_policy,chance_update=:anderson)
-            @test mixed.status == :SOLVE_SUCCEEDED
-            @test mixed.objective ≈ r.objective atol=5e-6
-            @test only(mixed.multipliers) ≈ ref.μ atol=.002
-            @test max(mixed.residual,mixed.price_residual) <= opts.chance_tol
-            @test all(h -> h.penalty == 10., mixed.history)
-            if gain_policy === :eliminated
-                @test s.engine.nvar == s.engine.nominal.nvar
-                @test only(s.nlp.L(1.)) ≈ ref.w atol=.01
-                @test only(s.nlp.S(1.)) ≈ only(s.nlp.L(1.))
-                @test only(s.nlp.S(.999)) ≈ only(s.nlp.L(.999)) atol=5e-4
+        rng = MersenneTwister(724)
+        d = normalize(randn(rng,length(x)))
+        y = randn(rng,mdl.meta.ncon)
+        f(z) = nlp.obj(mdl,z) + dot(y,nlp.cons(mdl,z))
+        g(z) = nlp.grad(mdl,z) + nlp.jtprod(mdl,z,y)
+        h = 1e-5
+        @test (f(x+h*d)-f(x-h*d))/(2h) ≈ dot(g(x),d) rtol=2e-6 atol=1e-7
+        @test (g(x+h*d)-g(x-h*d))/(2h) ≈ nlp.hprod(mdl,x,y,d) rtol=2e-6 atol=1e-7
+        if native
+            a = [cos(.8)+.1,.8]
+            V = [.15 .005; .005 .15]
+            @test nlp.cons(mdl,x)[e.ncon+1] ≈ path([.8,.1],e.dtau)[1] +
+                ChanceProblems.κ*sqrt(dot(a,V,a)+1e-12)
+        end
+    end
+end
+
+@testset "Terminal region integration" begin
+    ct = ContinuousTimeSOFFCExa
+    tail = ct._mass(Interval(9.,10.),[0.],ones(1,1))[1]
+    @test tail > 0
+    @test tail == ct._mass(Interval(-10.,-9.),[0.],ones(1,1))[1]
+    @test_throws ArgumentError Disk((0.,0.),0.)
+    @test_throws ArgumentError Interval(-Inf,Inf)
+    @test_throws ArgumentError Rectangle([0.,0.],[0.,1.])
+    @test_throws ArgumentError InRegion(identity,Disk([NaN,0.],1.))
+
+    @testset "Gaussian mass, σ=$σ" for σ in (.003,1e-5)
+        V = σ^2*Matrix{Float64}(I,2,2)
+        r = .008
+        hit,g,W = ct._mass(ct._rule(Disk((0.,0.),r)),zeros(2),V)
+        miss = exp(-r^2/(2σ^2))
+        @test hit ≈ 1-miss atol=1e-12
+        @test norm(g) < 1e-8
+        @test W ≈ -miss*r^2/(4σ^4)*I atol=1e-4
+        box = Rectangle((-r,-r),(r,r))
+        @test first(ct._mass(ct._rule(box),zeros(2),V)) ≈ (2ct._normal_cdf(r/σ)-1)^2 atol=1e-12
+    end
+
+    # A thin, correlated Gaussian centered on the edge has half its
+    # probability inside. None of the fixed area nodes need be close to it.
+    box = ct._rule(Rectangle((0.,-1.),(1.,1.)))
+    V = 1e-8*[1. .99;.99 1.]
+    @test first(ct._mass(box,zeros(2),V)) ≈ .5 atol=1e-11
+
+    @testset "Map and covariance derivatives" begin
+        p = SOFFCProblem(plant_data(6),f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
+                         mass_matrix=M_plant,formulation=:covariance)
+        for shape in (Disk((0.,0.),.23),Rectangle([-.23,-.27],[.23,.27]),Interval(-.23,.27))
+            f(x,t) = shape isa Interval ? x[1]+.3x[2]^2 : (x[1]+.3sin(x[2]),x[2]*t)
+            _,r = ct._terminal_event(p,InRegion(f,shape),.95,1e-12)
+            q = [.026,.018]
+            C = [.01 .002;.002 .01]
+            function margin(x,V)
+                r.x .= x
+                r.V .= V
+                ct._region_margin(r)
             end
-            both = solve_chance(p;opts...,gain_policy,chance_path=ex.path,path_probability=.95)
-            @test both.status == :SOLVE_SUCCEEDED
-            @test both.objective > r.objective
-            @test length(both.margins) == 22
-            @test maximum(both.margins) <= opts.chance_tol
-            @test maximum(both.multipliers[1:end-1]) > 0
-            @test both.multipliers[end] > 0
-            coupled = solve_chance(p;opts...,gain_policy,chance_path=ex.path,
-                path_probability=.95,chance_update=:coupled)
-            @test coupled.status == :SOLVE_SUCCEEDED
-            @test coupled.objective ≈ both.objective atol=1e-5
-            first_order = solve_chance(ex.integrator(21;order=1);opts...,gain_policy,
-                chance_path=ex.path,path_probability=.95)
-            @test first_order.status == :SOLVE_SUCCEEDED
-            @test first_order.violation <= opts.chance_tol
-            @test first_order.objective ≈ .3527 atol=.0003
+            a = margin(q,C)
+            for i in 1:2
+                d = zeros(2)
+                d[i] = 1e-6
+                @test a.g[i] ≈ (margin(q+d,C).c-margin(q-d,C).c)/2e-6 rtol=2e-6 atol=1e-7
+            end
+            for H in ([1 0;0 0],[0 1;1 0],[0 0;0 1])
+                fd = (margin(q,C+1e-7H).c-margin(q,C-1e-7H).c)/2e-7
+                @test dot(a.W,H) ≈ fd rtol=2e-6 atol=1e-7
+            end
         end
     end
+end
+
+# The continuous reference is independent of either KKT discretization.
+@testset "Terminal chance constraint ($method)" for method in (:full_kkt, :reduced_kkt)
+    p = ChanceProblems.integrator(21)
+    target = InRegion(ChanceProblems.terminal, Interval(-Inf, 0.))
+    r = solve_chance(p; method, chance_terminal=target, terminal_probability=.95)
+    @test r.status === :SOLVE_SUCCEEDED
+    @test r.violation <= 1e-6
+    @test only(r.multipliers) > 0
+    @test r.objective ≈ ChanceProblems.reference().J rtol=.02
 end

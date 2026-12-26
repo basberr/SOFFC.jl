@@ -438,7 +438,7 @@ function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, DetSolution)
     TY = eltype(sol.x)
-    return Det{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Det{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, helper_path, colloc)
 end
 
@@ -459,7 +459,7 @@ function build_sooc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend()
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoocSolution)
     TY = eltype(sol.x)
-    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, false, helper_path, false, ones(TY, ocp.dim.nc), colloc)
 end
 
@@ -512,7 +512,7 @@ function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend(
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoffcSolution)
     TY = eltype(sol.x)
 
-    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, _chance_bounds(backend), nothing,
         false, helper_path, false, ones(TY, ocp.dim.nc), ones(TY, ocp.dim.nc), colloc)
 end

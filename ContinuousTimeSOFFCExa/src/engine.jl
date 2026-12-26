@@ -1,7 +1,6 @@
-# =============================================================================
-# engine.jl --- the layout: node blocks, tail, clock, sparsity counts, boundary data
-# =============================================================================
-#
+# Construct both KKT engines. The full model uses Engine directly and the
+# reduced model wraps a deterministic Engine for its mean trajectory.
+
 # One NODE BLOCK per stage: stage t holds x, P, u and the lifted helpers at node
 # t+1, and S_t, the cost-to-go at node t (the S row runs backward).  `x_1`, `P_1`
 # and a constant `S_N = Qpsi` are data, not variables.
@@ -64,8 +63,37 @@ struct Engine{T<:AbstractFloat,P<:AbstractOptimalControlProblem,C<:NodeCode,B,VT
     opc::VI
 end
 
+# The nominal engine owns the deterministic trace. Keep the original stochastic
+# problem on the outer engine so accessors and continuation see the right model.
+struct ReducedEngine{P,E,B}
+    prob::P
+    nominal::E
+    model_backend::B
+    trace_key::NamedTuple  # the stochastic maps are absent from nominal.code
+    gain_policy::Symbol
+    P0::Matrix{Float64}
+    nx::Int
+    nu::Int
+    M::Int
+    nvar::Int
+    ncon::Int
+    cache::Base.RefValue{Any}
+end
+
 _eltype(::Engine{T}) where {T} = T
+_eltype(e::ReducedEngine) = _eltype(e.nominal)
+
+# Set in `__init__`; `Engine()` checks it before allowing a device model.
+const _ka_extension_loaded = Ref(false)
+
 _is_metal(backend) = backend !== nothing && nameof(typeof(backend)) === :MetalBackend
+
+function _solver_type(precision,backend)
+    T = something(precision,_is_metal(backend) ? Float32 : Float64)
+    T in (Float32,Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
+    _is_metal(backend) && T !== Float32 && throw(ArgumentError("Metal requires Float32"))
+    T
+end
 
 # From KernelAbstractions 0.10, `KA.CPU()` is PoCL: its kernels go through
 # GPUCompiler like a device's, so their arguments must be isbits there too.
@@ -95,7 +123,8 @@ Base.show(io::IO, e::Engine{T}) where {T} = print(io,
     Engine(prob; method=:full_kkt, backend=nothing, eval_on=:auto, codegen=:auto, code=nothing, ...)
 
 For `method=:reduced_kkt` this returns a reduced engine wrapping a deterministic
-CPU engine. Pass the same method to [`solve`](@ref) when reusing the engine.
+CPU engine. A GPU backend only factors and solves the sparse linear system.
+Use `eval_on=:host` or leave the default `:auto`. Pass the same method to [`solve`](@ref) when reusing the engine.
 The following options describe the full KKT engine.
 
 The layout: node blocks, the tail, the clock, the sparsity counts, the boundary
@@ -130,9 +159,7 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
     eval_on in (:auto, :device, :host) ||
         error("eval_on must be :auto, :device or :host, got :$eval_on")
     model_backend = backend
-    T = eltype === nothing ? (_is_metal(model_backend) ? Float32 : Float64) : eltype
-    _is_metal(model_backend) && T === Float64 &&
-        error("Apple Metal does not support Float64; pass `eltype = Float32` (or omit `eltype` to default to Float32 on Metal).")
+    T = _solver_type(eltype,model_backend)
     eval_on === :host && (backend = nothing)
     ondevice = _compiles_kernels(backend)
     # A RuntimeGeneratedFunction is not isbits, so a device forces `:eval`.
@@ -287,323 +314,3 @@ The parameter vector as stage `t` sees it: slot 2 set to the time of node `t+1`,
 `t*dtau`.  A new SVector on the stack, still isbits.
 """
 @inline _at(par::SVector{N,T}, t) where {N,T} = Base.setindex(par, T(t) * par[1], 2)
-
-"""
-    params(engine) -> NamedTuple
-
-The declared scalar parameters currently in force, by name.  Empty when the
-problem declares none.
-
-See also [`update_params!`](@ref).
-"""
-function params(e::Engine)
-    d = e.prob.data
-    _npar(d) == 0 && return NamedTuple()
-    NamedTuple{keys(d.params)}(ntuple(i -> e.par[][2+i], _npar(d)))
-end
-
-"""
-    update_params!(engine; kw...) -> engine
-
-Overwrite declared scalar parameters WITHOUT re-tracing or rebuilding.
-
-    e = Engine(prob)                       # traces once
-    update_params!(e; sigma = 2.0)
-    sol = resolve!(e)                      # rebuilds nothing at all
-
-The constraint kernels and the objective both read the engine's parameter vector,
-so this one write reaches both.
-
-Only `resolve!` solves with these values: `solve(prob; engine = e)` solves `prob`,
-and so first copies `prob`'s own parameter values and initial condition into `e`
-(the same holds for `update_boundary!`).
-
-See also [`params`](@ref), [`resolve!`](@ref).
-"""
-update_params!(e::Engine; kw...) = _update_params!(e, e.x0c, kw)
-
-function _update_params!(e::Engine{T}, x0, kw, prob=e.prob) where {T}
-    d = e.prob.data
-    _npar(d) == 0 && error(
-        "this problem declares no parameters; add `params = (...)` to ProblemData " *
-        "and write the plant and cost as f(x,u,t,p) / phi(x,t,p).")
-    ks = keys(d.params)
-    v = e.par[]
-    for (k, val) in kw
-        i = findfirst(==(k), ks)
-        i === nothing && error("unknown parameter :$k; declared: $(ks)")
-        v = Base.setindex(v, T(val), 2 + i)
-    end
-    p = NamedTuple{ks}(ntuple(i -> Float64(v[2+i]), length(ks)))
-    _check_observation(prob, Float64.(x0), 0.0, _pnum(d, p))
-    e.par[] = v
-    e
-end
-
-"""
-    update_boundary!(engine; x0 = ..., P0 = ...) -> engine
-
-Overwrite the initial condition, with nothing rebuilt: `x0` and `P0` are data
-read by the residual, not generated code.  The model's start values are not
-touched; see `resolve!`.
-"""
-update_boundary!(e::Engine; x0=nothing, P0=nothing) = _update_boundary!(e,e.prob,x0,P0)
-
-function _update_boundary!(e::Engine{T}, prob, x0, P0) where {T}
-    x = if x0 !== nothing
-        v = collect(float.(x0))
-        length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
-        _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
-        _check_observation(prob, v, 0.0, _pnum(prob.data, params(e)))
-        Vector{T}(v)
-    end
-    p = if P0 !== nothing
-        e.hasP || error("this problem carries no covariance, so P0 means nothing")
-        size(P0) == (e.nx, e.nx) || error("P0 is $(size(P0)), expected $(e.nx) x $(e.nx)")
-        Vector{T}(pack_vech(Matrix(float.(P0))) ./ scales_P(e))
-    end
-    if x !== nothing
-        copyto!(e.x0c, x)
-        copyto!(e.x0, x)
-    end
-    if p !== nothing
-        copyto!(e.p0c, p)
-        copyto!(e.p0, p)
-    end
-    e
-end
-
-"Remember the solution of a solve on `e`'s built model, for a warm `resolve!`."
-function _remember!(e::Engine, st)
-    ca = e.cache[]
-    if st.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL)
-        try
-            _check_observation_trajectory(e, st.solution)
-        catch
-            ca === nothing || (e.cache[] = merge(ca, (last=nothing,)))
-            rethrow()
-        end
-    end
-    ca === nothing || (e.cache[] = merge(ca, (last=copy(st.solution),)))
-    e
-end
-
-"""
-    resolve!(engine; warm = true, warm_barrier = true, x0 = nothing, check_psd = true,
-             check_weights = true) -> Solution
-
-Solve again with the same ExaModel and MadNLP solver after `update_params!`
-or `update_boundary!`. Reduced KKT rechecks automatic moment subdivisions
-when the data change and resizes moment storage if needed. A change of
-scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
-`warm = true` restarts at the previous solution; `x0` is a full primal start of
-length `nvar` (not the initial state -- that is `update_boundary!`).
-
-MadNLP keeps its multipliers across solves and restarts only its barrier, at
-`mu_init`.  With `warm_barrier = true`, a warm restart after a converged solve
-(monotone barrier) sets the barrier from the larger of the primal and dual errors
-`E` on the new problem, measured by MadNLP in a zero-iteration pass. For automatic
-`:sweeps` with `E < mu_init`, complementarity caps this estimate. In all cases
-the initial barrier stays within MadNLP's `[mu_min, mu_init]`.
-
-MadNLP's counters are reset first, so every call gets the full `max_iter` and
-`sol.iter` (like `sol.time` and `sol.stats.counters`) is the work of this call.
-
-Engines returned by `solve_chance` reject `resolve!`. Repeat the
-`solve_chance` call with `guess=result.solution` to restart.
-"""
-function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
-    check_psd::Bool=true, check_weights::Bool=true)
-    _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
-end
-
-_prepare_restart!(e::Engine, v) = nothing
-
-function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
-    # A raw restart skips initial feasibility and the chance multiplier updates.
-    hasproperty(e.cache[],:chance) && throw(ArgumentError(
-        "use solve_chance with guess=result.solution to restart a chance-constrained solve"))
-    st,t = _resolve_stats!(e;warm,warm_barrier,x0)
-    _finish(e,st,t,check_psd,check_weights)
-end
-
-# Chance updates need the accepted point after each inner solve. Construct
-# the trajectory and run solution diagnostics only when returning to the user.
-function _resolve_stats!(e; warm, warm_barrier, x0)
-    ca = e.cache[]
-    ca === nothing && error(
-        "nothing has been built for this engine yet; call `solve(prob; engine = e)` " *
-        "once before `resolve!`.")
-    if x0 !== nothing
-        length(x0) == length(ca.model.meta.x0) || error(
-            "resolve!(e; x0 = ...) expects the FULL primal start vector, " *
-            "length $(length(ca.model.meta.x0)) for this model -- got length " *
-            "$(length(x0)).  This is not the initial STATE (length $(e.nx)); " *
-            "for that, call `update_boundary!(e; x0 = ...)` before `resolve!`.")
-        copyto!(ca.model.meta.x0, x0)
-    elseif warm && ca.last !== nothing
-        copyto!(ca.model.meta.x0, ca.last)
-    end
-    _check_observation_trajectory(e, ca.model.meta.x0)
-    _prepare_restart!(e, ca.model.meta.x0)
-    warmb = warm_barrier && warm && x0 === nothing && ca.last !== nothing
-    # A second `solve!` broadcasts the model's full x0 into MadNLP's primal
-    # vector, which fails if `MakeParameter` removed the fixed variables (hence
-    # `RelaxBound` in `build_solver`).
-    nred = length(MadNLP.variable(ca.solver.x))
-    length(ca.model.meta.x0) == nred || error(
-        "`resolve!` cannot restart this solver: MadNLP's primal vector has " *
-        "$nred entries against the model's $(length(ca.model.meta.x0)), because " *
-        "`fixed_variable_treatment = MakeParameter` removed fixed variables.  " *
-        "Re-run the first `solve` without overriding `fixed_variable_treatment`.")
-    _reset_counters!(ca.solver.cnt)
-    mu0 = warmb ? _warm_barrier(ca.solver) : nothing
-    r = ca.solver.intermediate_callback
-    if r isa _Restorer
-        r.tried = r.accepted = 0
-        r.last_k = -3  # outside the two-iteration cooldown
-        r.gain_start = nothing
-    end
-    S = _unwrap_ls(ca.solver.kkt.linear_solver)
-    if S isa SweepSolver
-        S.cnt = _SweepCounts()
-        S.dM_last = 0.0
-        S.inner isa BlockTridiagSolver && (S.inner.nfallback = 0)
-    end
-    t = @elapsed st = if mu0 === nothing
-        Base.invokelatest(MadNLP.solve!, ca.solver)
-    else
-        b = ca.solver.opt.barrier
-        keep = b.mu_init
-        b.mu_init = mu0
-        try
-            Base.invokelatest(MadNLP.solve!, ca.solver)
-        finally
-            b.mu_init = keep
-        end
-    end
-    _remember!(e, st)
-    st,t
-end
-
-"""
-    _warm_barrier(solver) -> mu_init or nothing
-
-The barrier a warm `resolve!` should start at, or `nothing` for MadNLP's own: only
-after a converged solve under a monotone barrier.  The restart point's KKT error on the
-current problem comes from a zero-iteration `solve!` (one evaluation of the model, no
-factorisation), which leaves the multipliers as they are.  That pass is silenced (its log
-would otherwise end in "Maximum Number of Iterations Exceeded" before every warm resolve).
-"""
-function _warm_barrier(ips)
-    b = ips.opt.barrier
-    b isa MadNLP.MonotoneUpdate || return nothing
-    ips.status in (MadNLP.SOLVE_SUCCEEDED, MadNLP.SOLVED_TO_ACCEPTABLE_LEVEL) || return nothing
-    keep = ips.opt.max_iter
-    logger = MadNLP.get_logger(ips)
-    keep_pl, keep_fpl = logger.print_level, logger.file_print_level
-    ips.opt.max_iter = 0
-    logger.print_level = MadNLP.ERROR
-    logger.file_print_level = MadNLP.ERROR
-    try
-        Base.invokelatest(MadNLP.solve!, ips)
-    finally
-        ips.opt.max_iter = keep
-        logger.print_level, logger.file_print_level = keep_pl, keep_fpl
-    end
-    _reset_counters!(ips.cnt)
-    E = max(ips.inf_pr, ips.inf_du)
-    isfinite(E) || return nothing
-    # A parameter change can disturb the moment equations while leaving
-    # the bound slacks and their multipliers on the central path. Raising
-    # μ to the stationarity error then pushes interior controls away from
-    # the warm point. Preserve complementarity on nearby sweep restarts.
-    S = _unwrap_ls(ips.kkt.linear_solver)
-    if S isa SweepSolver && S.opt.sweep_mreg === :auto && E < b.mu_init
-        compl = MadNLP.get_inf_compl(ips)
-        isfinite(compl) && (E = min(E, compl))
-    end
-    clamp(E, b.mu_min, b.mu_init)
-end
-
-# MadNLP's restart (`reinitialize!`) keeps its counters, and `max_iter` is checked
-# against the cumulative iteration count: without this, a `resolve!` would only
-# get the iterations the earlier solves left over.  Reset in place, since the
-# counter object is shared with MadNLP's refinement iterator.
-function _reset_counters!(cnt::MadNLP.MadNLPCounters)
-    for f in fieldnames(MadNLP.MadNLPCounters)
-        T = fieldtype(MadNLP.MadNLPCounters, f)
-        T === Bool && setfield!(cnt, f, false)
-        T <: Integer && T !== Bool && setfield!(cnt, f, zero(T))
-        T <: AbstractFloat && setfield!(cnt, f, zero(T))
-    end
-    hasfield(MadNLP.MadNLPCounters, :phases) && empty!(cnt.phases)
-    cnt.start_time = isdefined(MadNLP, :_now) ? MadNLP._now() : time()
-    cnt
-end
-
-"""
-    _check_engine_problem(prob, e)
-
-`build_solver(prob; engine = e)` reuses `e`'s traced code and layout for `prob`;
-refuse a `prob` they do not fit.  The functions must be the same maps (`_same_fn`)
-and the data equal, except for the values `_sync_engine!` then copies into the
-engine: the initial condition `x0`/`P0` and the parameter values (same names).
-"""
-function _check_engine_problem(prob, e::Engine)
-    _engine_fits(prob, e) && return nothing
-    error("`engine` was built for a different problem than the one passed in: only " *
-          "the initial condition (x0, P0) and the parameter values may differ.  A " *
-          "closure that captures a value (`k -> (x, u, t) -> ... k ...`) is another " *
-          "problem for each value: declare it in `params` to sweep it on one engine, " *
-          "or build a new Engine for this problem.")
-end
-
-"Can `e`'s traced code and layout solve `prob`?  (See `_check_engine_problem`.)"
-_engine_fits(prob, e::Engine) = _same_problem(prob, e.prob)
-function _same_problem(prob, q)
-    prob === q && return true
-    a, b = prob.data, q.data
-    _covariance(prob) == _covariance(q) || return false
-    _noise1(prob) == _noise1(q) || return false
-    _cross_terms(prob) == _cross_terms(q) || return false
-    same_fns = typeof(prob) == typeof(q) &&
-        all(f -> f in (:data, :formulation, :noise_order, :cross_terms) ||
-                 _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
-    same_field(f) = f in (:x0, :P0, :params) || isequal(getfield(a, f), getfield(b, f)) ||
-                    (a.Qf isa Function && f === :Qf && _same_fn(a.Qf, b.Qf))
-    same_data = all(same_field, fieldnames(ProblemData)) &&
-        (a.params === nothing) == (b.params === nothing) &&
-        (a.params === nothing || keys(a.params) == keys(b.params))
-    same_fns && same_data
-end
-
-"""
-    _same_fn(f, g) -> Bool
-
-Are two user maps the same?  Identical, or closures of one type whose captured
-values are equal (recursively, a closure may capture a closure).  The type alone is
-not enough: `make(k) = (x, u, t) -> ... k ...` gives one closure type for every `k`,
-and the engine's trace holds the first `k` as a constant.  Anything not comparable
-by `isequal` (a captured variable that is reassigned, held in a `Core.Box`) counts
-as different, which only costs a new Engine.
-"""
-function _same_fn(f, g)
-    f === g && return true
-    typeof(f) === typeof(g) || return false
-    all(i -> _same_captured(getfield(f, i), getfield(g, i)), 1:nfields(f))
-end
-_same_captured(a, b) = a isa Function ? _same_fn(a, b) : (a === b || isequal(a, b))
-
-"""
-    _sync_engine!(e, prob) -> e
-
-Copy `prob`'s initial condition and parameter values into `e`, so that
-`build_solver(prob; engine = e)` solves `prob` and not whatever the engine held.
-"""
-function _sync_engine!(e::Engine, prob)
-    d = prob.data
-    d.params === nothing || _update_params!(e, d.x0, pairs(d.params))
-    update_boundary!(e; x0=d.x0, P0=e.hasP ? d.P0 : nothing)
-    e
-end

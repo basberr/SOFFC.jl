@@ -1,4 +1,4 @@
-# linear_solver = :sweeps (src/sweeps*.jl): P and S eliminated by Lyapunov sweeps,
+# linear_solver = :sweeps (src/sweeps/): P and S eliminated by Lyapunov sweeps,
 # projected PCG on the exact KKT.  The Newton steps are exact, so with MadNLP's own
 # regularisation rule (`sweep_reduced_regularization = false`) the iterates must be
 # those of a direct solver: same iteration count, same objective to rounding.  The
@@ -6,6 +6,19 @@
 # there only the optimum is compared.
 
 using SparseArrays
+
+@testset "PCG chunk reductions" begin
+    ct = ContinuousTimeSOFFCExa
+    values = Float32[-7, -3, -9, -1]
+    partial_sum(lo, hi) = sum(@view values[lo:hi])
+    partial_max(lo, hi) = maximum(@view values[lo:hi])
+    for nch in (1, 2, 4)
+        bounds = ct._balanced(ones(Int, length(values)), nch)
+        part = fill(NaN, nch)
+        @test (@inferred ct._pfor_sum(partial_sum, bounds, part)) === -20.0
+        @test (@inferred ct._pfor_max(partial_max, bounds, part)) === -1.0
+    end
+end
 
 const MADNLP_RULE = (; sweep_reduced_regularization=false, sweep_dual_init=:madnlp,
     sweep_mreg=true)
@@ -485,9 +498,9 @@ end
         x = MadNLP.solve_linear_system!(bt, copy(rhs))
         @test norm(A_full * x - rhs) / norm(rhs) < 1e-13
     end
-    # 64 defining variables per stage with cumulative growth across columns:
-    # Frobenius-norm guard ||S_b||_F^2 <= 1e6 must keep direct-solve accuracy tight
-    let
+    # Exercise both threaded stage solves. Growth in the second chain triggers
+    # the Frobenius-norm guard and switches to dense interior elimination.
+    for growth in (0.75, 1.15)
         M, nc, nu, nw = 2, 2, 2, 64
         nnode = nc + nu + nw
         nrow = nc + nw
@@ -514,10 +527,9 @@ end
                 add_sym!(ro + i, vo + i, 1.0)
                 b > 1 && add_sym!(ro + i, (b - 2) * nnode + i, -1.0)
             end
-            # Chain J_ww with mild amplification per row so entries stay < 1e4 but ||S||_F^2 > 1e6
             for i in 1:nw
                 add_sym!(ro + nc + i, vo + nc + nu + i, 1.0)
-                i > 1 && add_sym!(ro + nc + i, vo + nc + nu + i - 1, -1.15)
+                i > 1 && add_sym!(ro + nc + i, vo + nc + nu + i - 1, -growth)
                 i == 1 && add_sym!(ro + nc + 1, vo + nc + 1, 1.0)
             end
         end
@@ -525,8 +537,10 @@ end
         L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
             1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
-        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, 1)
+        bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, M)
         MadNLP.factorize!(bt)
+        @test bt.use_def == (growth < 1)
+        @test bt.condensed && !bt.use_fallback
         A_full = Symmetric(Matrix(csc), :L)
         rng = MersenneTwister(123)
         worst = 0.0

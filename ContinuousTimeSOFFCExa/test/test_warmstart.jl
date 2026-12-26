@@ -39,8 +39,8 @@ end
         print_level=MadNLP.ERROR)
     guess = complete_guess(prob, states(sol_det), controls(sol_det))
 
-    sol_good = solve(prob; guess=guess, linear_solver=:mumps, max_iter=500,
-        tol=1e-8, print_level=MadNLP.ERROR)
+    sol_good = solve(prob; init=guess, linear_solver=:mumps, max_iter=500,
+        tol=1e-8, print_iter=false)
     # `guess = sol_det` has no P/S: they stay at their (bad) defaults.
     sol_blind = solve(prob; guess=sol_det, linear_solver=:mumps, max_iter=500,
         tol=1e-8, print_level=MadNLP.ERROR)

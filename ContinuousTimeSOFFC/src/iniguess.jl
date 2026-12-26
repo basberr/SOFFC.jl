@@ -185,7 +185,8 @@ finite, else integrated from the Lyapunov equation. Only the first `nx` rows of
 function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     colloc::Union{Nothing,OrthogonalCollocation},
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
-    popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact, with_P::Bool=true, u_mid=nothing)
+    popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact, with_P::Bool=true,
+    u_mid=nothing, L_mid=nothing)
 
     (; nx) = ocp.dim
     (; ref) = ocp.set
@@ -228,7 +229,9 @@ function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
     cguess = _eval_traj_x(C_fun, xguess, tguess, par_array, TY)
     hguess = _eval_traj_x(H_fun, xguess, tguess, par_array, TY)
 
-    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess, u_mid=same_grid && !isnothing(u_mid) ? copy(u_mid) : nothing)
+    return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess, ẋ=ẋguess,
+        u_mid=same_grid && !isnothing(u_mid) ? copy(u_mid) : nothing,
+        L_mid=same_grid ? L_mid : nothing)
 end
 
 # A guess trajectory must fit the problem: nu control rows, at least nx state rows
@@ -287,10 +290,20 @@ function build_iniguess(prob::Union{Det,Sooc}, uguess::_UGuess; method::Symbol=:
     build_iniguess(prob, x_mat, u_mat, tsolver; method=method)
 end
 
+# Explicit covariance stores held gains. Sampling the node table would
+# select the next interval at each interior jump.
+function _midpoint_gains(sol::AbstractSolution)
+    tr = sol.nlp
+    (isnothing(tr) || isnothing(tr.L) || !isnothing(tr.S)) && return nothing
+    stack(tr.L, tr.u.t)
+end
+_midpoint_gains(ini::Iniguess) = ini.L_mid
+
 function _midpoint_guess!(prob,sol,method)
     u_mid = isnothing(sol.nlp) ? nothing : sol.nlp.u.values
+    L_mid = prob isa Soffc && size(sol.x,1) == prob.ocp.dim.nx ? _midpoint_gains(sol) : nothing
     prob.ini = _openloop_iniguess(prob.ocp,prob.fun,prob.discretization,prob.colloc,
-        sol.x,sol.u,sol.t; method,with_P=false,u_mid)
+        sol.x,sol.u,sol.t; method,with_P=false,u_mid,L_mid)
     nothing
 end
 

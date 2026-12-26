@@ -1,54 +1,58 @@
+# Build the moment workspace, propagate the filter and regulator equations and
+# evaluate their contribution to the cost.
+
 # One pivoted LU per Hamiltonian and one per graph step. Allocate the
 # factors and pivot buffers once. Each numeric pass overwrites both.
-lu_storage(n) = lu!(Matrix{Float64}(I,n,n))
-flow_storage(n) = (;T=zeros(2n,2n),E=zeros(2n,2n),den=lu_storage(2n))
+lu_storage(n,T=Float64) = lu!(Matrix{T}(I,n,n))
+flow_storage(n,T=Float64) = (;T=zeros(T,2n,2n),E=zeros(T,2n,2n),den=lu_storage(2n,T))
 
 function workspace(e,k,P0,weight,counts)
     length(counts) == e.M && all(m->m isa Integer && m > 0, counts) ||
         throw(ArgumentError("provide a positive substep count per interval"))
+    T = CT._eltype(e)
     n,m = e.nx,e.nu
     ny,nw = k.sizes[5][1],k.sizes[4][2]
     parent = [i for i in 1:e.M for _ in 1:counts[i]]
-    grid = (;edge=cumsum([1;counts]),dt=e.dtau ./ counts,parent)
+    grid = (;edge=cumsum([1;counts]),dt=T(e.dtau) ./ counts,parent)
     N = length(parent)
     function node()
-        common = (;fac=lu_storage(length(k.mass_rows)),A=zeros(n,n),G=zeros(n,nw),
-                  Q=zeros(n,n),D=zeros(n,n),V=zeros(n,n))
-        k.openloop && return (;c=common,fp=flow_storage(n))
-        c = (;common...,B=zeros(n,m),
-            WC=zeros(ny,n),BR=zeros(n,m),H=zeros(k.sizes[6]),
-            L=zeros(n,n),C=zeros(ny,n),R=zeros(m,m),
-            N=zeros(n,m),Ac=zeros(n,n),Qc=zeros(n,n))
-        (;c,fp=flow_storage(n),fs=flow_storage(n))
+        common = (;fac=lu_storage(length(k.mass_rows),T),A=zeros(T,n,n),G=zeros(T,n,nw),
+                  Q=zeros(T,n,n),D=zeros(T,n,n),V=zeros(T,n,n))
+        k.openloop && return (;c=common,fp=flow_storage(n,T))
+        c = (;common...,B=zeros(T,n,m),
+            WC=zeros(T,ny,n),BR=zeros(T,n,m),H=zeros(T,k.sizes[6]),
+            L=zeros(T,n,n),C=zeros(T,ny,n),R=zeros(T,m,m),
+            N=zeros(T,n,m),Ac=zeros(T,n,n),Qc=zeros(T,n,n))
+        (;c,fp=flow_storage(n,T),fs=flow_storage(n,T))
     end
     # All subdivisions of one interval share the frozen coefficients.
     nodes = [node() for _ in 1:e.M][parent]
-    mats(count) = [zeros(n,n) for _ in 1:count]
+    mats(count) = [zeros(T,n,n) for _ in 1:count]
     ns = k.openloop ? 0 : N
     allP,allS = mats(N+1),mats(ns+1) # SOOC needs only the terminal weight
     copyto!(allP[1],P0)
     weight isa AbstractMatrix && copyto!(allS[end],weight)
-    par = collect(Float64, values(CT.params(e)))
-    z = [[zeros(k.nv);e.dtau*(i-0.5);par;zeros(k.noise ? n*nw : 0)] for i in 1:e.M]
+    par = collect(T, values(CT.params(e)))
+    z = [[zeros(T,k.nv);T(e.dtau*(i-0.5));par;zeros(T,k.noise ? n*nw : 0)] for i in 1:e.M]
     r = (;allP,allS,P=allP[grid.edge],S=k.openloop ? nothing : allS[grid.edge],
-        U=[lu_storage(n) for _ in 1:(k.openloop ? e.M : N)],V=[lu_storage(n) for _ in 1:ns],
+        U=[lu_storage(n,T) for _ in 1:(k.openloop ? e.M : N)],V=[lu_storage(n,T) for _ in 1:ns],
         nodes,z,dt=grid.dt[parent],grid,
-        terminal_hess=zeros(weight isa AbstractMatrix || isnothing(weight.contract) ? 0 : length(weight.contract.rows)),
-        terminal_nz=zeros(weight isa AbstractMatrix ? 0 : length(weight.rows)),
-        terminal=[zeros(n);e.prob.data.T;par],weight)
+        terminal_hess=zeros(T,weight isa AbstractMatrix || isnothing(weight.contract) ? 0 : length(weight.contract.rows)),
+        terminal_nz=zeros(T,weight isa AbstractMatrix ? 0 : length(weight.rows)),
+        terminal=[zeros(T,n);T(e.prob.data.T);par],weight)
     # Parallel chunks own disjoint scratch, even when tasks migrate.
     function localwork()
-        raw = zeros(k.edges[end])
+        raw = zeros(T,k.edges[end])
         blocks = [reshape(view(raw,k.edges[i]+1:k.edges[i+1]),k.sizes[i]) for i in eachindex(k.sizes)]
-        mass = mass_work(k.mass_rows,n,max(n+nw,m))
-        (;raw,blocks,mass,crossA=zeros(n,n),crossQ=zeros(n,n),sensor=zeros(ny,ny),BT=zeros(m,n),tmpG=zeros(n,m),
-          noise=zeros(n,m,nw),nz=zeros(length(k.rows)),hu=zeros(length(k.curvature)),
-          delta=zeros(2n,n),Z=zeros(2n,n),tmp=zeros(n,n),
-          weights=ntuple(_->zeros(n,n),6),adj=ntuple(_->zeros(n,n),5),x=zeros(n,n),y=zeros(n,n))
+        mass = mass_work(k.mass_rows,n,max(n+nw,m),T)
+        (;raw,blocks,mass,crossA=zeros(T,n,n),crossQ=zeros(T,n,n),sensor=zeros(T,ny,ny),BT=zeros(T,m,n),tmpG=zeros(T,n,m),
+          noise=zeros(T,n,m,nw),nz=zeros(T,length(k.rows)),hu=zeros(T,length(k.curvature)),
+          delta=zeros(T,2n,n),Z=zeros(T,2n,n),tmp=zeros(T,n,n),
+          weights=ntuple(_->zeros(T,n,n),6),adj=ntuple(_->zeros(T,n,n),5),x=zeros(T,n,n),y=zeros(T,n,n))
     end
     nch = min(e.M,Threads.nthreads())
     (;r,seq=mats(k.openloop ? 1 : 6),lp=mats(N),ls=mats(ns),
-      failed=zeros(Bool,nch),chunk=[localwork() for _ in 1:nch],grads=[zeros(k.nv) for z in r.z])
+      failed=zeros(Bool,nch),chunk=[localwork() for _ in 1:nch],grads=[zeros(T,k.nv) for z in r.z])
 end
 
 function sym!(A)
@@ -58,17 +62,23 @@ function sym!(A)
     A
 end
 
+struct NonfiniteFactor <: Exception end
+const MomentFailure = Union{SingularException,PosDefException,NonfiniteFactor}
+
 function factor!(fac)
-    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv)
+    # Reject an overflowing trial inside the worker. LAPACK's default
+    # finite check throws ArgumentError, which also signals programming errors.
+    all(isfinite,fac.factors) || throw(NonfiniteFactor())
+    _,_,info = LinearAlgebra.LAPACK.getrf!(fac.factors,fac.ipiv;check=false)
     iszero(info) || throw(SingularException(info))
     fac
 end
 
 # After permutation M = diag(M[rows,rows], I). Only a proper subblock
 # needs packing. Each worker reuses its scratch across intervals.
-function mass_work(rows,n,width)
+function mass_work(rows,n,width,T=Float64)
     b = length(rows) == n ? 0 : length(rows)
-    (;rows,left=zeros(b,width),right=zeros(b,width),product=zeros(b,b))
+    (;rows,left=zeros(T,b,width),right=zeros(T,b,width),product=zeros(T,b,b))
 end
 
 function factor_mass!(fac,M,rows)
@@ -105,7 +115,7 @@ function mass_pullback!(work,fac,bar,Y)
     jm = work.blocks[1]
     if length(rows) == size(Y,1)
         ldiv!(fac',bar)
-        mul!(jm,bar,Y',-1.,1.)
+        mul!(jm,bar,Y',-1,1)
     else
         X = view(left,:,axes(Y,2))
         Z = view(right,:,axes(Y,2))
@@ -131,12 +141,12 @@ function refresh_flow!(f, h, A, D, W)
     end
     # B = I − Θ/2 + Θ²/12.
     B = f.den.factors
-    B .= -0.5 .* Θ
+    B .= Θ ./ -2
     for i in axes(B, 1)
         B[i, i] += 1
     end
     # The [2/2] Padé numerator is B + Θ, so r(Θ) = I + B \ Θ.
-    mul!(B, Θ, Θ, 1/12, 1.0)
+    mul!(B, Θ, Θ, inv(eltype(B)(12)), one(eltype(B)))
     ldiv!(factor!(f.den), copyto!(pade, Θ))
     for i in axes(pade, 1)
         pade[i, i] += 1
@@ -150,7 +160,7 @@ function step!(Xout, fac, f, Xin)
     U, pade = fac.factors, f.E
     @views begin
         copyto!(U, pade[1:n, 1:n])
-        mul!(U, pade[1:n, n+1:end], Xin, 1., 1.)
+        mul!(U, pade[1:n, n+1:end], Xin, 1, 1)
     end
     graph_step!(Xout, factor!(fac), pade, Xin)
 end
@@ -160,7 +170,7 @@ function graph_step!(Xout, fac, pade, Xin)
     n = size(Xin, 1)
     @views begin
         copyto!(Xout, pade[n+1:end, 1:n])
-        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1., 1.)
+        mul!(Xout, pade[n+1:end, n+1:end], Xin, 1, 1)
     end
     # Xout holds V until the right solve Xout * U = V.
     sym!(rdiv!(Xout, fac))
@@ -178,7 +188,7 @@ function riccati_pair!(first!,second!,w)
         second!(w)
         nothing
     catch err
-        err isa Union{SingularException,PosDefException} || rethrow()
+        err isa MomentFailure || rethrow()
         err
     end
     try
@@ -322,7 +332,7 @@ function moment_chunks!(f,w)
         try
             f(t,w.chunk[t])
         catch err
-            err isa Union{SingularException,PosDefException} || rethrow()
+            err isa MomentFailure || rethrow()
             w.failed[t] = true
         end
     end
@@ -357,7 +367,7 @@ function refresh!(w,e,k,v)
     try
         k.openloop ? openloop_cost!(w) : propagate!(w)
     catch err
-        err isa Union{SingularException,PosDefException} || rethrow()
+        err isa MomentFailure || rethrow()
         Inf
     end
 end
@@ -365,13 +375,14 @@ end
 # Estimate the local integrated cost with the same incoming moments.
 # This setup calculation does not change the nominal collocation mesh.
 function local_integral(c,P0,S0,h,m)
+    T = eltype(P0)
     n = size(P0,1)
     dt = h/m
-    fp,fs = flow_storage(n),flow_storage(n)
+    fp,fs = flow_storage(n,T),flow_storage(n,T)
     refresh_flow!(fp,dt,c.A,c.D,c.V)
     refresh_flow!(fs,dt,c.Ac',c.L,c.Qc)
-    fac = lu_storage(n)
-    P = [zeros(n,n) for _ in 1:m+1]
+    fac = lu_storage(n,T)
+    P = [zeros(T,n,n) for _ in 1:m+1]
     P[1] = P0
     for j in 1:m
         step!(P[j+1],fac,fp,P[j])

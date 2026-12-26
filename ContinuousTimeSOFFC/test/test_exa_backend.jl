@@ -1,13 +1,10 @@
 # ExaBackend vs JuMPBackend on the toy problem of runtests.jl.
-# Needs ContinuousTimeSOFFCExa and JuMP in the active environment, e.g. from the root of
-# the SOFFC.jl repository:
-#   julia --project=papers ContinuousTimeSOFFC/test/test_exa_backend.jl
+# Run from the repository root with julia --project=. ContinuousTimeSOFFC/test/runtests_exa.jl
 using Test
 using ContinuousTimeSOFFC
 using ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
-import JuMP
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; σ) = ocp.par
@@ -150,7 +147,8 @@ end
     @test e2j.ini.σ === nothing
     solve!(e2j, JuMPBackend(); SO...)
     @test isfinite(e2j.cost)
-    @test JuMP.is_solved_and_feasible(e2j.mod)
+    @test is_solved(e2j)
+    @test isnothing(e2j.exa_stats) && isnothing(e2j.engine)
 
     # s0: free (NaN) components are pinned to the guess; a box on the others still errors
     Ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)

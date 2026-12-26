@@ -1,5 +1,8 @@
+# Evaluate reduced chance margins and propagate their penalties through the mean
+# and covariance derivatives.
+
 # Rows for the same event share the compiled value, gradient and Hessian.
-struct ChanceRow
+struct ChanceRow{T}
     node::Int
     step::Int
     moving_initial::Bool
@@ -7,13 +10,13 @@ struct ChanceRow
     evaluate!::CoefficientKernel
     hrow::Vector{Int}
     hcol::Vector{Int}
-    data::Vector{Float64}
+    data::Vector{T}
 end
 
-function chance_rows(p,grid,path,terminal,path_probability,terminal_probability)
+function chance_rows(p,grid,path,terminal,path_probability,terminal_probability,T=Float64)
     d = p.data
     n = d.nx
-    rows = ChanceRow[]
+    rows = ChanceRow{T}[]
     free = CT._free_time(d)
     z = Sy.variables(:z,1:n+1+CT._npar(d)+free)
     x,τ = z[1:n],z[n+1]
@@ -28,9 +31,9 @@ function chance_rows(p,grid,path,terminal,path_probability,terminal_probability)
         dc = free ? [a;Sy.derivative(c,tf)] : a
         I,J,H = findnz(Sy.sparsejacobian(a,vars))
         moving = first(nodes)==1 && CT._initial_clock(c,a,τ,tf)
-        f! = kernel(CT._emit_expr(:iip,[c;dc;H],z))
+        f! = kernel(CT._emit_expr(:iip,[c;dc;H],z),T)
         for i in nodes
-            push!(rows,ChanceRow(i,grid.edge[i],i==1 && moving,κ,f!,I,J,zeros(1+length(dc)+length(H))))
+            push!(rows,ChanceRow(i,grid.edge[i],i==1 && moving,κ,f!,I,J,zeros(T,1+length(dc)+length(H))))
         end
     end
     rows
@@ -40,7 +43,8 @@ function chance_workspace(a,p;chance_path=nothing,chance_terminal=nothing,
                           path_probability=.99,terminal_probability=.99,
                           variance_floor=1e-12,penalty=10.,lagged=false,region=nothing)
     r = a.w.r
-    rows = chance_rows(p,r.grid,chance_path,chance_terminal,path_probability,terminal_probability)
+    T = CT._eltype(a.e)
+    rows = chance_rows(p,r.grid,chance_path,chance_terminal,path_probability,terminal_probability,T)
     m,n = length(rows),a.e.nx
     state = CT._chance_state(m,variance_floor,penalty,lagged,region)
     stages = lagged && !isnothing(chance_path) ? (1:a.e.M) :
@@ -51,8 +55,8 @@ function chance_workspace(a,p;chance_path=nothing,chance_terminal=nothing,
     free && push!(z,p.data.T)
     indices = [free ? [first(ranges(a.e,i));clock(a.e,i)] : first(ranges(a.e,i)) for i in 1:a.e.M]
     ids = findall(row -> row.node != 1 || row.moving_initial, rows)
-    (;state...,rows,ids,stages,indices,z,Va=zeros(n),
-      curvature=[zeros(n+free,n+free) for _ in stages],
+    (;state...,rows,ids,stages,indices,z,Va=zeros(T,n),
+      curvature=[zeros(T,n+free,n+free) for _ in stages],
       prices=zero.(r.allP),target=zero.(r.allP))
 end
 
@@ -80,9 +84,22 @@ function chance_geometry!(w,e,v)
             row = s.rows[i]
             s.λ[i] == 0 && continue
             a = view(row.data,2:n+1)
-            mul!(s.prices[row.step],a,a',s.λ[i]*row.κ^2/(2s.anchor[i]),1.)
+            mul!(s.prices[row.step],a,a',eltype(a)(s.λ[i]*row.κ^2/(2s.anchor[i])),1)
         end
     end
+end
+
+# A projection along a null direction can round just below zero. Only
+# absorb cancellation at the scale of this quadratic form. A larger
+# negative value invalidates the trial, regardless of the user's floor.
+function projected_variance(a, Va, P, Σ=nothing)
+    v = dot(a,Va)
+    if v < 0
+        scale = maximum(abs,P) + (isnothing(Σ) ? zero(v) : maximum(abs,Σ))
+        bound = 8length(a)*eps(eltype(a))*scale*sum(abs,a)^2
+        return -v <= bound ? zero(v) : oftype(v,NaN)
+    end
+    v
 end
 
 # With V=P+Σ, a=∇g and σ²=a'Va+ε the local derivatives are
@@ -96,8 +113,8 @@ function chance_terms!(s,P,Σ)
         j = row.step
         a = view(row.data,2:n+1)
         mul!(s.Va,P[j],a)
-        mul!(s.Va,Σ[j],a,1.,1.)
-        variance = dot(a,s.Va)+s.variance_floor
+        mul!(s.Va,Σ[j],a,1,1)
+        variance = projected_variance(a,s.Va,P[j],Σ[j])+s.variance_floor
         isfinite(variance) && variance > 0 || return Inf
         σ = sqrt(variance)
         c = row.data[1]+row.κ*σ
@@ -106,7 +123,7 @@ function chance_terms!(s,P,Σ)
             cost = CT._lagged_step!(s,i,row.data[1],row.κ*σ)
         else
             μ,cost = CT._chance_step!(s,i,c)
-            μ == 0 || mul!(s.target[j],a,a',μ*row.κ/(2σ),1.)
+            μ == 0 || mul!(s.target[j],a,a',eltype(a)(μ*row.κ/(2σ)),1)
         end
         penalty += cost
     end
@@ -138,14 +155,14 @@ function add_mean_gradient!(out,e,s,P,Σ)
         else
             g .+= μ .* dc
             if s.lagged && μ > 0
-                mul!(s.curvature[b-first(s.stages)+1],dc,dc',s.ρ[],1.)
+                mul!(s.curvature[b-first(s.stages)+1],dc,dc',eltype(a)(s.ρ[]),1)
             end
         end
         # Only a changing normal contributes the (∇²g)Va term.
         isempty(row.hrow) && continue
         mul!(s.Va,P[row.step],a)
-        mul!(s.Va,Σ[row.step],a,1.,1.)
-        σ = sqrt(dot(a,s.Va)+s.variance_floor)
+        mul!(s.Va,Σ[row.step],a,1,1)
+        σ = sqrt(projected_variance(a,s.Va,P[row.step],Σ[row.step])+s.variance_floor)
         weight = s.lagged ? s.λ[i]*row.κ^2/s.anchor[i] : μ*row.κ/σ
         for j in eachindex(row.hrow)
             col = row.hcol[j]
@@ -172,7 +189,7 @@ function chance_curvature(cb,e,s)
         pack_curvature!(out,n,s.curvature)
         out
     end
-    merge(cb,(;O,objh! = Callback(objh!)))
+    merge(cb,(;O,objh! = Callback(CT._eltype(e),objh!)))
 end
 
 function explicit_penalty!(w,e,v,Σ,cost)
@@ -216,7 +233,7 @@ function priced_forward!(a,w,v,Hu)
             W,T = s.prices[j],s.target[j]
             maximum(abs(W[i]-T[i]) for i in eachindex(W))/(1+maximum(abs,T))
         end
-        if err < 1e-10
+        if err < max(1e-10,32eps(CT._eltype(e)))
             correction = sum(dot(W,P)+dot(W,Z) for (W,P,Z) in zip(s.prices,r.allP,Σ))
             return cost-correction+penalty
         end
@@ -253,7 +270,8 @@ function check_initial_chance(a,tol,probability)
         row.moving_initial && continue
         row.evaluate!(row.data,s.z)
         normal = view(row.data,2:n+1)
-        σ = sqrt(dot(normal,r.P[1],normal) + s.variance_floor)
+        mul!(s.Va,r.P[1],normal)
+        σ = sqrt(projected_variance(normal,s.Va,r.P[1]) + s.variance_floor)
         s.c[i] = row.data[1] + row.κ*σ
         CT._check_initial_margin(s.c[i],tol,index,probability)
     end

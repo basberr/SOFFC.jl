@@ -53,7 +53,7 @@ interpolated onto the new grid.
 | Keyword | Default | Description |
 |---------|---------|-------------|
 | `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
-| `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-8` for reduced KKT and all chance solves. Other full KKT solves use `1e-6` for Float64 and `1e-4` for Float32. |
+| `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-4` for Float32. For Float64 it uses `1e-8` for reduced KKT and chance solves, and `1e-6` for other full KKT solves. |
 | `max_iter` | `5000` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
@@ -109,6 +109,9 @@ end
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
 function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
     prob.solved = false   # until this solve! converges (see is_solved)
+    prob.exa_stats = nothing
+    # Even on the same grid, only the last backend holds the current iterate.
+    typeof(prob.backend) === typeof(backend) || reset_model!(prob)
     prob.backend = backend
     _regrid!(prob, _discretization(backend))
     if opts.iterative && !isnan(prob.cost)

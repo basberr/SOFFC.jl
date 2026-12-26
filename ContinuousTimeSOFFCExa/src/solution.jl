@@ -80,6 +80,29 @@ struct Solution{E}
 end
 
 """
+    is_solved(result)
+
+Whether a `solve`, `resolve!` or `solve_chance` result reached
+`:SOLVE_SUCCEEDED`. For chance constraints this checks the outer status.
+"""
+is_solved(result::Union{Solution,NamedTuple}) = result.status === :SOLVE_SUCCEEDED
+
+"""
+    solver_stats(result)
+
+Return the status, iteration count and solver time in seconds. Chance solves
+sum the inner iterations and times. `inner_status`, `primal_feas` and
+`dual_feas` describe the final MadNLP solve.
+"""
+solver_stats(s::Solution) = (; s.status, s.iter, s.time, inner_status=s.status,
+    primal_feas=s.stats.primal_feas, dual_feas=s.stats.dual_feas)
+function solver_stats(result::NamedTuple)
+    iter = sum(h.iter for h in result.history)
+    time = sum(h.time for h in result.history)
+    merge(solver_stats(result.solution), (; result.status, iter, time))
+end
+
+"""
     nominal_grid(sol)
 
 Return `(t, x, u, P, S, Σ, L)` at the N nominal state nodes of a reduced KKT
@@ -141,6 +164,49 @@ Base.show(io::IO, s::Solution) = print(io,
     !_free_time(s.engine.prob) ? "" : " tf=" * string(round(s.tf, sigdigits=6)),
     " ", s.status,
     " iter=", s.iter, " ", round(s.time, digits=3), "s)")
+
+"""
+    feedback_gains(sol)
+
+Return the same stage gains as `feedback_gain_cov(sol).L`, skipping the
+estimate covariance rollout when only the feedback policy is needed.
+"""
+feedback_gains(s::Solution) = _solution_feedback(s; propagate_covariance=false).L
+
+"""
+    kalman_gains(sol)
+
+Return the Kalman gains at the nominal state nodes as an `nx × ny × N` array.
+At order zero, `K = P Cᵀ (H Hᵀ)⁻¹`. At order one the observation noise
+covariance also includes `∑ₖ Hxₖ (P + Σ) Hxₖᵀ`, where Hxₖ differentiates
+column k of H. P is the estimation error covariance and Σ the estimate
+covariance. Evaluate the maps at physical time with the solution's parameters.
+"""
+function kalman_gains(s::Solution)
+    prob = s.engine.prob
+    _hasW(prob) || throw(ArgumentError("kalman_gains requires a SOFFC solution"))
+    isempty(s.P) && throw(ArgumentError("gains unavailable after a failed moment rollout"))
+    p = _with_tf(prob.data, s.params, s.tf)
+    nx, ny = prob.data.nx, prob.data.ny
+    K = Array{Float64}(undef, nx, ny, size(s.x, 2))
+    for (j, t) in enumerate(times(s))
+        x = s.x[:, j]
+        P = unpack_P(view(s.P, :, j), nx)
+        C = ForwardDiff.jacobian(z -> collect(_u1(prob, prob.g, z, t, p)), x)
+        H = _observation_noise(prob, x, t, p)
+        V = H * H'
+        if _noise1(prob) && !isnothing(prob.H)
+            X = P + unpack_P(view(s.Σ, :, j), nx)
+            Hx = ForwardDiff.jacobian(z -> vec(_observation_noise(prob, z, t, p)), x)
+            for k in axes(H, 2)
+                Hk = @view Hx[(k-1)*ny+1:k*ny, :]
+                V += Hk * X * Hk'
+            end
+        end
+        K[:, :, j] = (P * C') / Symmetric(V)
+    end
+    K
+end
 
 """
     feedback_gain_cov(sol) -> (L, Σ)

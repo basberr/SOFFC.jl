@@ -29,6 +29,78 @@
 
     r = psd_report(sol_soffc)
     @test r.ok
+    cte = ContinuousTimeSOFFCExa
+    @test cte.is_solved(sol_soffc)
+    @test cte.solver_stats(sol_soffc).iter == sol_soffc.iter
+    @test cte.feedback_gains(sol_soffc) ≈ feedback_gain_cov(sol_soffc).L
+    K = cte.kalman_gains(sol_soffc)
+    @test size(K) == (2, 1, N)
+    @test K[:,1,end] ≈ psdstates_cov(sol_soffc, N)[:,1] / 0.3^2
+    @test_throws ArgumentError cte.kalman_gains(sol_sooc)
+end
+
+@testset "solve and build_solver share KKT defaults and overrides" begin
+    prob = build_det(11)
+    for (method, limit, tolerance) in ((:full_kkt, 200, 1e-6), (:reduced_kkt, 400, 1e-8))
+        engine = Engine(prob; method)
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, prob.data)
+        for options in ((;), (; max_iter=75, tol=1e-7))
+            direct = build_solver(prob; method, engine, options...)
+            sol = solve(prob; method, engine, options...)
+            @test sol.status == :SOLVE_SUCCEEDED
+            @test sol.engine === engine
+            actual = engine.cache[].solver
+            @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, limit)
+            @test actual.opt.tol == direct.opt.tol == get(options, :tol, tolerance)
+        end
+        # Reject in-place edits even if the caller passes the original data object.
+        d = prob.data
+        @test ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        d.u_ub[1] = 0.1
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        @test_throws ArgumentError resolve!(engine, d)
+        @test_throws ArgumentError resolve!(engine)
+        d.u_ub[1] = 50.
+        changed = plant_data(11; x0=[0.99, 0.0])
+        next = resolve!(engine, changed)
+        @test ContinuousTimeSOFFCExa.is_solved(next)
+        @test states(next)[:,1] ≈ changed.x0
+        @test_throws ArgumentError solve(prob; method, init=next, guess=next)
+        @test_throws ArgumentError build_solver(prob; method, init=next, guess=next)
+    end
+end
+
+@testset "Full KKT options are checked before reduced engine reuse" begin
+    prob = build_det(11)
+    method = :reduced_kkt
+    engine = Engine(prob; method)
+    moved = [1.5, 0.0]
+    update_boundary!(engine; x0=moved)
+    overrides = (; structural_restoration=false,
+                 structural_order=false, gain_start=:guess, sweep_dual_init=:madnlp, _chance=(;))
+    for entry in (solve, build_solver), (name, value) in pairs(overrides)
+        @test_throws ArgumentError entry(prob; method, engine, name => value)
+    end
+    @test engine.nominal.x0c == moved
+    @test engine.cache[] === nothing
+    defaults = (; structural_restoration=nothing,
+                structural_order=true, gain_start=:auto, sweep_dual_init=:auto, _chance=nothing)
+    sol = solve(prob; method, engine, autoscale=true, defaults...)
+    @test sol.status == :SOLVE_SUCCEEDED
+end
+
+@testset "Only solve restores a saved warm state" begin
+    prob = build_det(11)
+    for method in (:full_kkt, :reduced_kkt)
+        sol = solve(prob; method)
+        engine = sol.engine
+        previous = engine.cache[].solver
+        ws = warm_state(sol)
+        @test_throws ArgumentError build_solver(prob; method, engine, warm=ws)
+        @test engine.cache[].solver === previous
+        @test solve(prob; method, warm=ws).objective ≈ sol.objective rtol=1e-6
+        @test build_solver(prob; method, warm=nothing, warm_start=true) isa MadNLP.MadNLPSolver
+    end
 end
 
 @testset "resolve!: same engine, moved boundary" begin

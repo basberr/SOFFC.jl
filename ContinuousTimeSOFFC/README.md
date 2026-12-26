@@ -86,12 +86,14 @@ soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go
 soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
-For implicit midpoint on a Float64 CPU, load `ContinuousTimeSOFFCExa` and
+For implicit midpoint, load `ContinuousTimeSOFFCExa` and
 pass `ExaBackend(method=:reduced_kkt)` as the third argument to `build_det`,
 `build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
 shows how to transfer solutions, choose a Hessian and sample the output grids.
 For fixed or free final time, use [state chance constraints](docs/src/getting_started.md#state-chance-constraints-with-exa)
 to specify probabilities for state bounds, path inequalities or a terminal target.
+Inspect `soffc.exa_stats` after a solve for the status, iterations, solver time
+and final MadNLP feasibility measures.
 
 # Installation 
 
@@ -130,6 +132,20 @@ backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
 fun = build_funcs(dynamics, costs, outputs, ocp)
 soffc = build_soffc(ocp, fun, backend; problem_name)
 ```
+
+## Testing the Exa bridge
+
+From the repository root, instantiate the toolbox environment and run the
+[bridge tests](test/runtests_exa.jl) with both local packages loaded.
+
+```sh
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --project=. ContinuousTimeSOFFC/test/runtests_exa.jl
+```
+
+The [extension](ext/ContinuousTimeSOFFCExaExt/ContinuousTimeSOFFCExaExt.jl)
+loads only when both packages are present. Standalone ContinuousTimeSOFFC
+tests can still run without Exa.
 
 # References
 

@@ -21,14 +21,14 @@ of size `(nu, nx)`. Gains and bounds use physical units.
 
 Start with `linear_solver=:auto`. On CPU it selects `:sweeps` with
 moment scaling for standard Float64 SOOC and SOFFC problems.
-Deterministic problems, other KKT layouts and `nlp_scaling=true` use
+Float32 models, deterministic problems, other KKT layouts and `nlp_scaling=true` use
 `:mumps`. [Chance solves](chance.md) have separate defaults.
 
 | `linear_solver` | When to use it |
 |---|---|
 | `:mumps` | General sparse direct solve. A useful reference for comparing with sweeps. |
 | `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97` | Sparse direct alternatives with licensed HSL. Check `ContinuousTimeSOFFCExa.hsl_functional()`. |
-| `:blocktridiag` | Deterministic Float64 CPU problem with the standard KKT layout. Also used inside sweeps. |
+| `:blocktridiag` | Deterministic CPU problem with the standard KKT layout. Also used inside sweeps. |
 | `:sweeps` | Structured CPU solve for SOOC and SOFFC. |
 | `:umfpack`, `:ldl`, `:lapack` | Other MadNLP factorizations. `:lapack` uses dense matrices. |
 | `:cholmod` | Requires a positive definite system. The default KKT matrix is indefinite. |
@@ -37,8 +37,14 @@ Deterministic problems, other KKT layouts and `nlp_scaling=true` use
 
 With MadNLP 0.10 or 0.11, load `MadNLPHSL` for HSL solvers other than
 `:ma77`, which requires MadNLP 0.12.
-When choosing a solver explicitly, set `autoscale=true` to scale the
-moments. Use the same guess and scaling to compare solvers.
+When choosing a solver explicitly, set `autoscale=true` to scale both
+moment blocks. Use `autoscale=:P` or `autoscale=:S` to scale just one.
+In the covariance formulation, `:S` selects the estimate covariance `Σ`
+and the associated gain columns. An unselected block keeps its current
+scale. Use `autoscale=false` to preserve both scales. For an existing
+engine, pass the same choices as `target` to [`autoscale!`](@ref).
+
+Use the same guess and scaling to compare solvers.
 
 ```julia
 direct = solve(prob; method=:full_kkt, linear_solver=:mumps, autoscale=true, guess)
@@ -70,21 +76,62 @@ Call [`sweep_stats`](@ref) on `swept.engine` for iterations,
 full-system `fallbacks` and `inner_fallbacks`. Set `sweep_verbose=true`
 to see individual solves.
 
+## Precision
+
+Both methods accept `eltype=Float32` or `Float64` (default except on Metal).
+Float32 uses `tol=1e-4` by default. Check `eltype(sol.stats.solution)` for
+the solver precision. Returned trajectories and warm starts use Float64.
+Initialization, restoration and probability calculations can also use Float64.
+
+For poorly scaled problems, prefer Float64. In Float32 the objective may
+stabilize while the dual residual stays large. Check `sol.status`,
+`sol.stats.primal_feas` and `sol.stats.dual_feas` before using the trajectory.
+
 ## GPU execution
 
-Load the device packages before ContinuousTimeSOFFCExa in a fresh session.
+Omit `backend` to run on CPU. With a GPU, `linear_solver=:auto` picks
+`:sds` on Metal or `:cudss` on NVIDIA.
+
+| Method | CPU | GPU with `eval_on=:host` | GPU with `eval_on=:device` |
+|---|---|---|---|
+| Full KKT, direct solver | Yes | Yes | Yes |
+| Full KKT, `:sweeps` | Yes | No | No |
+| Reduced KKT | Yes | Yes | No |
+
+**Full KKT** keeps MadNLP and the linear solver on the GPU. With
+`:host`, the solver copies data for each model evaluation. With `:device`,
+the GPU also evaluates the model and derivatives. The default `:auto`
+uses `:device` except for bounded probability targets, where it uses `:host`.
+
+**Reduced KKT** sends only the sparse linear system to the GPU.
+MadNLP, midpoint evaluation, moment sweeps, adjoints and SR1 updates
+stay on the CPU. Both `:auto` and `:host` select this route, including
+for deterministic problems.
+
+On Apple Silicon, use MadNLP 0.12 and SparseDirectSolver. Metal defaults
+to Float32.
+
+```julia
+using Metal, SparseDirectSolver, KernelAbstractions, ContinuousTimeSOFFCExa
+
+gpu = Metal.MetalBackend()
+full = solve(prob; method=:full_kkt, backend=gpu, eval_on=:device)
+mid = solve(prob; method=:reduced_kkt, backend=gpu, eval_on=:host)
+```
+
+On NVIDIA, use CUDA and MadNLPGPU.
 
 ```julia
 using KernelAbstractions, CUDA, MadNLPGPU, ContinuousTimeSOFFCExa
 
-# After constructing prob
 sol = solve(prob; backend=CUDABackend(), linear_solver=:cudss)
 ```
 
-`eval_on=:host` keeps function evaluations on the CPU and factorization
-on the GPU. This adds transfers at each evaluation. Leave `codegen=:auto`
-to select compatible generated functions.
+Setup, reporting and chance multiplier updates run on the host.
+Full KKT with device evaluation uses MadNLP restoration by default.
+Setting `structural_restoration=true` transfers failed iterates to the CPU.
+First-order noise initialization may need a host guess.
 
-GPU covariance support is experimental. Structural restoration and some
-first-order noise initialization steps are CPU-only. [`gpu_readiness`](@ref)
-checks kernel arguments. Verify the solve on the target device.
+Compare warmed solves on your own model, including convergence, objective
+and seconds per iteration. For full KKT, [`gpu_readiness`](@ref) checks
+kernel arguments.

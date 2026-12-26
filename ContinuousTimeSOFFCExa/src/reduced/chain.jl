@@ -1,27 +1,29 @@
+# Factor and solve the reduced KKT system as a chain of coupled time stages.
+
 # Endpoint averaging couples both primal and dual rows to the previous
 # node. Store the chain in reverse time so the lower link E_i has
 # columns in the next time step. Keep only its active columns.
-struct ChainStage
+struct ChainStage{T}
     indices::Vector{Int}
     diagonal::Vector{NTuple{3,Int}}
     link::Vector{NTuple{3,Int}}
     cols::Vector{Int}
-    D::Matrix{Float64}
+    D::Matrix{T}
     piv::Vector{LinearAlgebra.BlasInt}
-    E::Matrix{Float64}
-    W::Matrix{Float64}
-    rhs::Matrix{Float64}
-    tmp::Matrix{Float64}
+    E::Matrix{T}
+    W::Matrix{T}
+    rhs::Matrix{T}
+    tmp::Matrix{T}
 end
 
-mutable struct ChainSolver <: CT.AbstractBlockTridiagSolver
-    csc::SparseMatrixCSC{Float64,Int32}
-    stages::Vector{ChainStage}
-    work::Vector{Float64}
-    update::Matrix{Float64}
-    rhs_buf::Vector{Float64}
-    res_buf::Vector{Float64}
-    abs_buf::Vector{Float64}
+mutable struct ChainSolver{T} <: CT.AbstractBlockTridiagSolver{T}
+    csc::SparseMatrixCSC{T,Int32}
+    stages::Vector{ChainStage{T}}
+    work::Vector{T}
+    update::Matrix{T}
+    rhs_buf::Vector{T}
+    res_buf::Vector{T}
+    abs_buf::Vector{T}
     in_pos::Int
     in_zero::Int
     in_neg::Int
@@ -31,6 +33,7 @@ mutable struct ChainSolver <: CT.AbstractBlockTridiagSolver
 end
 
 function ChainSolver(A,L,nrhs=1)
+    T = eltype(A)
     n,M = L.n,L.M
     size(A) == (n,n) && n == L.nvar+M*L.nrow && L.nvar-M*L.nnode in (0,1) ||
         throw(ArgumentError("unexpected reduced KKT dimensions"))
@@ -63,12 +66,12 @@ function ChainSolver(A,L,nrhs=1)
         cols = sort!(unique(last.(links[i])))
         link = [(k,r,searchsortedfirst(cols,c)) for (k,r,c) in links[i]]
         d,m = length(indices[i]),length(cols)
-        ChainStage(indices[i],diag[i],link,cols,zeros(d,d),zeros(LinearAlgebra.BlasInt,d),
-                   zeros(d,m),zeros(d,m),zeros(d,nrhs),zeros(m,nrhs))
+        ChainStage(indices[i],diag[i],link,cols,zeros(T,d,d),zeros(LinearAlgebra.BlasInt,d),
+                   zeros(T,d,m),zeros(T,d,m),zeros(T,d,nrhs),zeros(T,m,nrhs))
     end
     m = maximum(s->length(s.cols),stages)
-    ChainSolver(A,stages,zeros(CT._dsytrf_lwork(maximum(length,indices))),zeros(m,m),
-                zeros(n),zeros(n),zeros(n),0,0,0,false,nothing,0)
+    ChainSolver(A,stages,zeros(T,CT._sytrf_lwork(T,maximum(length,indices))),zeros(T,m,m),
+                zeros(T,n),zeros(T,n),zeros(T,n),0,0,0,false,nothing,0)
 end
 
 MN.introduce(::ChainSolver) = "Block-tridiagonal midpoint solver"
@@ -91,7 +94,7 @@ function MN.factorize!(B::ChainSolver)
     # every SR1 column and every iterative refinement solve.
     for i in reverse(eachindex(B.stages))
         s = B.stages[i]
-        CT._dsytrf!(s.D,s.piv,B.work) == 0 || return CT._activate_fallback!(B)
+        CT._sytrf!(s.D,s.piv,B.work) == 0 || return CT._activate_fallback!(B)
         p,z,q = CT._bk_inertia(s.D,s.piv)
         z == 0 || return CT._activate_fallback!(B)
         B.in_pos += p
@@ -136,7 +139,7 @@ function solve_chain!(B::ChainSolver,x)
         if !isempty(s.cols)
             tmp = chain_buffer(s.tmp,x)
             copyto!(tmp,chain_rows(chain_buffer(B.stages[i-1].rhs,x),s.cols))
-            mul!(rhs,s.W,tmp,-1.,1.)
+            mul!(rhs,s.W,tmp,-1,1)
         end
         copyto!(chain_rows(x,s.indices),rhs)
     end
@@ -156,13 +159,13 @@ function solve_updates!(B::ChainSolver,Z,U)
         copyto!(B.rhs_buf,view(U,:,j))
         fill!(view(B.rhs_buf,n+1:length(z)),0.)
         # Keep the scalar refinement and sparse retry for difficult columns.
-        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > 1e-9
+        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > max(1e-9,32eps(eltype(B.csc)))
             MN.solve_linear_system!(B,copyto!(z,B.rhs_buf))
         end
     end
 end
 
-function MN.solve_linear_system!(B::ChainSolver,x::AbstractVector{Float64})
+function MN.solve_linear_system!(B::ChainSolver{T},x::AbstractVector{T}) where T
     B.use_fallback && return CT._solve_fallback!(B,x)
     copyto!(B.rhs_buf,x)
     solve_chain!(B,x)
@@ -170,7 +173,7 @@ function MN.solve_linear_system!(B::ChainSolver,x::AbstractVector{Float64})
     # Refine with the same factors before retrying with the sparse solver.
     for attempt in 1:3
         err = CT._sym_csc_berr(B.csc,x,B.rhs_buf,B.res_buf,B.abs_buf)
-        err <= 1e-9 && return x
+        err <= max(1e-9,32eps(eltype(B.csc))) && return x
         (attempt == 3 || !isfinite(err)) && break
         x .+= solve_chain!(B,B.res_buf)
     end

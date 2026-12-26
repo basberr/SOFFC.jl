@@ -36,3 +36,13 @@
     @test !hasproperty(soffc_no_mass, :Q)
     @test !hasproperty(soffc_no_mass, :R)
 end
+
+@testset "Packed symmetric indices" begin
+    for n in (1, 2, 5)
+        rows, cols, positions = ContinuousTimeSOFFCExa._vech_indices(n)
+        @test issymmetric(positions)
+        @test pack_vech(positions) == eachindex(rows)
+        @test all(rows .>= cols)
+        @test positions[CartesianIndex.(rows, cols)] == eachindex(rows)
+    end
+end
