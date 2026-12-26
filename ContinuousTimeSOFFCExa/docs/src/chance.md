@@ -30,6 +30,9 @@ Use `Interval(lower, upper)` for a scalar map. For two coordinates,
 use `Disk(center, radius)` or `Rectangle(lower, upper)`. A disk target
 accounts for uncertainty even when the mean is at its center.
 
+If `position(x)` is your function mapping the plant state to two coordinates,
+pass it as `InRegion((x, t) -> position(x), Disk((0.0, 0.0), 0.5))`.
+
 Path and target functions receive physical time. Append `params` if the
 model declares parameters. With free duration, use `params.tf` for the
 current duration. For time-dependent branches use `ifelse` and keep the
@@ -45,21 +48,35 @@ trajectory.
 The solver linearizes nonlinear paths and target maps. A path with
 a vanishing gradient can hide uncertainty. Validate nonlinear events by
 simulation. Use functions that Symbolics can differentiate twice.
-Full KKT needs three derivatives for paths and one-sided intervals.
+Full KKT with a direct solver needs three derivatives of nonlinear event maps
+because the projected covariance already contains the map's Jacobian.
 
 ## Chance solver options and status
 
 | Method | How constraints enter the solve |
 |---|---|
-| [Full KKT](backends.md) with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` | Native inequalities unless there is a bounded target |
+| [Full KKT](backends.md) with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` | Native inequalities for all events |
 | Full KKT with `:sweeps` | Repeated solves with updated penalties and multipliers |
 | [Reduced KKT](reduced.md) (default) | Repeated solves with eliminated or explicit gains |
 
-For bounded targets, the host computes the hit probability and updates
-the multiplier in Float64 between solves. With `eltype=Float32`, MadNLP
-and the KKT solver still use Float32. Full KKT converts the penalty
-coefficients before sending them to the GPU with `eval_on=:device`.
-Reduced KKT uses the GPU only for linear solves.
+For a bounded interval, disk or rectangle, a direct full KKT solve adds
+one inequality for the probability of reaching the entire target. MadNLP
+computes its multiplier in the same solve as the path and dynamics constraints.
+The host computes the probability and its derivatives in Float64, even with
+`eval_on=:device`. The remaining callbacks can run on the device.
+
+For a target probability above 0.5, the projected Gaussian mean must lie
+inside the convex target. Otherwise a separating half-space limits the
+probability to at most 0.5. Outside the target the native inequality adds
+a cubic distance term to guide the solver when probability gradients vanish.
+The term and its first two derivatives vanish inside and on the boundary.
+The reported terminal margin always uses the requested probability minus
+the computed hit probability.
+
+Reduced KKT and full KKT with `:sweeps` update the target multiplier and
+the terminal mean and covariance weights between solves. For a comparison
+on the same implicit Euler grid, solve with `method=:full_kkt` and switch
+`linear_solver` between `:mumps` and `:sweeps`.
 
 For scalar margins, `chance_update=:auto` starts with `:lagged` and can
 switch to `:anderson`. Use `:coupled` to recompute the margin at each

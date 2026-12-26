@@ -225,6 +225,14 @@ function check_restarts()
         solve!(det; init=0., opts...)
         @test is_solved(det) && maximum(det.sol.u) > 0.1
         old = det.engine.engine
+        @test old.cache[].solver.opt.max_iter == 500
+        p = ext._exa_problem(:det, o, f, "")
+        @test CTE.is_solved(CTE.solve(p; method, init=det.sol))
+        nodes = reshape(collect(range(-1.,1.;length=o.dim.N)),1,:)
+        build_iniguess(det, (-1.,1.))
+        start = CTE.build_iniguess(p, nodes; method)
+        @test start.x ≈ det.ini.x atol=1e-8
+        @test start.u ≈ (method === :full_kkt ? det.ini.u[:,2:end] : ext._midpoint_controls(det.ini))
         det.ocp.set.umax[1] = 0.1
         solve!(det; iterative=true, opts...)
         @test is_solved(det) && det.engine.engine !== old
@@ -243,6 +251,8 @@ function check_restarts()
     old = cfg.engine.engine
     L = stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)
     @test maximum(L) > 0.3
+    start = CTE.build_iniguess(old.prob, cfg.sol; method=:reduced_kkt)
+    @test start.L == L && start.u == cfg.sol.nlp.u.values
     copy_cfg = build_soffc(o, f, b)
     build_iniguess(copy_cfg, cfg.sol)
     @test copy_cfg.ini.L_mid == L

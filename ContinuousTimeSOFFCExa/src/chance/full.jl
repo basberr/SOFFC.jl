@@ -99,7 +99,11 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
         end
         add_block!(g,dot(a,V*a),κ,max(1,first(nodes)-1):e.M)
     end
-    endpoint = if !isnothing(region)
+    endpoint = if native && !isnothing(region)
+        push!(initial,0.)
+        push!(ids,length(initial))
+        _native_region(e,region,terminal_probability,variance_floor,x,something(tf,d.T),p,V,w,par)
+    elseif !isnothing(region)
         o = (e.M-1)*e.nnode
         ix = (o+e.code.ox) .+ (1:n)
         ip = (o+e.code.oP) .+ (1:np)
@@ -161,8 +165,11 @@ function _event_eval!(out,x,s,which,y=nothing)
 end
 
 function _add_chance_constraints(core,v,s,host_eval)
+    bounded = s.endpoint isa _NativeRegion
+    n = length(s.ids) - bounded
+    n == 0 && return _add_region_constraint(core,v,s.endpoint,s.par)
     T = eltype(s.par[])
-    core, rows = ExaModels.add_con(core,length(s.ids);lcon=T(-Inf),ucon=zero(T))
+    core, rows = ExaModels.add_con(core,n;lcon=T(-Inf),ucon=zero(T))
     core, _ = ExaModels.add_eval(core,(rows,),(v,),
         (out,x) -> _event_eval!(out,x,s,:value!);
         jac! = (out,x) -> _event_eval!(out,x,s,:jac!),
@@ -170,7 +177,7 @@ function _add_chance_constraints(core,v,s,host_eval)
         jac_structure! = (I,J) -> (append!(I,s.jrow),append!(J,s.jcol)),
         hess_structure! = (I,J) -> (append!(I,s.hrow),append!(J,s.hcol)),
         nnzj=length(s.jrow),nnzh=length(s.hrow),adapt=Val(host_eval))
-    core
+    bounded ? _add_region_constraint(core,v,s.endpoint,s.par) : core
 end
 
 # For sweeps the moment equations must remain the only constraints reading

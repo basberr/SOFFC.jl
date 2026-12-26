@@ -54,7 +54,7 @@ interpolated onto the new grid.
 |---------|---------|-------------|
 | `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
 | `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-4` for Float32. For Float64 it uses `1e-8` for reduced KKT and chance solves, and `1e-6` for other full KKT solves. |
-| `max_iter` | `5000` | Maximum number of solver iterations |
+| `max_iter` | `500` | Maximum iterations per solve, or per inner solve with Exa chance constraints. |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
 | `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |
@@ -70,7 +70,8 @@ same scales, so that each residual is relative to the size of its entry (a pure
 reparametrisation, exact with power-of-two scales, as in `ExaBackend`); `false`
 or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
 
-`ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
+`ExaBackend` defaults to `autoscale=:auto`. New backends select implicit Euler
+for ordinary solves and implicit midpoint for chance constraints. For all three models,
 `ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
 moments inside the oracle. Both methods need a fixed initial state and
 exclude `chol`. SOFFC supports state chance constraints with fixed or free final time.

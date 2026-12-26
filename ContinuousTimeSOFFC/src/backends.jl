@@ -54,7 +54,7 @@ JuMPBackend(b::JuMPBackend; kw...) =
         discretization=b.discretization, chance_bounds=b.chance_bounds, kwargs=b.kwargs, kw...)
 
 """
-    ExaBackend(; method=:full_kkt, gain_policy, linear_solver=:auto,
+    ExaBackend(; method, gain_policy, linear_solver=:auto,
                device=nothing, eval_on=:auto, eltype=nothing,
                noise_order=0, formulation,
                cross_terms=false, chance_bounds=nothing, chance_path=nothing,
@@ -68,7 +68,7 @@ backends, as the ExaModels path traces the user functions itself.
 
 | Field | Description |
 |-------|-------------|
-| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` (default) or implicit midpoint with `:reduced_kkt`. Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
+| `method` | Det, SOOC and SOFFC use implicit Euler with `:full_kkt` or implicit midpoint with `:reduced_kkt`. New backends default to `:reduced_kkt` with chance constraints and `:full_kkt` otherwise. Reduced Det uses the exact Hessian. Reduced SOOC and SOFFC propagate moments inside the objective. |
 | `gain_policy` | Reduced covariance defaults to `:eliminated` for unconstrained, time-varying feedback. Choose `:explicit` for held gains, gain bounds or an initial gain guess. |
 | `linear_solver` | With `:auto`, full KKT chance solves use `:mumps` on CPU, `:sds` on Metal or `:cudss` on NVIDIA GPUs. Without chance constraints, standard full KKT Float64 CPU models with moments and `nlp_scaling=false` use `:sweeps`, Metal uses `:sds`, NVIDIA GPUs use `:cudss` and other CPU models use `:mumps`. Other options for ordinary solves include `:accelerate` (macOS, MadNLP ≥ 0.12, `using AppleAccelerate`), `:ma27`/`:ma57`/`:ma86`/`:ma97` (licensed HSL), and `:cudss` (NVIDIA GPU, `using CUDA, MadNLPGPU`). |
 | `device` | KernelAbstractions backend, e.g. `Metal.MetalBackend()` or `CUDABackend()`. Leave it at `nothing` for CPU threads. This corresponds to `backend` in Exa. |
@@ -106,7 +106,7 @@ For the same unconstrained cost-to-go problem, the full KKT backward Riccati
 equation evaluates the flow one node later than the JuMP scheme. Expect O(dt)
 differences in the SOFFC results.
 
-`ExaBackend(b; kw...)` copies `b` with some fields changed. Changing the
+`ExaBackend(b; kw...)` copies `b` and keeps its KKT method unless explicitly overridden. Changing the
 noise order or switching chance constraints on or off selects the default
 formulation unless you supply one explicitly. Order one requires `:covariance`. Entering or leaving reduced
 covariance selects the corresponding default gain policy. Within reduced
@@ -165,9 +165,10 @@ _exa_chance(b::ExaBackend) = _exa_chance(b.chance_bounds, b.chance_path, b.chanc
 _exa_formulation(noise_order, chance) = noise_order == 1 || chance ? :covariance : :cost_to_go
 _exa_default_policy(method, formulation, kwargs) =
     get(kwargs, :method, method) === :reduced_kkt && formulation === :covariance ? :eliminated : :explicit
-ExaBackend(; method=:full_kkt, linear_solver=:auto, device=nothing, eval_on=:auto,
+ExaBackend(; linear_solver=:auto, device=nothing, eval_on=:auto,
     eltype=nothing, noise_order=0, chance_bounds=nothing, chance_path=nothing,
     path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99,
+    method=_exa_chance(chance_bounds, chance_path, chance_terminal) ? :reduced_kkt : :full_kkt,
     formulation=_exa_formulation(noise_order, _exa_chance(chance_bounds, chance_path, chance_terminal)),
     cross_terms=false, kwargs=(;),
     gain_policy=_exa_default_policy(method, formulation, kwargs)) =

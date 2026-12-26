@@ -56,8 +56,8 @@ Start at [`solve`](src/api.jl) to follow a solve, or see
 
 [`solve`](src/api.jl) and [`build_solver`](src/solver.jl) share `_setup_solver`,
 which selects the KKT method, prepares the [engine](src/engine.jl) and builds
-the MadNLP solver. The iteration limit defaults to 200 for full KKT and 400
-for reduced KKT.
+the MadNLP solver. Both KKT methods default to `max_iter=500`.
+For chance constraints this limit applies to each inner solve.
 Both methods support [parameter and boundary updates](src/parameters.jl).
 [`resolve!` and `solve_continuation`](src/resolve.jl) reuse a compatible solver
 across successive solves.

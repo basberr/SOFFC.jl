@@ -209,13 +209,14 @@ end
 # Parameter continuation
 
 """
-    solve_continuation(prob, :name => values; guess, engine, on_failure, kwargs...) -> Vector{Solution}
+    solve_continuation(prob, :name => values; init, guess, engine, on_failure, kwargs...) -> Vector{Solution}
     solve_continuation(prob, steps::Vector{<:NamedTuple}; ...)
     solve_continuation(make_problem, values; ...)
 
 Solve a sequence of problems that differ only in their parameter values (or initial
 condition), each from the solution of the previous one, on one engine: nothing is
-traced again.  The first solve starts from `guess`; `kwargs` go to every `solve`.
+traced again. The first solve accepts the same `init` or `guess` as [`solve`](@ref).
+The remaining keywords go to every `solve`.
 
     sols = solve_continuation(prob, :eta => deg2rad.([5.0, 0.05]);
         guess = complete_guess(prob, states(det), controls(det)), linear_solver = :sweeps)
@@ -242,7 +243,7 @@ function solve_continuation(make_problem, values; init=nothing, guess=nothing, e
     on_failure::Symbol=:stop, reuse::Bool=true, kwargs...)
     on_failure in (:stop, :continue) || error("on_failure is :stop or :continue, got :$on_failure")
     sols = Solution[]
-    e, g = engine, _initial_guess(init, guess)
+    e, g = engine, guess
     for v in values
         prob = make_problem(v)
         # the caller's engine is checked by `solve`; a later step keeps the previous
@@ -256,7 +257,7 @@ function solve_continuation(make_problem, values; init=nothing, guess=nothing, e
             _sync_engine!(e, prob)
             resolve!(e; warm=true, (k => v for (k, v) in pairs(kwargs) if k in (:check_psd, :check_weights))...)
         else
-            solve(prob; engine=e, guess=g, kwargs...)
+            solve(prob; engine=e, init=isempty(sols) ? init : nothing, guess=g, kwargs...)
         end
         push!(sols, sol)
         e, g = sol.engine, sol

@@ -336,7 +336,7 @@ are updated in place.
 """
 Base.@kwdef struct SolveOptions
     tol::Float64 = 1e-6
-    max_iter::Int = 5000
+    max_iter::Int = 500
     print_iter::Bool = true
     warm_start::Bool = false
     mu_adaptive::Bool = false

@@ -1,6 +1,8 @@
 # Select the KKT method and configure shared MadNLP options for warm starts,
 # precision and linear solver selection.
 
+const DEFAULT_MAX_ITER = 500
+
 """
     build_solver(prob; method=:full_kkt, kwargs...) -> MadNLPSolver
 
@@ -10,7 +12,7 @@ Use `init` or `guess` to initialize the model. To restore a saved primal-dual st
 call [`solve`](@ref) with `warm=ws`. The `warm_start` option is available here
 to configure MadNLP's initial barrier and bound push.
 
-For `method=:reduced_kkt`, the solver defaults to 400 iterations.
+Both methods default to `max_iter=500`.
 See [`solve`](@ref) for the Hessian choices and defaults.
 The options below describe the default full KKT system.
 
@@ -57,18 +59,12 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; warm=nothing, init=nothing, guess=nothing, kwargs...)
+function build_solver(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
+    warm=nothing, init=nothing, guess=nothing, kwargs...)
     isnothing(warm) || throw(ArgumentError(
         "build_solver cannot restore a warm state. Use solve(prob; warm=ws) instead."))
-    last(_setup_solver(prob, nothing; guess=_initial_guess(init, guess), kwargs...))
-end
-
-function _initial_guess(init, guess)
-    isnothing(init) && return guess
-    isnothing(guess) || throw(ArgumentError("provide either init or guess"))
-    init isa Union{Solution,NamedTuple} || throw(ArgumentError(
-        "init expects a Solution or a NamedTuple with the nominal trajectory"))
-    init
+    guess = _initial_guess(prob, init, guess, method, get(kwargs, :tf_guess, nothing))
+    last(_setup_solver(prob, nothing; method, guess, kwargs...))
 end
 
 _full_kkt_only(name) = throw(ArgumentError("$name requires method=:full_kkt"))

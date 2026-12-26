@@ -213,7 +213,7 @@ optimize(a;kwargs...) = MN.solve!(solver_model(a;kwargs...).solver)
 
 default_tol(T) = T === Float32 ? 1e-4 : 1e-8
 
-function solver_model(a;backend=nothing,memory=6,max_iter=400,linear_solver=:auto,hessian=nothing,opts...)
+function solver_model(a;backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,linear_solver=:auto,hessian=nothing,opts...)
     T = CT._eltype(a.e)
     deterministic = isnothing(a.w)
     hessian = something(hessian,deterministic || a.k.openloop ? :exact : :approx)

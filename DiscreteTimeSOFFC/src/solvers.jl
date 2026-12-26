@@ -51,7 +51,7 @@ optimizer without rebuilding the model; a change of `helper_path` or
 |---------|---------|-------------|
 | `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
 | `tol` | `1e-6` | Solver convergence tolerance |
-| `max_iter` | `5000` | Maximum number of solver iterations |
+| `max_iter` | `500` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
 | `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |

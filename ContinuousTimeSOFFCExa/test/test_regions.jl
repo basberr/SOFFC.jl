@@ -5,7 +5,20 @@
         r = solve_chance(p;ChanceProblems.solver_options(solver)...,
             chance_terminal=target,terminal_probability=.95,tol=1e-7)
         @test r.status == :SOLVE_SUCCEEDED
-        @test first(r.history).hit < .5
+        if solver === :mumps
+            @test only(r.history).update === :native
+            @test length(r.solution.stats.constraints) == r.solution.engine.ncon + 1
+            @test only(r.multipliers) > 0
+            # Compare the native multiplier and the outer update on the same grid.
+            swept = solve_chance(p;method=:full_kkt,linear_solver=:sweeps,
+                chance_terminal=target,terminal_probability=.95,tol=1e-7)
+            @test swept.status === :SOLVE_SUCCEEDED
+            @test length(swept.history) > 1
+            @test swept.objective ≈ r.objective atol=5e-6
+            @test swept.multipliers ≈ r.multipliers atol=2e-4
+        else
+            @test first(r.history).hit < .5
+        end
         @test psd_report(r.solution).ok
         s = r.solution
         σ = sqrt(s.P[1,end]+s.Σ[1,end]+1e-12)
@@ -18,6 +31,23 @@
                          chance_terminal=target,terminal_probability=.95)
     @test mixed.status == :SOLVE_SUCCEEDED
     @test last(mixed.history).hit ≈ .95 atol=1e-6
+    device = solve_chance(p;method=:full_kkt,backend=KernelAbstractions.CPU(),
+        eval_on=:device,eltype=Float32,chance_terminal=target,terminal_probability=.95)
+    @test device.status === :SOLVE_SUCCEEDED
+    @test only(device.history).hit ≈ .95 atol=1e-4
+    scaled = solve_chance(p;method=:full_kkt,autoscale=true,chance_terminal=target,terminal_probability=.95)
+    @test scaled.status === :SOLVE_SUCCEEDED
+    @test only(scaled.history).hit ≈ .95 atol=1e-6
+
+    # Even a start deep in the tail has a search direction. A failed
+    # solve still reports the physical probability and margin.
+    far = InRegion((x,t,p)->x[1],Interval(3.,4.))
+    for limit in (0,500)
+        r = solve_chance(p;method=:full_kkt,chance_terminal=far,terminal_probability=.95,max_iter=limit)
+        @test (r.status === :SOLVE_SUCCEEDED) == (limit > 0)
+        @test only(r.history).hit ≈ (limit == 0 ? 0. : .95) atol=1e-6
+        @test only(r.margins) ≈ .95-only(r.history).hit
+    end
 end
 
 @testset "Terminal probability and cost units" begin
@@ -55,14 +85,21 @@ end
     position(x,t,p) = x
     @test_throws DimensionMismatch solve_chance(p;chance_terminal=InRegion(path,Disk((0.,0.),.5)))
     @test_throws ArgumentError solve_chance(p;chance_bounds=.95,chance_path=(x,t,p)->x[2]+1)
-    for solver in (:eliminated,:explicit,:mumps,:sweeps)
-        shape = solver in (:eliminated,:mumps) ? Disk((0.,0.),.5) : Rectangle((-.48,-.48),(.48,.48))
+    for (solver,shape) in ((:eliminated,Disk((0.,0.),.5)),(:explicit,Rectangle((-.48,-.48),(.48,.48))),
+                           (:mumps,Disk((0.,0.),.5)),(:mumps,Rectangle((-.48,-.48),(.48,.48))),
+                           (:sweeps,Rectangle((-.48,-.48),(.48,.48))))
         r = solve_chance(p;ChanceProblems.solver_options(solver)...,
             chance_bounds=.95,chance_path=path,path_probability=.99,
             chance_terminal=InRegion(position,shape),terminal_probability=.95,tol=1e-7)
         @test r.status == :SOLVE_SUCCEEDED
         @test max(r.violation,r.residual,r.price_residual) <= 1e-6
         @test length(r.margins) == 4d.N+1
+        if solver === :mumps
+            @test only(r.history).update === :native
+            @test length(r.solution.stats.constraints) == r.solution.engine.ncon + 4*(d.N-1)+1
+        else
+            @test length(r.history) > 1
+        end
         if solver in (:eliminated,:explicit)
             rows = r.solution.engine.cache[].a.w.chance.rows
             @test all(row -> length(row.data) == 1+d.nx, rows[1:3d.N])

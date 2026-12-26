@@ -715,7 +715,7 @@ structure or the solver options changed, in which case it is rebuilt.
 """
 Base.@kwdef struct SolveOptions
     tol::Union{Nothing,Float64} = nothing
-    max_iter::Int = 5000
+    max_iter::Int = 500
     print_iter::Bool = true
     warm_start::Bool = false
     mu_adaptive::Bool = false

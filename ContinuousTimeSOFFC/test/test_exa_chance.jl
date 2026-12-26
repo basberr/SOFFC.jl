@@ -12,7 +12,12 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 
 @testset "ExaBackend state chance constraints" begin
     base = ExaBackend(method=:reduced_kkt)
-    b = ExaBackend(base; chance_bounds=0.95, chance_path=path, path_probability=0.9)
+    b = ExaBackend(; chance_bounds=0.95, chance_path=path, path_probability=0.9)
+    @test b.method === :reduced_kkt
+    @test ExaBackend(chance_bounds=0.95).method === :reduced_kkt
+    @test ExaBackend(chance_path=path).method === :reduced_kkt
+    @test ExaBackend(chance_terminal=InRegion(position,Interval(0.,1.))).method === :reduced_kkt
+    @test ExaBackend(ExaBackend(); chance_bounds=0.95).method === :full_kkt
     @test b.formulation === :covariance && b.gain_policy === :eliminated
     cleared = ExaBackend(b; chance_bounds=nothing, chance_path=nothing)
     @test cleared.formulation === :cost_to_go && cleared.gain_policy === :explicit
@@ -104,11 +109,18 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test s.chance.violation <= 1e-6
     @test !isnothing(s.sol.σ)
 
-    # A bounded region uses the outer iteration even with full KKT.
+    # Direct full KKT adds one joint inequality. Sweeps keeps the outer update.
     disk = InRegion((x,t)->x[1:2], Disk((0.75,0.5), 1.0))
+    native = ExaBackend(full; chance_terminal=disk)
+    solve!(s,native; iterative=true, print_iter=false)
+    @test is_solved(s)
+    @test only(s.chance.history).update === :native
+    @test only(s.chance.history).hit ≈ native.terminal_probability - last(s.chance.margins)
+    @test only(s.chance.history).hit >= native.terminal_probability - 1e-6
     swept = ExaBackend(full; linear_solver=:sweeps, chance_terminal=disk)
     solve!(s,swept; iterative=true, autoscale=true, print_iter=false)
     @test is_solved(s)
+    @test first(s.chance.history).update !== :native
     @test last(s.chance.history).hit >= swept.terminal_probability - 1e-6
 
     solve!(s,ExaBackend(); iterative=true, print_iter=false)

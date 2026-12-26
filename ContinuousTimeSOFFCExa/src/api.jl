@@ -58,8 +58,10 @@ The keyword arguments are all optional:
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_iter`, `print_level`, `autoscale`,
               `warm_start`, `mu_init` and additional MadNLP options.
 
-Use `init=previous` for a native Exa trajectory. Supply only one of `init`
-and `guess`. Set `print_iter=true` to show iterations. An explicit MadNLP
+Use `init=previous` for a native Exa trajectory or a ContinuousTimeSOFFC solution.
+`init` also accepts a scalar, a control vector, an endpoint pair or a control
+matrix as described in [`build_iniguess`](@ref). Supply only one of `init`
+and `guess`. The default is `max_iter=500`. Set `print_iter=true` to show iterations. An explicit MadNLP
 `print_level` takes precedence.
 
 For `:full_kkt`, the default `linear_solver=:auto` selects `:sweeps` with
@@ -90,7 +92,7 @@ function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     check_psd::Bool=true, check_weights::Bool=true,
     init=nothing, guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
     kwargs...)
-    guess = _initial_guess(init, guess)
+    guess = _initial_guess(prob, init, guess, method, get(kwargs, :tf_guess, nothing))
     e, ips = _setup_solver(prob, warm; method, guess, kwargs...)
     if warm !== nothing
         return _restart_warm!(e, ips, warm; check_psd, check_weights)

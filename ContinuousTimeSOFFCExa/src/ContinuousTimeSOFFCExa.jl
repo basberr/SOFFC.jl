@@ -15,7 +15,7 @@ import Random
 import Serialization
 
 # Qualified to avoid name conflicts when both continuous-time packages are loaded.
-public is_solved, solver_stats, feedback_gains, kalman_gains, can_resolve
+public build_iniguess, is_solved, solver_stats, feedback_gains, kalman_gains, can_resolve
 
 export saturation, solve_chance, InRegion, Interval, Disk, Rectangle
 export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
@@ -83,6 +83,7 @@ include("diagnostics.jl")
 include("solution.jl")
 include("initialization/riccati.jl")
 include("initialization/warmstart.jl")
+include("initialization/iniguess.jl")
 include("initialization/momentblocks.jl")
 include("initialization/momentnewton.jl")
 include("initialization/gainstart.jl")
@@ -94,8 +95,9 @@ include("resolve.jl")
 include("reduced/midpoint.jl")
 include("reduced/interface.jl")
 include("reduced/solution.jl")
-include("chance/full.jl")
 include("chance/regions.jl")
+include("chance/native_region.jl")
+include("chance/full.jl")
 include("chance/chance.jl")
 
 function __init__()

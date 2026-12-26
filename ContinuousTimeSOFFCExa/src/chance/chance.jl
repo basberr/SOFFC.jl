@@ -154,8 +154,10 @@ end
                  chance_terminal=nothing, terminal_probability=.99, ...)
 
 Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
+The default method is `:reduced_kkt`. Each inner solve defaults to `max_iter=500`.
+`init` accepts the same inputs as [`solve`](@ref).
 Precision and GPU options follow [`solve`](@ref). For `eltype=Float32`,
-`tol` and `chance_tol` both default to `1e-4`. Probability integration runs between inner solves on the host.
+`tol` and `chance_tol` both default to `1e-4`. Bounded target probabilities are evaluated on the host in Float64.
 Set `Tmin < Tmax` to optimize duration. Maps receive physical time and can
 use `params.tf` for the trial duration.
 Combine any of the following options. Probabilities must lie in (0.5, 1).
@@ -171,13 +173,13 @@ Reduced KKT defaults to `gain_policy=:eliminated` and `substeps=:auto`.
 Use `gain_policy=:explicit` for held gains, gain bounds or a gain guess.
 
 Full KKT with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` (NVIDIA default)
-uses native inequalities unless a bounded target is present. Reduced KKT,
-full KKT with `:sweeps` and all solves with bounded targets use outer iterations.
+uses native inequalities, including one joint probability row per bounded target.
+Reduced KKT and full KKT with `:sweeps` use outer iterations.
 
 For scalar margins in an outer iteration, `chance_update=:auto` starts with
 lagged spread updates and can switch to Anderson mixing. Use `:lagged` or
 `:anderson` to force either strategy, or `:coupled` to evaluate the full
-margin inside each penalty. Bounded targets update their mean and covariance
+margin inside each penalty. In the outer iteration, bounded targets update their mean and covariance
 weights separately using the Gaussian probability of reaching the target.
 
 Check the returned `status` for convergence of the chance constraints.
@@ -197,7 +199,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         print_iter::Bool=false,print_level=print_iter ? MadNLP.INFO : MadNLP.ERROR,
         warm_start=nothing,mu_init=nothing,kwargs...)
     _check_scaling_keywords(kwargs)
-    guess = _initial_guess(init, guess)
+    guess = _initial_guess(p, init, guess, method, tf_guess)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
     T = _solver_type(eltype,backend)
     tol = something(tol,T === Float32 ? 1e-4 : 1e-8)
@@ -209,7 +211,8 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         throw(ArgumentError("supply finite bounds, a path or a terminal target"))
     chance_update in (:auto,:coupled,:lagged,:anderson) ||
         throw(ArgumentError("chance_update must be :auto, :coupled, :lagged or :anderson"))
-    side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor)
+    native = method === :full_kkt && linear_solver !== :sweeps
+    side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor;native)
     events = (;chance_path,chance_terminal=side,path_probability,terminal_probability,variance_floor,penalty,region)
     guesses = (;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub)
     engine_opts = (;backend,eltype=T,codegen,verbose,use_cache,cache_dir)
@@ -220,11 +223,10 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         # Preserve the established automatic mode for integrated targets.
         !isnothing(region) && !cpu && eval_on === :auto && (eval_on = :host)
         e = Engine(p;engine_opts...,eval_on)
-        # Sweeps needs the original moment rows. Bounded targets update
-        # objective weights between solves even with direct factorization.
+        # Sweeps needs the original moment rows. Direct solvers accept
+        # additional inequalities that read the covariance variables.
         ls = linear_solver === :auto ? (cpu ? :mumps : _is_metal(backend) ? :sds : :cudss) : linear_solver
         ls in (:sweeps,:mumps,:ma97,:cudss,:sds) || throw(ArgumentError("unsupported full KKT chance solver"))
-        native = ls !== :sweeps && isnothing(region)
         native && chance_update in (:lagged,:anderson) &&
             throw(ArgumentError("native inequalities have no outer chance update"))
         lagged = !native && chance_update !== :coupled
@@ -261,12 +263,19 @@ function _solve_native(e,ips,s,tol)
     # Fixed initial events have no NLP rows. Their multipliers stay zero.
     s.c[s.ids] .= Array(st.constraints)[e.ncon+1:end]
     s.μ[s.ids] .= Array(st.multipliers)[e.ncon+1:end]
+    hit = if !isnothing(s.region)
+        # Report the physical probability even at an infeasible final iterate.
+        probability = only(_native_region_eval!(zeros(1),Array(st.solution),s.endpoint,
+                                                Float64.(s.par[]),:hit))
+        s.c[end] = s.endpoint.q - probability
+        probability
+    end
     violation = max(0.,maximum(s.c))
     residual = norm(max.(s.c,-s.μ),Inf)
     status = sol.status != :SOLVE_SUCCEEDED ? :INNER_FAILED :
              violation <= tol ? :SOLVE_SUCCEEDED : :CHANCE_VIOLATION
     history = [(;outer=1,update=:native,inner_tol=ips.opt.tol,linear_stats=nothing,sol.status,sol.iter,sol.time,sec_per_iter=t/max(1,sol.iter),
-                sol.objective,violation,residual,price_residual=0.,penalty=0.,sweeps=0)]
+                sol.objective,violation,residual,price_residual=0.,hit,penalty=0.,sweeps=0)]
     (;status,solution=sol,sol.objective,history,violation,residual,price_residual=0.,
       margins=copy(s.c),multipliers=copy(s.μ))
 end

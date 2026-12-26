@@ -41,7 +41,7 @@ end
 
 @testset "solve and build_solver share KKT defaults and overrides" begin
     prob = build_det(11)
-    for (method, limit, tolerance) in ((:full_kkt, 200, 1e-6), (:reduced_kkt, 400, 1e-8))
+    for (method, tolerance) in ((:full_kkt, 1e-6), (:reduced_kkt, 1e-8))
         engine = Engine(prob; method)
         @test !ContinuousTimeSOFFCExa.can_resolve(engine, prob.data)
         for options in ((;), (; max_iter=75, tol=1e-7))
@@ -50,7 +50,7 @@ end
             @test sol.status == :SOLVE_SUCCEEDED
             @test sol.engine === engine
             actual = engine.cache[].solver
-            @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, limit)
+            @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, 500)
             @test actual.opt.tol == direct.opt.tol == get(options, :tol, tolerance)
         end
         # Reject in-place edits even if the caller passes the original data object.
@@ -67,6 +67,40 @@ end
         @test states(next)[:,1] ≈ changed.x0
         @test_throws ArgumentError solve(prob; method, init=next, guess=next)
         @test_throws ArgumentError build_solver(prob; method, init=next, guess=next)
+    end
+end
+
+@testset "Control initialization uses the solver grid" begin
+    cte = ContinuousTimeSOFFCExa
+    d = ProblemData(; nx=1, nu=2, nw=1, N=5, T=1., Tmin=0.5, Tmax=3.,
+        x0=[0.2], P0=ones(1,1), u_lb=[-1.,-2.], u_ub=[1.,2.])
+    f(x,u,t,p) = [u[1] + u[2] + t/p.tf - x[1]]
+    p = DetProblem(d, f, (x,u,t,p)->sum(abs2,u), (x,t,p)->x[1]^2)
+    for method in (:full_kkt, :reduced_kkt)
+        start(init) = cte.build_iniguess(p, init; method, tf_guess=2.)
+        @test start(0.25).u == fill(0.25,2,4)
+        @test start([3.,-4.]).u == repeat([1.,-2.],1,4)
+        @test start((0.,1.)).u == start(([0.,0.],[1.,1.])).u
+        nodes = [-2. -1. 0. 1. 2.; 0. 0.5 1. 1.5 2.]
+        g = start(([-2.,0.],[2.,2.]))
+        @test g.u == start(nodes).u
+        @test g.u == start(g.u).u
+        @test g.tf == 2.
+        # Node clipping precedes interpolation. Check the implicit residual at
+        # the same state and physical time as each solver.
+        θ = method === :full_kkt ? 1. : 0.5
+        bounded = clamp.(nodes,d.u_lb,d.u_ub)
+        for i in 1:4
+            @test g.u[:,i] ≈ (1-θ)*bounded[:,i] + θ*bounded[:,i+1]
+            x = (1-θ)*g.x[:,i] + θ*g.x[:,i+1]
+            @test g.x[:,i+1] - g.x[:,i] ≈ 0.5 * f(x,g.u[:,i],(i-1+θ)*0.5,(;g.tf))
+        end
+        @test_throws DimensionMismatch start([0.])
+        @test_throws DimensionMismatch start(zeros(2,6))
+        @test_throws ArgumentError start(:unknown)
+        det = build_det(11)
+        @test build_solver(det; method, init=(0.,1.)).opt.max_iter == 500
+        @test cte.is_solved(solve(det; method, init=[0.]))
     end
 end
 

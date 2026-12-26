@@ -47,10 +47,21 @@ cost, duration and quantities of interest at common times.
 
 ## Choose a starting point
 
-Like ContinuousTimeSOFFC, Exa accepts `init` and `print_iter`. Pass a native
-solution or named tuple to `init`. The existing `guess` keyword has the same
-meaning. Supply only one of them. An explicit `print_level` takes precedence
+Like ContinuousTimeSOFFC, Exa accepts `init` and `print_iter`. Both KKT
+methods default to `max_iter=500`. An explicit `print_level` takes precedence
 over `print_iter`.
+
+Use `init=0.0` for zero controls, a vector for one constant per actuator,
+or `init=(u0, uf)` for a linear ramp between scalar or vector endpoints.
+A `nu × N` matrix gives controls at the state nodes. Exa clips the nodes to
+the control bounds, then takes right endpoints for full KKT or averages
+adjacent nodes for reduced KKT. A `nu × (N-1)` matrix supplies stages directly.
+Inspect the resulting trajectory with `Exa.build_iniguess(prob, init; method)`.
+
+Both `init` and `guess` accept a native solution or trajectory named tuple.
+Supply only one. With ContinuousTimeSOFFC loaded, `init=cfg.sol` also accepts
+its solutions. Use `ContinuousTimeSOFFC.solve!(cfg; init=:file)` for its
+named JLD2 files.
 
 | Starting point | What to pass to `solve` |
 |---|---|

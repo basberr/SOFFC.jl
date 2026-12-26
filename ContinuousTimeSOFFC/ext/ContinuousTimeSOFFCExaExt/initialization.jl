@@ -10,6 +10,42 @@ _midpoint_controls(ini::ContinuousTimeSOFFC.Iniguess) =
 _midpoint_controls(sol::ContinuousTimeSOFFC.AbstractSolution) =
     isnothing(sol.nlp) ? _midpoint_controls(sol.u) : sol.nlp.u.values
 
+# A direct Exa solve can start from a toolbox solution, including a JuMP
+# trajectory on a different grid. Only transfer held gains on their own grid.
+function CTE.build_iniguess(prob::CTE.AbstractOptimalControlProblem, sol::ContinuousTimeSOFFC.AbstractSolution;
+    method=:full_kkt, tf_guess=nothing)
+    method in (:full_kkt, :reduced_kkt) || throw(ArgumentError("unknown KKT method $method"))
+    d = prob.data
+    size(sol.x,1) >= d.nx && size(sol.u,1) == d.nu ||
+        throw(DimensionMismatch("solution dimensions do not match the target problem"))
+    tf = d.Tmin < d.Tmax ? clamp(something(tf_guess, sol.T), d.Tmin, d.Tmax) : d.T
+    t = collect(range(0., tf; length=d.N))
+    same = length(sol.t) == d.N && sol.t ≈ t
+    sample(A) = same ? A : ContinuousTimeSOFFC.interp(sol.t, A, t)
+    x = clamp.(sample(sol.x[1:d.nx,:]), d.x_lb, d.x_ub)
+    nodes = clamp.(sample(sol.u), d.u_lb, d.u_ub)
+    if method === :reduced_kkt
+        native = same && !isnothing(sol.nlp)
+        u = native ? clamp.(sol.nlp.u.values, d.u_lb, d.u_ub) : _midpoint_controls(nodes)
+        L = native && _covariance(prob) && size(sol.x,1) == d.nx ? _midpoint_gains(sol) : nothing
+        return isnothing(L) ? (; x, u, tf) : (; x, u, tf, L)
+    end
+    u = _to_exa_u(nodes)
+    prob isa CTE.DetProblem && return (; x, u, tf)
+    if size(sol.x,1) == d.nx
+        if prob isa CTE.SOOCProblem && sol isa SoocSolution && !isempty(sol.p)
+            return (; x, u, tf, P=sample(sol.p))
+        elseif prob isa CTE.SOFFCProblem && sol isa ContinuousTimeSOFFC.SoffcSolution && !isempty(sol.p)
+            if _covariance(prob) && same && !isnothing(sol.L) && !isnothing(sol.σ)
+                return (; x, u, tf, P=sol.p, Σ=sol.σ, L=sol.L[:,:,2:end])
+            elseif !iszero(sol.s)
+                return (; x, u, tf, P=sample(sol.p), S=sample(sol.s))
+            end
+        end
+    end
+    CTE.complete_guess(prob, x, u; tf)
+end
+
 # Retain the native midpoint samples and the physical horizon on transfer.
 # Only full KKT needs initial values for the moment variables.
 function _exa_guess(prob, ini, u, reduced; gain_policy=:explicit)

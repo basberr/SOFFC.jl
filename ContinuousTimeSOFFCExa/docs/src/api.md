@@ -82,7 +82,7 @@ branch on the kind.
 `sol.stats` is MadNLP's own result object. Its `multipliers` field holds
 the Lagrange multipliers, which are a different object from `S`.
 Use the module prefix `ContinuousTimeSOFFCExa.` for `can_resolve`,
-`is_solved`, `solver_stats`, `feedback_gains` and `kalman_gains`.
+`build_iniguess`, `is_solved`, `solver_stats`, `feedback_gains` and `kalman_gains`.
 
 ```@docs
 Solution
@@ -126,6 +126,7 @@ true
 ## Initial guesses
 
 ```@docs
+build_iniguess
 complete_guess
 lqg_guess
 gn_weight

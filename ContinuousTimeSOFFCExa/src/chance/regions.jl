@@ -43,9 +43,10 @@ end
 """
     InRegion(map, region)
 
-One terminal event for `solve_chance`. The output of `map(x,t[,params])` is a
-scalar for an `Interval` or two coordinates for a `Disk` or `Rectangle`.
-The requested probability applies to the whole region.
+One terminal event for `solve_chance`. The user-defined function `map(x,t[,params])`
+maps the terminal mean state to a scalar for an `Interval` or two coordinates
+for a `Disk` or `Rectangle`. The probability applies to the whole region.
+For a position function of state alone, use `InRegion((x, t) -> position(x), region)`.
 """
 struct InRegion{F,R<:Union{Interval,Disk,Rectangle}}
     map::F
@@ -82,7 +83,7 @@ end
 
 # One-sided intervals use the analytical Gaussian quantile, including in
 # native full KKT. Other shapes require one integrated probability.
-function _terminal_event(p,event,q,floor)
+function _terminal_event(p,event,q,floor; native=false)
     isnothing(event) && return nothing,nothing
     event isa InRegion || throw(ArgumentError("use chance_terminal=InRegion(map, region)"))
     q isa Real && .5 < q < 1 || throw(ArgumentError("expected one terminal probability in (0.5, 1)"))
@@ -94,6 +95,8 @@ function _terminal_event(p,event,q,floor)
         end
         return side,nothing
     end
+    # Native rows trace the map together with the scaled covariance variables.
+    native && return nothing,event
     n = p.data.nx
     # Duration affects the endpoint map and its state Jacobian. Only the
     # state is random, so V always has n rows, even when z includes T.
@@ -157,9 +160,10 @@ function _conditional_mass(rule,μ,C)
     d = center-μ
     L = cholesky(Symmetric(Matrix(C))).L
     a,b,c = L[1,1],L[2,1],L[2,2]
-    lo,hi = max(-10.,(d[1]-h[1])/a),min(10.,(d[1]+h[1])/a)
-    lo >= hi && return 0.,zeros(2),zeros(2,2)
-    cuts = collect(range(lo,hi,length=1+ceil(Int,hi-lo)))
+    T = eltype(C)
+    lo,hi = max(T(-10.),(d[1]-h[1])/a),min(T(10.),(d[1]+h[1])/a)
+    lo >= hi && return zero(T),zeros(T,2),zeros(T,2,2)
+    cuts = collect(range(lo,hi,length=1+ceil(Int,ForwardDiff.value(hi-lo))))
     # Split where a conditional normal crosses either edge. This resolves
     # nearly perfectly correlated coordinates without a dense 2D grid.
     disk = rule.shape isa Disk
@@ -180,7 +184,7 @@ function _conditional_mass(rule,μ,C)
         end
     end
     sort!(cuts)
-    v = zero(SVector{6,Float64})
+    v = zero(SVector{6,T})
     for i in 2:length(cuts), (t,w) in rule.axis
         # A sine substitution smooths the square root at the disk rim.
         half = (cuts[i]-cuts[i-1])/2
@@ -202,7 +206,7 @@ function _mass(rule,μ,C)
     _,half = _box(rule.shape)
     maximum(half)*sqrt(tr(R)) > 5 && return _conditional_mass(rule,μ,C)
     scale = sqrt(det(R))/(2π)
-    hit,g,H = 0.,zero(SVector{2,Float64}),zero(R)
+    hit,g,H = zero(eltype(R)),zero(SVector{2,eltype(R)}),zero(R)
     for (y,w) in rule.nodes
         d = y-SVector{2}(μ)
         z = R*d

@@ -180,14 +180,14 @@ function _complete_moments(prob::AbstractOptimalControlProblem, X, U, dts, p, P0
 end
 
 """
-    _mean_roll(prob, U, dt; rtol, maxit, p, x0) -> (X, nfell)
+    _mean_roll(prob, U, dt; rtol, maxit, p, x0, midpoint=false) -> (X, nfell)
 
-Roll the mean state forward from `x0` under `U` with the same implicit step the
-mean rows impose, `x_{t+1} - dt*f(x_{t+1}, u_t) - x_t = 0`, one small Newton
-solve (Jacobian `I - dt*A`) per step.  `dt` is a number, or one step per stage.
+Roll the mean forward from `x0` under stage controls `U`. The Newton Jacobian
+is `I - dt*A` at the right endpoint for implicit Euler or `I - dt*A/2` at
+the midpoint for reduced KKT. `dt` is a number or one step per stage.
 """
 function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
-    p=prob.data.params, x0=prob.data.x0, lift=_lift_code(prob))
+    p=prob.data.params, x0=prob.data.x0, lift=_lift_code(prob), midpoint=false)
     d = prob.data
     nx, N = d.nx, d.N
     X = Matrix{Float64}(undef, nx, N)
@@ -197,14 +197,18 @@ function _mean_roll(prob, U, dt; rtol::Float64=1e-11, maxit::Int=30,
         h = dt isa Number ? Float64(dt) : Float64(dt[t])
         u, xp = U[:, t], X[:, t]
         z, ok = copy(xp), false
+        # Differentiating the midpoint with respect to the right state gives I/2.
+        time = midpoint ? (t - 0.5) * h : t * h
+        step = midpoint ? h / 2 : h
         for _ in 1:maxit
-            _, xd, A = _lift_mean(prob, z, u, t * h, _stage_params(d, p, h), lift)
+            x = midpoint ? (xp + z) / 2 : z
+            _, xd, A = _lift_mean(prob, x, u, time, _stage_params(d, p, h), lift)
             r = z .- h .* xd .- xp
             if norm(r, Inf) <= rtol * max(1.0, norm(z, Inf))
                 ok = true
                 break
             end
-            z .-= (I - h .* A) \ r
+            z .-= (I - step .* A) \ r
             all(isfinite, z) || break
         end
         ok || (nfell += 1)

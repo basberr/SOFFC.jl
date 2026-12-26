@@ -416,7 +416,7 @@ using ContinuousTimeSOFFCExa: InRegion, Disk
 backend = ExaBackend(method=:reduced_kkt, noise_order=1,
     chance_bounds=0.95,
     chance_path=obstacle, path_probability=0.99,
-    chance_terminal=InRegion(hand_position, Disk(center, radius)),
+    chance_terminal=InRegion((x, t) -> position(x), Disk(center, radius)),
     terminal_probability=0.95)
 solve!(soffc, backend; init=det.sol)
 is_solved(soffc) || error("Chance solve stopped with $(soffc.chance.status)")
@@ -428,10 +428,12 @@ is_solved(soffc) || error("Chance solve stopped with $(soffc.chance.status)")
 - `obstacle(x,t)` returns one or more inequalities with feasible side `≤ 0`.
   `path_probability` can be a scalar or one probability per component. Bounds
   and paths include the fixed initial distribution and the final node.
-- `hand_position(x,t)` returns two Cartesian coordinates. One probability applies
-  to the entire disk. Exa also provides `Rectangle` and scalar `Interval` targets.
+- `position(x)` is your function mapping the state to two Cartesian coordinates.
+  The wrapper `(x, t) -> position(x)` ignores time for a stationary target.
+  One probability applies to the entire disk. Exa also provides `Rectangle` and scalar `Interval` targets.
 
-Both maps receive `x = [s; ξ]` and physical time. They can accept a third
+Both maps receive the mean state `x = [s; ξ]` (plant state followed by
+uncertain parameters) and physical time. They can accept a third
 argument for the model parameters as a named tuple. With `Tmin < Tmax` in
 `Settings`, this tuple includes `tf`, the trial duration. A moving target
 can be expressed relative to its center at time `t`. Read `soffc.sol.T` for
@@ -440,9 +442,15 @@ the optimized duration. Probabilities must lie in
 approximations are pointwise. Check nonlinear events in closed-loop simulations.
 
 Chance constraints select `:covariance` and support both `Float64` and `Float32`.
-The wrapper defaults to `:full_kkt` with `:mumps` on CPU for chance solves. The direct Exa call
-`solve_chance` defaults to `:reduced_kkt`. Both use `gain_policy=:eliminated`
-by default for reduced covariance.
+Both `ExaBackend(chance_bounds=0.95)` and the direct Exa call `solve_chance`
+default to `:reduced_kkt` with `gain_policy=:eliminated`. The same default
+applies to a new backend with a path or terminal event. Copying an existing
+backend keeps its KKT method. Pass `method=:full_kkt` for implicit Euler.
+
+With a direct linear solver, full KKT enforces the joint probability of a
+bounded terminal interval, disk or rectangle as a single inequality in MadNLP.
+Reduced KKT and full KKT with `linear_solver=:sweeps` update the terminal
+probability multiplier between solves.
 
 The inner and chance tolerances default to `1e-8` and `1e-6` for `Float64`,
 and both default to `1e-4` for `Float32`. Set the inner tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
@@ -507,10 +515,15 @@ and parameters can also seed the covariance solve with
 
 ### Solving and restarting with Exa
 
-Use `solve!(cfg; init=previous.sol, print_iter=false)` with a toolbox problem.
-The direct Exa call `solve(prob; init=previous, print_iter=false)` accepts a
-native Exa solution or a named tuple of trajectory arrays. The toolbox stores
-the result in `cfg.sol`. Direct Exa calls return the result.
+Both `solve!(cfg; init=previous.sol)` and the direct Exa call
+`solve(prob; init=previous.sol)` accept a ContinuousTimeSOFFC solution when
+both packages are loaded. Both also accept scalar controls, a vector of
+one value per actuator, endpoint pairs `(u0, uf)` and `nu × N` node matrices.
+Use `solve!(cfg; init=:file)` for the toolbox's saved trajectories.
+The toolbox stores the result in `cfg.sol`. Direct Exa calls return the result.
+
+All solvers default to `max_iter=500`. With chance constraints this limits
+each inner solve. Use `max_outer` to control the number of outer iterations.
 
 Check `is_solved(cfg)` before using the solution. `cfg.exa_stats` and
 `ContinuousTimeSOFFCExa.solver_stats(cfg)` give the same diagnostics.
@@ -520,10 +533,17 @@ For chance constraints, `status` describes the outer solve, and `iter` and
 `cfg.chance.violation` separately. The diagnostics are `nothing` before
 the first solve and after switching to JuMP.
 
-`solve!(cfg; iterative=true)` can reuse the ordinary solver when only
-parameter values or the initial distribution change. Edits to bounds,
-including in-place changes to `cfg.ocp.set.umax` or gain bounds, trigger a
-rebuild. Chance solves rebuild their events on every call.
+For both KKT methods, `solve!(cfg; iterative=true)` calls `resolve!` when
+the cached solver is compatible. It starts from the previous primal solution
+and keeps MadNLP's constraint and bound multipliers. This works with the
+default `warm_start=false`. The separate `warm_start` option adjusts the
+initial barrier and bound push. Changing it triggers a rebuild.
+
+Parameter values and the initial distribution can change between calls.
+Edits to bounds, including in-place changes to `cfg.ocp.set.umax` or gain
+bounds, trigger a rebuild. The previous trajectory can still seed the new
+solver. Chance solves rebuild their events on every call and reuse the
+inner solver only within that call.
 
 ### Reduced KKT with Exa
 

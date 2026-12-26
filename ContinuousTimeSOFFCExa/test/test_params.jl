@@ -111,7 +111,7 @@ end
     @test isapprox(s2[end].objective, direct.objective; rtol=1e-6)
     mk(k) = SOFFCProblem(par_data(; params=(kk=k, ru=0.1)), f_par, G_par, g_par, H_par, ell_par,
         phi_par; mass_matrix=M_par)
-    s3 = solve_continuation(mk, [6.0, 12.0]; opts...)
+    s3 = solve_continuation(mk, [6.0, 12.0]; init=0.0, reuse=false, opts...)
     @test isapprox(s3[end].objective, direct.objective; rtol=1e-6)
     @test_throws ErrorException solve_continuation(prob, :nosuch => [1.0]; opts...)
 end

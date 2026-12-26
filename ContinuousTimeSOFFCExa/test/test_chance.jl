@@ -145,11 +145,48 @@ end
     end
 end
 
+@testset "Native bounded terminal probability derivatives" begin
+    ct = ContinuousTimeSOFFCExa
+    nlp = ct.ExaModels.NLPModels
+    p = SOFFCProblem(plant_data(6;Tmin=.8,Tmax=3.),f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
+                     mass_matrix=M_plant,formulation=:covariance)
+    e = Engine(p)
+    set_scales!(e;sP=[.25,.5,1.],sS=[1.,.5,.25])
+    # Nonlinear maps exercise the third derivatives and the local clock.
+    for shape in (Interval(-.23,.27),Disk((0.,0.),.23),Rectangle([-.23,-.27],[.23,.27]))
+        f(x,t,p) = shape isa Interval ? x[1]+.3sin(x[2])*t : (x[1]+.3sin(x[2]),x[2]*p.tf)
+        region = InRegion(f,shape)
+        s = ct._full_chance(e,true,1e-6;region,chance_path=nothing,chance_terminal=nothing,
+            path_probability=.95,terminal_probability=.9,variance_floor=1e-12,penalty=3.)
+        mdl = build_model(e;_chance=s)
+        @test mdl.meta.ncon == e.ncon+1
+        x = copy(mdl.meta.x0)
+        o = (e.M-1)*e.nnode
+        x[o+e.code.otf+1] = 1.3
+        y = zeros(mdl.meta.ncon)
+        y[end] = 1.7
+        d = zeros(length(x))
+        d[s.endpoint.cols] = normalize(randn(MersenneTwister(78),length(s.endpoint.cols)))
+        # Cover fixed quadrature and the conditional integral for narrow densities.
+        for (scale,μ) in ((.1,.026),(.005,.026),(.005,.46))
+            x[o+e.code.ox .+ (1:2)] .= [μ,.018]
+            x[o+e.code.oP .+ (1:3)] .= scale .* [.8,.2,.6]
+            x[o+e.code.oS .+ (1:3)] .= scale .* [.8,-.1,1.6]
+            h = 1e-7
+            fd = (nlp.cons(mdl,x+h*d)[end]-nlp.cons(mdl,x-h*d)[end])/(2h)
+            g(z) = nlp.jtprod(mdl,z,y)
+            @test y[end]*fd ≈ dot(g(x),d) rtol=2e-6 atol=1e-7
+            @test (g(x+h*d)-g(x-h*d))/(2h) ≈ nlp.hprod(mdl,x,y,d;obj_weight=0.) rtol=2e-6 atol=1e-7
+        end
+    end
+end
+
 # The continuous reference is independent of either KKT discretization.
 @testset "Terminal chance constraint ($method)" for method in (:full_kkt, :reduced_kkt)
     p = ChanceProblems.integrator(21)
     target = InRegion(ChanceProblems.terminal, Interval(-Inf, 0.))
-    r = solve_chance(p; method, chance_terminal=target, terminal_probability=.95)
+    r = solve_chance(p; method, init=0., chance_terminal=target, terminal_probability=.95)
+    @test r.solution.engine.cache[].solver.opt.max_iter == 500
     @test r.status === :SOLVE_SUCCEEDED
     @test r.violation <= 1e-6
     @test only(r.multipliers) > 0
