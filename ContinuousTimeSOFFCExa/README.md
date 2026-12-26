@@ -91,20 +91,22 @@ Open `docs/build/index.html`.
 
 ## Tests
 
-Run the regression suite from this directory.
+Run the default suite from this directory.
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default suite checks reduced midpoint with 6 and 12 SR1 updates on
-two saved double cart-pole trajectories. Set `SOFFC_PROBLEM_TESTS=true`
-to include the full swing-up from a fresh open-loop solve and the inverted
-forearm, cart-pole and planar-arm problems. The examples initialize SOFFC from a
-deterministic or stochastic open-loop solution. To run just the planar arm,
-including the divergent-field cases, use the test environment.
+The suite uses small models to check derivatives, full and reduced KKT solves,
+warm starts, scaling and chance constraints. The [mass-spring model](test/plant.jl)
+exercises a state-dependent mass matrix. The [chance problems](test/chance_problems.jl)
+include a scalar integrator with an analytical reference solution that both
+KKT methods must match.
+
+For the full suite, enable the extended comparisons. These exercise additional
+Float32 configurations, free-duration chance constraints, large grids, and
+combinations of solvers, feedback policies and terminal regions.
 
 ```bash
-julia --project=test -e 'using Pkg; Pkg.instantiate()'
-OPENBLAS_NUM_THREADS=1 julia --project=test --threads=4 test/problems/planar_arm.jl
+SOFFC_EXTENDED_TESTS=true julia --project=. -e 'using Pkg; Pkg.test()'
 ```

@@ -3,7 +3,7 @@
 using Test, Metal, SparseDirectSolver, KernelAbstractions, MadNLP
 using ContinuousTimeSOFFCExa
 include("plant.jl")
-include("experiments/chance_constraints.jl")
+include("chance_problems.jl")
 
 @kernel function check_psd!(ok,X)
     i = @index(Global)
@@ -42,13 +42,13 @@ end
         end
     end
 
-    target = InRegion(ChanceExperiment.terminal,Interval(-Inf,0.))
+    target = InRegion(ChanceProblems.terminal,Interval(-Inf,0.))
     for method in (:reduced_kkt,:full_kkt)
-        result = solve_chance(ChanceExperiment.integrator(21);method,backend,eval_on=:host,
+        result = solve_chance(ChanceProblems.integrator(21);method,backend,eval_on=:host,
             chance_terminal=target,terminal_probability=.95)
         @test result.status === :SOLVE_SUCCEEDED
         @test result.violation <= 1e-4
-        @test result.objective ≈ ChanceExperiment.reference().J rtol=.02
+        @test result.objective ≈ ChanceProblems.reference().J rtol=.02
     end
 end
 
@@ -83,8 +83,8 @@ end
     end
 
     target = InRegion((x,t,p)->x[1],Interval(.2,1.))
-    r = solve_chance(ChanceExperiment.integrator(11);backend,method=:full_kkt,eval_on=:device,
-        chance_terminal=target,terminal_probability=.95,chance_path=ChanceExperiment.path,
+    r = solve_chance(ChanceProblems.integrator(11);backend,method=:full_kkt,eval_on=:device,
+        chance_terminal=target,terminal_probability=.95,chance_path=ChanceProblems.path,
         path_probability=.90)
     @test r.status === :SOLVE_SUCCEEDED
     @test r.violation <= 1e-4

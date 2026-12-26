@@ -204,8 +204,8 @@ end
     for p in (build_det(7), build_sooc(7), build_soffc(7))
         @test_throws "eval_on=:host or :auto" Engine(p;method,backend,eval_on=:device)
     end
-    target = InRegion(ChanceExperiment.terminal,Interval(-Inf,0.))
-    @test_throws "eval_on=:host or :auto" solve_chance(ChanceExperiment.integrator(7);
+    target = InRegion(ChanceProblems.terminal,Interval(-Inf,0.))
+    @test_throws "eval_on=:host or :auto" solve_chance(ChanceProblems.integrator(7);
         method,backend,eval_on=:device,chance_terminal=target)
 end
 
@@ -240,7 +240,7 @@ end
 @testset "Device terminal target and path penalties" begin
     ct = ContinuousTimeSOFFCExa
     nlp = ct.ExaModels.NLPModels
-    p = ChanceExperiment.integrator(7)
+    p = ChanceProblems.integrator(7)
     backend = KernelAbstractions.CPU()
     target = InRegion((x,t,p)->x[1],Interval(.2,1.))
     for lagged in (false,true)
@@ -249,7 +249,7 @@ end
             region.W .= 0.4
             region.g .= -0.5
             region.anchor .= 0.2
-            s = ct._full_chance(e,false,1e-6;lagged,region,chance_path=ChanceExperiment.path,
+            s = ct._full_chance(e,false,1e-6;lagged,region,chance_path=ChanceProblems.path,
                 chance_terminal=nothing,path_probability=.9,terminal_probability=.95,
                 variance_floor=1e-12,penalty=3.)
             s.λ .= .3
