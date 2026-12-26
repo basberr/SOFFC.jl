@@ -173,8 +173,11 @@ function _conditional_mass(rule,μ,C)
             A = a*a+b*b
             B = a*d[1]+b*y
             D = A*h[1]^2-(a*y-b*d[1])^2
-            D > 0 || continue
-            roots = ((B-sqrt(D))/A,(B+sqrt(D))/A)
+            # At tangency a dual's partials can break a tie at zero.
+            # Only take square roots of strictly positive primal values.
+            ForwardDiff.value(D) > 0 || continue
+            root = sqrt(D)
+            roots = ((B-root)/A,(B+root)/A)
         else
             iszero(b) && continue
             roots = ((y-h[2])/b,(y+h[2])/b)
@@ -189,7 +192,13 @@ function _conditional_mass(rule,μ,C)
         # A sine substitution smooths the square root at the disk rim.
         half = (cuts[i]-cuts[i-1])/2
         z = cuts[i-1]+half*(1+sinpi(t/2))
-        height = disk ? sqrt(max(0.,h[1]^2-(a*z-d[1])^2)) : h[2]
+        height = if disk
+            x = a*z-d[1]
+            rad = (h[1]-x)*(h[1]+x)
+            ForwardDiff.value(rad) > 0 ? sqrt(rad) : zero(rad)
+        else
+            h[2]
+        end
         u,l = (d[2]-b*z+height)/c,(d[2]-b*z-height)/c
         p = _normal_mass(l,u)
         du,dl = _normal_pdf(u),_normal_pdf(l)

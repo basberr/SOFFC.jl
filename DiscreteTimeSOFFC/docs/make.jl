@@ -4,7 +4,8 @@ using DiscreteTimeSOFFC
 makedocs(
     sitename  = "DiscreteTimeSOFFC.jl",
     authors   = "Bastien Berret",
-    format    = Documenter.HTML(prettyurls = false),
+    format    = Documenter.HTML(prettyurls = false, edit_link = nothing,
+                                repolink = "https://github.com/basberr/SOFFC.jl"),
     modules   = [DiscreteTimeSOFFC],
     remotes   = nothing,
     pages     = [

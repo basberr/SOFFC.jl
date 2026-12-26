@@ -80,7 +80,7 @@ Lifted variables are never taken from a guess: `_init_lifts!` recomputes them fr
 the `(x, u)` actually stored.
 """
 function build_model(e::Engine; _chance=nothing, guess...)
-    sv, lv, uv = _initial_values(e, nothing; guess...)
+    sv, lv, uv = _initial_values(e; guess..., midpoint=false)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
     T = _eltype(e)

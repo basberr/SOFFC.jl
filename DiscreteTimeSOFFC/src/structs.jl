@@ -1,3 +1,9 @@
+"""
+    AbstractParams
+
+Supertype of the parameter container `ocp.par` built from the user's
+`NamedTuple` when constructing an [`Ocp`](@ref). Use [`set_par!`](@ref) to update it.
+"""
 abstract type AbstractParams end
 
 #---------------------------------------#

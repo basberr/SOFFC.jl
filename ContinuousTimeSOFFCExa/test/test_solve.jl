@@ -76,6 +76,8 @@ end
         x0=[0.2], P0=ones(1,1), u_lb=[-1.,-2.], u_ub=[1.,2.])
     f(x,u,t,p) = [u[1] + u[2] + t/p.tf - x[1]]
     p = DetProblem(d, f, (x,u,t,p)->sum(abs2,u), (x,t,p)->x[1]^2)
+    @test times(d) == range(0., d.T; length=d.N)
+    @test times(d; tf_guess=0f0) == range(0., d.Tmin; length=d.N)
     for method in (:full_kkt, :reduced_kkt)
         start(init) = cte.build_iniguess(p, init; method, tf_guess=2.)
         @test start(0.25).u == fill(0.25,2,4)
@@ -86,6 +88,12 @@ end
         @test g.u == start(nodes).u
         @test g.u == start(g.u).u
         @test g.tf == 2.
+        @test_throws ArgumentError cte.build_iniguess(p, g; method, tf_guess=Inf)
+        @test cte.build_iniguess(p, 0.; method, tf_guess=4f0).tf === d.Tmax
+        for tf_guess in (-Inf, Inf, NaN)
+            @test_throws ArgumentError cte.build_iniguess(p, 0.; method, tf_guess)
+        end
+        @test_throws ArgumentError build_solver(p; method, tf_guess=Inf)
         # Node clipping precedes interpolation. Check the implicit residual at
         # the same state and physical time as each solver.
         θ = method === :full_kkt ? 1. : 0.5

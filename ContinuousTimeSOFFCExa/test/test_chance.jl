@@ -145,6 +145,24 @@ end
     end
 end
 
+@testset "Disk Hessian at the rim and at a tangent cut" begin
+    ct = ContinuousTimeSOFFCExa
+    # The first case rounds a quadrature point onto the rim. The second
+    # has an exactly zero discriminant for the conditional mean.
+    for (r, x, y, σ) in ((.23, -.229999999999, 0., .05), (.25, 0., -.25, 1/32))
+        rule = ct._rule(Disk((0.,0.),r))
+        z = [x, y, σ^2, 0., σ^2]
+        gradient(v) = ct._margin_gradient(rule, 2, v)
+        H = ct.ForwardDiff.jacobian(gradient, z)
+        @test all(isfinite, H)
+        h = 1e-8
+        fd = map(eachcol(Matrix{Float64}(I,5,5))) do d
+            (gradient(z+h*d)-gradient(z-h*d))/(2h)
+        end
+        @test H ≈ stack(fd) rtol=2e-6
+    end
+end
+
 @testset "Native bounded terminal probability derivatives" begin
     ct = ContinuousTimeSOFFCExa
     nlp = ct.ExaModels.NLPModels

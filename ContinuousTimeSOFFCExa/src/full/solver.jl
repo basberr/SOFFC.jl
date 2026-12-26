@@ -31,16 +31,17 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
                     all(isone, scales_P(e)) && all(isone, scales_S(e))
     end
     isnothing(tf_guess) && hasproperty(guess,:tf) && (tf_guess = guess.tf)
+    tf = _initial_time(prob.data, tf_guess)
     # Zero gains and Σ = 0 give the gains no curvature (R ⊗ Σ): start instead from
     # the moments and Riccati gains completed along the guessed (or interior) controls.
     if _covariance(prob) && guess === nothing && warm_start !== false &&
        all(isnothing, (P_guess, Σ_guess, L_guess))
         d = prob.data
         u0 = u_guess === nothing ? _interior.(d.u_lb, d.u_ub) : u_guess
-        guess = x_guess === nothing ? complete_guess(prob, u0) : complete_guess(prob, x_guess, u0)
+        guess = x_guess === nothing ? complete_guess(prob, u0; tf) : complete_guess(prob, x_guess, u0; tf)
     end
     # Explicit `x_guess=` and friends win over `guess=`.
-    gk = guess === nothing ? NamedTuple() : _guess_from(e, guess)
+    gk = guess === nothing ? NamedTuple() : _guess_from(e, guess; tf_guess=tf)
     # gain_start = :recursion from a guess without gains (a deterministic or SOOC
     # solution: no Σ, no L, and a SOOC P is the open-loop state covariance, not the
     # filter error's): completed along its mean first, since the recursion's first
@@ -51,7 +52,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
        !haskey(gk, :L_guess) && all(isnothing, (Σ_guess, L_guess))
         d = prob.data
         u0 = something(u_guess, get(gk, :u_guess, nothing), _interior.(d.u_lb, d.u_ub))
-        gk = _guess_from(e, complete_guess(prob, something(x_guess, gk.x_guess), u0))
+        gk = _guess_from(e, complete_guess(prob, something(x_guess, gk.x_guess), u0; tf))
     end
     xg = x_guess === nothing ? get(gk, :x_guess, nothing) : x_guess
     ug = u_guess === nothing ? get(gk, :u_guess, nothing) : u_guess
@@ -71,7 +72,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     scales = gmode === :recursion && gain !== nothing ? _START_SCALES : (1.0,)
     for (i, a) in enumerate(scales)
         try
-            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug, tf_guess,
+            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug, tf_guess=tf,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
                 L_guess=gain === nothing ? nothing : a .* gain, L_lb=L_lb, L_ub=L_ub)
             break

@@ -5,6 +5,7 @@
 ```@docs
 Dimensions
 Settings
+AbstractParams
 Ocp
 ```
 
@@ -68,6 +69,7 @@ set_directories
 ## Backends
 
 ```@docs
+AbstractBackend
 JuMPBackend
 ```
 

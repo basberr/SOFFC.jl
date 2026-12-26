@@ -307,9 +307,9 @@ With `JuMPBackend` the JuMP model is updated in place. Exa chance solves
 reuse the previous trajectory and rebuild the events with the current parameters.
 For ordinary `ExaBackend` solves the cached Exa engine (`soffc.engine`) is re-solved by `resolve!`: parameter values
 and the initial condition (`s0`, `μ`, `P0`, `Σ`) are overwritten, nothing is
-re-traced. A change of structure (dimensions, horizon `T`, boxes, backend,
-`autoscale`) or of solver options (`tol`, `max_iter`, `print_iter`,
-`mu_adaptive`, `nlp_scaling`) rebuilds the engine instead.
+re-traced. Changes to dimensions, horizon `T`, bounds, backend or solver options
+(`tol`, `max_iter`, `print_iter`, `mu_adaptive`, `warm_start`) trigger a rebuild.
+Changing `autoscale` or `nlp_scaling` also triggers a rebuild for full KKT only.
 
 ### Solver path (`helper_path`)
 

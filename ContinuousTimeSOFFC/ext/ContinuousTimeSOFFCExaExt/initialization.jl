@@ -18,8 +18,8 @@ function CTE.build_iniguess(prob::CTE.AbstractOptimalControlProblem, sol::Contin
     d = prob.data
     size(sol.x,1) >= d.nx && size(sol.u,1) == d.nu ||
         throw(DimensionMismatch("solution dimensions do not match the target problem"))
-    tf = d.Tmin < d.Tmax ? clamp(something(tf_guess, sol.T), d.Tmin, d.Tmax) : d.T
-    t = collect(range(0., tf; length=d.N))
+    t = collect(CTE.times(d; tf_guess=something(tf_guess, sol.T)))
+    tf = last(t)
     same = length(sol.t) == d.N && sol.t ≈ t
     sample(A) = same ? A : ContinuousTimeSOFFC.interp(sol.t, A, t)
     x = clamp.(sample(sol.x[1:d.nx,:]), d.x_lb, d.x_ub)

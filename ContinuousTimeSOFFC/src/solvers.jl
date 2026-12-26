@@ -445,7 +445,7 @@ covariance `Σ`.
 # Keyword arguments
 - `lqg_method`: LQG sub-problem solver:
   - `:ode_exact` (default): Solves scheme-exact discrete Riccati and Lyapunov equations matching the NLP discretization scheme (`:euler`, `:trapz`, `:euler_implicit`, or orthogonal collocation) using the Newton-Sylvester solver.
-  - `:ode`: Solves continuous differential Riccati equations using DifferentialEquations.jl (`Rodas5P`).
+  - `:ode`: Solves continuous differential Riccati equations using `Rodas5P` from OrdinaryDiffEqRosenbrock.jl.
 - `chance_bounds`: When `true` or `:state`/`:control`, propagates the closed-loop covariance `Σ` of the state estimate; otherwise `Σ` is `NaN` (not computed).
 - `colloc`: Optional `OrthogonalCollocation` configuration for collocation discretizations.
 """

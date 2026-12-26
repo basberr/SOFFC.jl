@@ -46,18 +46,18 @@ interpolates scalar or vector endpoints at the N state nodes. A `nu × N`
 matrix gives the nodes directly. Full KKT takes the right endpoints and
 reduced KKT averages adjacent controls. A `nu × (N-1)` matrix already holds
 stage samples. The mean rollout uses the same discretization as the solve.
+For a free horizon, `tf_guess` must be finite and is clamped to `[Tmin, Tmax]`.
 
 Native solutions and trajectory named tuples pass through unchanged.
 """
 function build_iniguess(prob::AbstractOptimalControlProblem, init; method=:full_kkt, tf_guess=nothing)
+    d = prob.data
+    tf = _initial_time(d, tf_guess)
     init isa Union{Solution,NamedTuple} && return init
     init === :file && throw(ArgumentError("use ContinuousTimeSOFFC.solve!(cfg; init=:file) to load a toolbox trajectory"))
     method in (:full_kkt, :reduced_kkt) || throw(ArgumentError("unknown KKT method $method"))
-    d = prob.data
     midpoint = method === :reduced_kkt
     u = _control_samples(d, init, midpoint)
-    tf = _free_time(d) ? clamp(something(tf_guess, d.T), d.Tmin, d.Tmax) : d.T
-    isfinite(tf) || throw(ArgumentError("tf_guess must be finite"))
     x, failed = _mean_roll(prob, u, tf / (d.N-1); midpoint)
     failed == 0 || @warn "Mean initialization did not converge on $failed intervals."
     x = clamp.(x, d.x_lb, d.x_ub)

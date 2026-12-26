@@ -14,7 +14,7 @@ dy_t = g(t,x_t)\,dt + H(t,x_t)\,dv_t, \qquad y_0 = 0
 \mathbb{J}(u) = \mathbb{E}\!\left[\phi(x_T) + \int_0^{T} \ell(t,x_t,u_t)\,dt\right] \rightarrow \min
 ```
 
-where the $u_t$ is restricted to affine estimate-based feedback control policies.
+where $u_t$ follows an affine estimate-based feedback policy.
 
 Deterministic and stochastic open-loop control (SOOC) optimal control problems can also be solved.
 
@@ -37,7 +37,7 @@ par = (mp = 0.01,
         η = 0.01)
 
 # Dynamics, costs, outputs
-# s=physical state, ξ=uncertain parameters, xᵣ=reference state is any
+# s=physical state, ξ=uncertain parameters, xᵣ=reference state, if any
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
     _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]

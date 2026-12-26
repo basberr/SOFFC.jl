@@ -30,10 +30,10 @@ least-squares limit. See `sweep_stats(engine).dual_init`.
 `structural_restoration = true` (the host default with `P`): when MadNLP's line search
 fails, the point is first projected onto the flow rows (P, S re-solved; then x rolled
 out too) and kept if it passes MadNLP's own test for leaving restoration; MadNLP's
-elastic restoration runs otherwise (restoration.jl, `restoration_stats`).
+elastic restoration runs otherwise (`initialization/restoration.jl`, `restoration_stats`).
 
 `structural_order = true`: `linear_solver = :ma97` analyses the KKT with the
-structural pivot order of kktorder.jl (`StructuralMa97`) instead of MA97's METIS,
+structural pivot order of `linalg/kktorder.jl` (`StructuralMa97`) instead of MA97's METIS,
 unless `ma97_order` is passed; `false` restores MA97's own.
 
 `noise_order = 1` problems (first-order multiplicative noise): the start's P, Σ and W
@@ -49,7 +49,7 @@ the structural restoration re-solves P, Σ and W together by Newton on their own
 `:recursion` keeps the guess's mean (x, u) and replaces its gains by the best gains for
 that mean: forward moments, backward multipliers of the moment rows, and every gain set
 from its own stationarity, repeated to convergence (policy iteration on the moments,
-gainstart.jl).  Under noise 1 these are smaller than the Riccati gains of the noise
+`initialization/gainstart.jl`).  Under noise 1 these are smaller than the Riccati gains of the noise
 along the mean, which can have no valid moments at all when the noise is large.  It runs
 at the point MadNLP will start from: MadNLP's push off the bounds is applied first (same
 rule and amounts), so the moments and gains are exact where the iterations begin.  A

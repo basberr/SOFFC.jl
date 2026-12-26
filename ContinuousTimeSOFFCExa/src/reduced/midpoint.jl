@@ -75,9 +75,8 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
             isnothing(b) || size(b)==(e.nu,e.nx) || throw(DimensionMismatch("gain bounds must be nu × nx"))
         end
     end
-    tf = e.oclk == 0 || isnothing(tf_guess) ? p.data.T : clamp(tf_guess,p.data.Tmin,p.data.Tmax)
     T = CT._eltype(e)
-    meta = map(v -> convert(Vector{T},v), CT._initial_values(e, tf; guess...))
+    meta = map(v -> convert(Vector{T},v), CT._initial_values(e; guess..., tf_guess, midpoint=true))
     nominal = Midpoint.oracle(e)
     v = meta.x0
     if p isa CT.DetProblem

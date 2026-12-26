@@ -251,8 +251,16 @@ free.
 """
 final_time(s::Solution) = s.tf
 
-"The node times, `0` to `final_time(sol)` -- what a plot wants."
+"""
+    times(sol::Solution)
+    times(data::ProblemData; tf_guess=nothing)
+
+Return the state node times from zero to the solution's final time or the
+initial horizon of a problem. For a free horizon, the initial grid uses
+`data.T` by default and clamps a finite `tf_guess` to the time bounds.
+"""
 times(s::Solution) = range(0.0, s.tf; length=size(s.x, 2))
+times(d::ProblemData; tf_guess=nothing) = range(0.0, _initial_time(d, tf_guess); length=d.N)
 
 """
     psdstates_cov(sol) -> np x N

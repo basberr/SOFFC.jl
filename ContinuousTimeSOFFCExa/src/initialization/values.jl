@@ -10,6 +10,14 @@
     0.0
 end
 
+# Validate before clipping, so an infinite guess cannot become a finite endpoint.
+function _initial_time(d, tf_guess)
+    _free_time(d) || return d.T
+    tf = Float64(something(tf_guess, d.T))
+    isfinite(tf) || throw(ArgumentError("tf_guess must be finite"))
+    clamp(tf, d.Tmin, d.Tmax)
+end
+
 # Deterministic stages only need the drift. Avoid building A and B
 # at every node of the initial trajectory.
 function _init_lifts!(v, o, c, prob::DetProblem, x, u, t, p, code=nothing)
@@ -78,7 +86,7 @@ end
 
 # Both discretizations need the same bounds and clamped start. Only the
 # reduced nominal engine uses midpoint lifts, at its chosen final time.
-function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothing, tf_guess=nothing,
+function _initial_values(e::Engine; midpoint=false, x_guess=nothing, u_guess=nothing, tf_guess=nothing,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing,
     L_lb=nothing, L_ub=nothing)
     prob = e.prob
@@ -120,11 +128,7 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
     uv = fill(Inf, e.nvar)
     sv = zeros(e.nvar)
     left = e.x0c
-    tf = something(midpoint_tf, d.T)
-    if e.oclk != 0 && !isnothing(tf_guess)
-        isfinite(tf_guess) || throw(ArgumentError("tf_guess must be finite"))
-        tf = clamp(tf_guess, d.Tmin, d.Tmax)
-    end
+    tf = _initial_time(d, tf_guess)
     p = _with_tf(d, params(e), tf)
     for t in 1:M
         o = (t - 1) * e.nnode
@@ -177,7 +181,7 @@ function _initial_values(e::Engine, midpoint_tf; x_guess=nothing, u_guess=nothin
             start = L_guess === nothing ? 0.0 : vec(.-view(L_guess, :, :, t) .* gain_scale)
             sv[gains] .= clamp.(start, view(lv, gains), view(uv, gains))
         end
-        if midpoint_tf !== nothing && c.nxd > 0
+        if midpoint && c.nxd > 0
             _init_lifts!(sv, o, c, prob, (left + xs) / 2, us, (t - 0.5) * tf / M, p, stage)
         else
             _init_lifts!(sv, o, c, prob, xs, us, t * (tf/M), p, stage)

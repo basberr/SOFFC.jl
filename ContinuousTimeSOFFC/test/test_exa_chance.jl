@@ -151,6 +151,9 @@ cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
     @test isfinite(first(simulate!(Traj(s;n=2),s;force_discretization=true,dt=prev.T/40)))
 
     p = ext._exa_problem(:soffc,o,f,"";noise_order=1,formulation=:covariance)
+    for method in (:full_kkt, :reduced_kkt)
+        @test_throws ArgumentError ContinuousTimeSOFFCExa.build_iniguess(p,prev;method,tf_guess=-Inf)
+    end
     build_iniguess(s,prev)
     for ini in (prev,s.ini)
         start = ext._exa_guess(p,ini,ext._to_exa_u(ini.u),false)
@@ -159,6 +162,13 @@ cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
         @test start.init.Σ ≈ prev.σ
         @test start.L_guess ≈ prev.L[:,:,2:end]
     end
+    # An explicit backend trajectory replaces the wrapper's gains too.
+    # An incompatible stale gain would otherwise fail the model shape check.
+    explicit = ContinuousTimeSOFFCExa.build_iniguess(p,prev)
+    override = ExaBackend(noise_order=1,kwargs=(;init=explicit))
+    opts = ContinuousTimeSOFFC.SolveOptions(print_iter=false)
+    result = ext._exa_solve(p,override,opts;init=explicit,L_guess=zeros(1,1,1))
+    @test ContinuousTimeSOFFCExa.is_solved(result)
     for init in ((;iterative=true),(;init=prev))
         solve!(s;init...,print_iter=false,warm_start=true)
         @test is_solved(s)

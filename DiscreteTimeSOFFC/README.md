@@ -11,7 +11,7 @@ $$\mathbf{y}_{t} = \mathbf{g}_{t}(\mathbf{x}_{t})\,dt + \mathbf{H}_{t}(\mathbf{x
 
 $$\mathbb{J}(\mathbf{u}_{0:N-1}) = \mathbb{E} \left[ \phi_{N}(\mathbf{x}_{N}) + \sum_{t=0}^{N-1} \ell_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})dt \right] \rightarrow \min $$
 
-where the controller is restricted to an affine estimate-basedfeedback form. **The `dynamics`, `costs`
+where the controller is restricted to an affine estimate-based feedback form. **The `dynamics`, `costs`
 and `outputs` functions you implement return $\mathbf{f}$, $\mathbf{G}$, $\ell$, $\phi$,
 $\mathbf{g}$, $\mathbf{H}$ — the continuous-time rates above, not the discrete-time map
 itself** — the `dt`/`√dt` factors shown here are applied internally, not by you.

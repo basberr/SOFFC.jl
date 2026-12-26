@@ -45,7 +45,7 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; autoscale=false, wa
     end
     # An explicit backend trajectory takes precedence over the wrapper's guess.
     if haskey(extra, :guess) || haskey(extra, :init)
-        guess = Base.structdiff((; guess...), (; init=nothing))
+        guess = Base.structdiff((; guess...), (; init=nothing, L_guess=nothing))
     end
     options = (; method, backend=b.device, b.eval_on, b.linear_solver, b.eltype, autoscale,
         opts.max_iter, opts.nlp_scaling, opts.print_iter, opts.tol,

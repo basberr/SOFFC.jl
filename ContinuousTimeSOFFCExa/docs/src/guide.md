@@ -58,6 +58,11 @@ the control bounds, then takes right endpoints for full KKT or averages
 adjacent nodes for reduced KKT. A `nu × (N-1)` matrix supplies stages directly.
 Inspect the resulting trajectory with `Exa.build_iniguess(prob, init; method)`.
 
+For a free horizon, `tf_guess` overrides the trajectory duration. A finite
+value outside the time bounds is clipped to the nearest bound. The mean
+rollout and any moments computed by Exa use that same duration. Inspect
+the initial state grid with `times(prob.data; tf_guess)`.
+
 Both `init` and `guess` accept a native solution or trajectory named tuple.
 Supply only one. With ContinuousTimeSOFFC loaded, `init=cfg.sol` also accepts
 its solutions. Use `ContinuousTimeSOFFC.solve!(cfg; init=:file)` for its

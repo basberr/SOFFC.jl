@@ -20,7 +20,8 @@ second moments that go with it.
 With three arguments `x` and `u` are used as given; with two (controls only) the
 state is first rolled forward from `x0` by `_mean_roll`.  `x` and `u` may be
 matrices, a single column or a number (see `_spread`). For a free horizon,
-pass the trajectory duration as `tf` to evaluate the flows at physical time.
+pass a finite duration as `tf`. The rollout and moment flows use the same
+physical duration, clamped to `[Tmin, Tmax]`.
 
 It integrates the SAME implicit-Euler step the constraints impose, linearised at
 the node the flow rows read, so the guess is consistent with them:
@@ -44,10 +45,10 @@ function complete_guess(prob::AbstractOptimalControlProblem, x, u; tf=prob.data.
     M = N - 1
     X = _spread(x, nx, N, "x")
     U = _spread(u, nu, M, "u")
-    clock = _free_time(d) ? (; tf=Float64(tf)) : (;)
+    duration = _initial_time(d, tf)
+    clock = _free_time(d) ? (; tf=duration) : (;)
     _hasP(prob) || return (; x=X, u=U, P=zeros(0, 0), S=zeros(0, 0), clock...)
     stage = _stage_code(prob)
-    duration = _free_time(d) ? tf : d.T
     dts = fill(duration / M, M)
     nodes = _covariance(prob) ? Vector{NamedTuple}(undef, M) : nothing
     P, S, fell_back = _complete_moments(prob, X, U, dts, d.params,
@@ -231,7 +232,8 @@ function complete_guess(prob::AbstractOptimalControlProblem,
     u::Union{Number,AbstractVecOrMat}; tf=prob.data.T, rtol::Float64=1e-11, maxit::Int=60, kw...)
     d = prob.data
     U = _spread(u, d.nu, d.N - 1, "u")
-    X, nfell = _mean_roll(prob, U, _free_time(d) ? tf / (d.N-1) : nominal_step(d); rtol)
+    tf = _initial_time(d, tf)
+    X, nfell = _mean_roll(prob, U, tf / (d.N-1); rtol)
     nfell == 0 || @warn("complete_guess: the state roll-out did not reach its " *
                         "tolerance on $nfell of $(d.N - 1) steps.  Check the " *
                         "residual at the guess.")
@@ -285,7 +287,7 @@ A `Solution` (or `(x=..., u=...[, P=..., S=...])`) as the four guess keywords,
 with the node/stage indexing handled.  A different horizon or `nu` is an error;
 `P`/`S` the target does not carry, or of the wrong shape, are skipped.
 """
-function _guess_from(e::Engine, g)
+function _guess_from(e::Engine, g; tf_guess=nothing)
     N = e.M + 1
     size(g.x) == (e.nx, N) || error(
         "guess has nx=$(size(g.x, 1)), N=$(size(g.x, 2)); this problem has " *
@@ -306,7 +308,8 @@ function _guess_from(e::Engine, g)
         elseif hasproperty(g, :L) && !isempty(g.L)
             return merge(nt, (L_guess=g.L,))
         elseif hasproperty(g, :S) && !isempty(g.S) && hasproperty(g, :P) && !isempty(g.P)
-            h = _free_time(e.prob) && hasproperty(g, :tf) ? g.tf / e.M : nominal_step(e.prob.data)
+            isnothing(tf_guess) && hasproperty(g, :tf) && (tf_guess = g.tf)
+            h = _initial_time(e.prob.data, tf_guess) / e.M
             p = g isa Solution ? g.params : params(e)
             f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p;
                 stage=_stage_code(e.prob, e.code.trace_key))
