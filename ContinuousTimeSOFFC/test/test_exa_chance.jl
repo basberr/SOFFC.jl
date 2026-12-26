@@ -41,6 +41,9 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test is_solved(s)
     r = s.chance
     @test r.status === :SOLVE_SUCCEEDED
+    @test s.exa_stats.status === r.status
+    @test s.exa_stats.iter == sum(h.iter for h in r.history)
+    @test s.exa_stats.time == sum(h.time for h in r.history)
     @test r.violation <= 1e-6
     @test length(r.margins) == length(r.multipliers) == 2d.N+1
     @test maximum(r.multipliers) > 0
@@ -51,9 +54,11 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 
     p = ext._exa_problem(:soffc,o,f,""; noise_order=1, formulation=:covariance)
     direct = solve_chance(p; chance_bounds=.95, chance_path=path, path_probability=.9,
-        chance_terminal=InRegion((x,t,p)->x[1],target.region), terminal_probability=.9,
-        guess=(; x=s.ini.x, u=ext._midpoint_controls(s.ini)))
+        chance_terminal=target, terminal_probability=.9,
+        init=(; x=s.ini.x, u=ext._midpoint_controls(s.ini)))
     @test direct.status === :SOLVE_SUCCEEDED
+    @test is_solved(direct.solution)
+    @test ContinuousTimeSOFFCExa.is_solved(direct)
     @test s.cost ≈ direct.objective
     @test s.sol.x ≈ direct.solution.x
     @test s.sol.p ≈ direct.solution.P
@@ -75,6 +80,8 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test !is_solved(s)
     @test s.chance.status === :OUTER_LIMIT
     @test only(s.chance.history).status === :SOLVE_SUCCEEDED
+    @test s.exa_stats.status === :OUTER_LIMIT
+    @test s.exa_stats.inner_status === :SOLVE_SUCCEEDED
     @test isnothing(s.engine)
 
     set_par!(s; η=0.25)
@@ -135,9 +142,9 @@ cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
     build_iniguess(s,prev)
     for ini in (prev,s.ini)
         start = ext._exa_guess(p,ini,ext._to_exa_u(ini.u),false)
-        @test start.guess.tf ≈ prev.T
-        @test start.guess.P ≈ prev.p
-        @test start.guess.Σ ≈ prev.σ
+        @test start.init.tf ≈ prev.T
+        @test start.init.P ≈ prev.p
+        @test start.init.Σ ≈ prev.σ
         @test start.L_guess ≈ prev.L[:,:,2:end]
     end
     for init in ((;iterative=true),(;init=prev))

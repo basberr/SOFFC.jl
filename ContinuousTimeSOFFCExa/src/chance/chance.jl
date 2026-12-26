@@ -19,6 +19,9 @@ still sees the commanded input, so it can penalize its full quadratic effort.
     return (lower+upper)/2 + (upper-lower)/2*((a+b)/(sqrt(a*a+ϵ^2)+sqrt(b*b+ϵ^2)))
 end
 
+# Events may ignore the plant parameters, including the free-time clock.
+_event_value(f, x, t, par) = !isnothing(par) && applicable(f, x, t, par) ? f(x,t,par) : f(x,t)
+
 function _with_bounds(p,bounds,path,probability)
     isnothing(bounds) && return path,probability
     bounds isa Real && .5 < bounds < 1 ||
@@ -29,7 +32,7 @@ function _with_bounds(p,bounds,path,probability)
     tail(i) = isfinite(d.x_lb[i]) && isfinite(d.x_ub[i]) ? (1+bounds)/2 : bounds
     probs = tail.([lo;hi])
     if !isnothing(path)
-        m = length(_u1(p,path,d.x0,0.,_pnum(d)))
+        m = length(_event_value(path,d.x0,0.,_pnum(d)))
         qs = probability isa Real ? fill(probability,m) : collect(probability)
         length(qs)==m || throw(DimensionMismatch("one probability per path constraint"))
         append!(probs,qs)
@@ -37,7 +40,7 @@ function _with_bounds(p,bounds,path,probability)
     function events(x,t,par=nothing)
         box = [d.x_lb[lo] .- x[lo]; x[hi] .- d.x_ub[hi]]
         isnothing(path) && return box
-        y = _u1(p,path,x,t,par)
+        y = _event_value(path,x,t,par)
         [box; y isa Number ? y : collect(y)]
     end
     events,probs
@@ -48,7 +51,7 @@ function _foreach_chance_event(visit,p,x,t,par,path,terminal,path_probability,te
     d = p.data
     for (f,prob,nodes) in ((path,path_probability,1:d.N),(terminal,terminal_probability,d.N:d.N))
         isnothing(f) && continue
-        y = _u1(p,f,x,t,par)
+        y = _event_value(f,x,t,par)
         g = y isa Number ? [y] : collect(y)
         isempty(g) && throw(ArgumentError("empty chance event"))
         probs = prob isa Real ? fill(prob,length(g)) : collect(prob)
@@ -185,14 +188,16 @@ again with the events and `guess=result.solution`.
 function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         chance_bounds=nothing,chance_path=nothing,chance_terminal=nothing,path_probability=.99,
         terminal_probability=.99,variance_floor=1e-12,gain_policy=nothing,
-        guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
+        init=nothing,guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
         chance_update=:auto,penalty=10.,chance_tol=nothing,tol=nothing,eltype=nothing,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
         backend=nothing,eval_on=:auto,codegen=:auto,verbose=false,
         use_cache=true,cache_dir=DEFAULT_CACHE_DIR,autoscale=:auto,
         x_guess=nothing,u_guess=nothing,tf_guess=nothing,
+        print_iter::Bool=false,print_level=print_iter ? MadNLP.INFO : MadNLP.ERROR,
         warm_start=nothing,mu_init=nothing,kwargs...)
     _check_scaling_keywords(kwargs)
+    guess = _initial_guess(init, guess)
     _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
     T = _solver_type(eltype,backend)
     tol = something(tol,T === Float32 ? 1e-4 : 1e-8)
@@ -230,7 +235,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         # while the solver adjusts an infeasible duration.
         start = _free_time(p) ? (;bound_push=1e-8) : (;)
         ips = build_solver(p;engine=e,linear_solver=ls,tol,_chance=s,mu_init=μ0,
-                           structural_order=!native,autoscale,warm_start,guesses...,start...,kwargs...)
+                           structural_order=!native,autoscale,warm_start,print_level,guesses...,start...,kwargs...)
         native && return _solve_native(e,ips,s,chance_tol)
     elseif method === :reduced_kkt
         e = _reduced_engine(p;gain_policy,eval_on,engine_opts...)
@@ -241,7 +246,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         Midpoint.check_initial_chance(a,chance_tol,path_probability)
         s = a.w.chance
         opts = _warm_opts(warm_start,mu_init,tol)
-        ca = Midpoint.solver_model(a;backend=e.model_backend,hessian=:approx,linear_solver,tol,opts...,kwargs...)
+        ca = Midpoint.solver_model(a;backend=e.model_backend,hessian=:approx,linear_solver,tol,print_level,opts...,kwargs...)
         e.cache[] = merge(ca,(;grid_data=nothing,chance=s))
     else
         throw(ArgumentError("method must be :full_kkt or :reduced_kkt"))

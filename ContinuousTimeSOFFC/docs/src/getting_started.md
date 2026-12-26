@@ -505,6 +505,26 @@ solved deterministic trajectory, or pass a known constant control vector as
 and parameters can also seed the covariance solve with
 `solve!(soffc; init=ctg.sol, warm_start=true)`.
 
+### Solving and restarting with Exa
+
+Use `solve!(cfg; init=previous.sol, print_iter=false)` with a toolbox problem.
+The direct Exa call `solve(prob; init=previous, print_iter=false)` accepts a
+native Exa solution or a named tuple of trajectory arrays. The toolbox stores
+the result in `cfg.sol`. Direct Exa calls return the result.
+
+Check `is_solved(cfg)` before using the solution. `cfg.exa_stats` and
+`ContinuousTimeSOFFCExa.solver_stats(cfg)` give the same diagnostics.
+For chance constraints, `status` describes the outer solve, and `iter` and
+`time` sum the inner iterations and solver seconds. `inner_status`,
+`primal_feas` and `dual_feas` describe the last MadNLP solve. Check
+`cfg.chance.violation` separately. The diagnostics are `nothing` before
+the first solve and after switching to JuMP.
+
+`solve!(cfg; iterative=true)` can reuse the ordinary solver when only
+parameter values or the initial distribution change. Edits to bounds,
+including in-place changes to `cfg.ocp.set.umax` or gain bounds, trigger a
+rebuild. Chance solves rebuild their events on every call.
+
 ### Reduced KKT with Exa
 
 Choose `ExaBackend(method=:reduced_kkt)` to use implicit midpoint.
@@ -579,7 +599,9 @@ scaling if requested for reduced KKT.
 
 All three models retain the optimized controls in `sol.nlp.u.values`.
 Passing a solution on the same grid via `init` preserves these midpoint
-controls. The usual solution fields and `nominal_grid(sol)` give samples
+controls. Between explicit reduced covariance solves it also preserves the
+held feedback gain on each interval. A supplied `L_guess` takes precedence.
+The usual solution fields and `nominal_grid(sol)` give samples
 at the N state nodes. Unavailable fields such as `grid.L` for SOOC are
 `nothing`.
 

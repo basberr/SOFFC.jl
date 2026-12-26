@@ -109,6 +109,9 @@ end
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
 function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
     prob.solved = false   # until this solve! converges (see is_solved)
+    prob.exa_stats = nothing
+    # Even on the same grid, only the last backend holds the current iterate.
+    typeof(prob.backend) === typeof(backend) || reset_model!(prob)
     prob.backend = backend
     _regrid!(prob, _discretization(backend))
     if opts.iterative && !isnan(prob.cost)

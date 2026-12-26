@@ -14,6 +14,9 @@ import ForwardDiff
 import Random
 import Serialization
 
+# Qualified to avoid name conflicts when both continuous-time packages are loaded.
+public is_solved, solver_stats, feedback_gains, kalman_gains, can_resolve
+
 export saturation, solve_chance, InRegion, Interval, Disk, Rectangle
 export ProblemData, DetProblem, SOOCProblem, SOFFCProblem,
     NodeCode, Engine, build_node_code, build_model, build_solver, solve,

@@ -3,7 +3,7 @@
 # =============================================================================
 
 """
-    complete_guess(prob, x, u; rtol = 1e-11, maxit = 60, project = false) -> NamedTuple
+    complete_guess(prob, x, u; tf=prob.data.T, rtol = 1e-11, maxit = 60, project = false) -> NamedTuple
     complete_guess(prob, u; ...)
     complete_guess(prob, sol; ...)
 
@@ -19,7 +19,8 @@ second moments that go with it.
 
 With three arguments `x` and `u` are used as given; with two (controls only) the
 state is first rolled forward from `x0` by `_mean_roll`.  `x` and `u` may be
-matrices, a single column or a number (see `_spread`).
+matrices, a single column or a number (see `_spread`). For a free horizon,
+pass the trajectory duration as `tf` to evaluate the flows at physical time.
 
 It integrates the SAME implicit-Euler step the constraints impose, linearised at
 the node the flow rows read, so the guess is consistent with them:
@@ -34,29 +35,31 @@ warning).  `project = true` projects each step onto the PSD cone.
 
 Returns `(x, u, P, S)` for `:det`, `:sooc`, and `:soffc` (`:cost_to_go`), or
 `(x, u, P, Σ, L)` for `:soffc` with `formulation = :covariance`; `solve(...; guess = ...)`
-takes either directly.
+takes either directly. Free-horizon guesses also carry `tf`.
 """
-function complete_guess(prob::AbstractOptimalControlProblem, x, u;
+function complete_guess(prob::AbstractOptimalControlProblem, x, u; tf=prob.data.T,
     rtol::Float64=1e-11, maxit::Int=60, safety::Float64=0.1, project::Bool=false)
     d = prob.data
     nx, nu, N = d.nx, d.nu, d.N
     M = N - 1
     X = _spread(x, nx, N, "x")
     U = _spread(u, nu, M, "u")
-    _hasP(prob) || return (x=X, u=U, P=zeros(0, 0), S=zeros(0, 0))
+    clock = _free_time(d) ? (; tf=Float64(tf)) : (;)
+    _hasP(prob) || return (; x=X, u=U, P=zeros(0, 0), S=zeros(0, 0), clock...)
     stage = _stage_code(prob)
-    dts = fill(nominal_step(d), M)
+    duration = _free_time(d) ? tf : d.T
+    dts = fill(duration / M, M)
     nodes = _covariance(prob) ? Vector{NamedTuple}(undef, M) : nothing
     P, S, fell_back = _complete_moments(prob, X, U, dts, d.params,
-        Matrix(float.(d.P0)), d.T; rtol, maxit, safety, project, stage, nodes)
+        Matrix(float.(d.P0)), duration; rtol, maxit, safety, project, stage, nodes)
     fell_back == 0 || @warn("complete_guess: Newton did not reach its tolerance on " *
                             "$fell_back step(s), which fell back to the " *
                             "substepped flow.  Check the residual at the guess.")
     if _covariance(prob)
         feedback = _feedback_roll(prob, X, U, P, S, dts, d.params; stage, nodes)
-        return (; x=X, u=U, P, Σ=feedback.Σ, L=.-feedback.L)   # public sign: u = ū - L (x̂ - x̄)
+        return (; x=X, u=U, P, Σ=feedback.Σ, L=.-feedback.L, clock...)   # public sign: u = ū - L (x̂ - x̄)
     end
-    (x=copy(X), u=copy(U), P=P, S=S)
+    (; x=copy(X), u=copy(U), P, S, clock...)
 end
 
 """
@@ -221,19 +224,19 @@ box.
     complete_guess(prob, U)             # U :: nu x (N-1)
 """
 function complete_guess(prob::AbstractOptimalControlProblem,
-    u::Union{Number,AbstractVecOrMat}; rtol::Float64=1e-11, maxit::Int=60, kw...)
+    u::Union{Number,AbstractVecOrMat}; tf=prob.data.T, rtol::Float64=1e-11, maxit::Int=60, kw...)
     d = prob.data
     U = _spread(u, d.nu, d.N - 1, "u")
-    X, nfell = _mean_roll(prob, U, nominal_step(d); rtol=rtol)
+    X, nfell = _mean_roll(prob, U, _free_time(d) ? tf / (d.N-1) : nominal_step(d); rtol)
     nfell == 0 || @warn("complete_guess: the state roll-out did not reach its " *
                         "tolerance on $nfell of $(d.N - 1) steps.  Check the " *
                         "residual at the guess.")
-    complete_guess(prob, X, U; rtol=rtol, maxit=maxit, kw...)
+    complete_guess(prob, X, U; tf, rtol, maxit, kw...)
 end
 
 "From anything carrying `.x` and `.u` — a `Solution`, or a guess NamedTuple."
 complete_guess(prob::AbstractOptimalControlProblem, sol; kw...) =
-    complete_guess(prob, Array(sol.x), Array(sol.u); kw...)
+    complete_guess(prob, Array(sol.x), Array(sol.u); tf=hasproperty(sol,:tf) ? sol.tf : prob.data.T, kw...)
 
 # Stage k pairs the right-endpoint P with the left-endpoint Riccati gain.
 # Works in the NLP's sign, u = ū + L (x̂ - x̄) (closed loop A + B L): the public gain
@@ -299,7 +302,7 @@ function _guess_from(e::Engine, g)
         elseif hasproperty(g, :L) && !isempty(g.L)
             return merge(nt, (L_guess=g.L,))
         elseif hasproperty(g, :S) && !isempty(g.S) && hasproperty(g, :P) && !isempty(g.P)
-            h = g isa Solution ? g.tf / e.M : nominal_step(e.prob.data)
+            h = _free_time(e.prob) && hasproperty(g, :tf) ? g.tf / e.M : nominal_step(e.prob.data)
             p = g isa Solution ? g.params : params(e)
             f = _feedback_roll(e.prob, g.x, g.u, g.P, g.S, fill(h, e.M), p;
                 stage=_stage_code(e.prob, e.code.trace_key))

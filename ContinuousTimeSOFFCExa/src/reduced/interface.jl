@@ -103,7 +103,7 @@ function _build_reduced_solver(e; guess, x_guess, u_guess, tf_guess,
     isnothing(warm) || (opts[:dual_initialized]=true)
     ca = Midpoint.solver_model(a;backend=e.model_backend,tol,hessian,opts...)
     grid_data = substeps === :auto && !isnothing(a.w) ? _grid_data(e) : nothing
-    e.cache[] = merge(ca,(;grid_data))
+    e.cache[] = merge(ca, (; grid_data, structure=_structure_snapshot(e.prob.data)))
     ca.solver
 end
 

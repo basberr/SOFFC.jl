@@ -132,7 +132,12 @@ struct ExaBackend <: AbstractBackend
     function ExaBackend(linear_solver, device, eval_on, eltype, formulation, noise_order,
         cross_terms, kwargs, method, gain_policy, chance_bounds=nothing, chance_path=nothing,
         path_probability=0.99, chance_terminal=nothing, terminal_probability=0.99)
-        if get(kwargs, :method, method) === :reduced_kkt && get(kwargs, :eval_on, eval_on) ∉ (:auto, :host)
+        # Older callers supplied these selectors through kwargs. Resolve them
+        # once so copying the backend and selecting its grid agree with solve!.
+        method = get(kwargs, :method, method)
+        gain_policy = get(kwargs, :gain_policy, gain_policy)
+        kwargs = Base.structdiff(kwargs, (; method=nothing, gain_policy=nothing))
+        if method === :reduced_kkt && get(kwargs, :eval_on, eval_on) ∉ (:auto, :host)
             throw(ArgumentError("reduced KKT supports eval_on=:host or :auto for GPU linear solves"))
         end
         noise_order == 1 && formulation !== :covariance &&
@@ -278,9 +283,7 @@ Time discretization a backend solves on: `b.discretization` for `JuMPBackend`,
 Exa uses midpoint for reduced KKT and implicit Euler otherwise.
 """
 _discretization(b::JuMPBackend) = b.discretization
-_exa_method(b::ExaBackend) = get(b.kwargs, :method, b.method)
-_exa_policy(b::ExaBackend) = get(b.kwargs, :gain_policy, b.gain_policy)
-_discretization(b::ExaBackend) = _exa_method(b) === :reduced_kkt ? :implicit_midpoint : :euler_implicit
+_discretization(b::ExaBackend) = b.method === :reduced_kkt ? :implicit_midpoint : :euler_implicit
 _default_autoscale(::AbstractBackend) = false
 _default_autoscale(::ExaBackend) = :auto
 _discretization(::AbstractBackend) = :euler_implicit

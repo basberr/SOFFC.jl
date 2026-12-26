@@ -21,11 +21,29 @@ function _remember!(e::ReducedEngine,st)
 end
 
 """
+    can_resolve(engine, data::ProblemData)
+
+Can the built solver reuse its maps and options with these data? Only
+`x0`, `P0` and the values of declared parameters may change. Chance
+constraints require a fresh `solve_chance`.
+"""
+function can_resolve(e::Union{Engine,ReducedEngine}, data::ProblemData)
+    c = e.cache[]
+    !isnothing(c) && hasproperty(c, :structure) && !hasproperty(c, :chance) &&
+        _same_structure(c.structure, _structure(data)) &&
+        (data === e.prob.data || _same_structure(c.structure, _structure(e.prob.data)))
+end
+
+"""
+    resolve!(engine, data::ProblemData; kwargs...) -> Solution
     resolve!(engine; warm = true, warm_barrier = true, x0 = nothing, check_psd = true,
              check_weights = true) -> Solution
 
 Solve again with the same ExaModel and MadNLP solver after `update_params!`
-or `update_boundary!`. Reduced KKT rechecks automatic moment subdivisions
+or `update_boundary!`. Alternatively, pass new `ProblemData` to update the initial
+distribution and parameters together, keeping the engine's original maps.
+Use `can_resolve(engine, data)` to check structural compatibility.
+Reduced KKT rechecks automatic moment subdivisions
 when the data change and resizes moment storage if needed. A change of
 scales requires rebuilding the solver with `solve(prob; engine=e, autoscale=false)`.
 `warm = true` restarts at the previous solution; `x0` is a full primal start of
@@ -44,6 +62,13 @@ MadNLP's counters are reset first, so every call gets the full `max_iter` and
 Engines returned by `solve_chance` reject `resolve!`. Repeat the
 `solve_chance` call with `guess=result.solution` to restart.
 """
+function resolve!(e::Union{Engine,ReducedEngine}, data::ProblemData; kwargs...)
+    can_resolve(e, data) || throw(ArgumentError(
+        "resolve! needs a built ordinary solver with matching data. Rebuild with solve or solve_chance."))
+    _sync_engine!(e, e.prob, data)
+    resolve!(e; kwargs...)
+end
+
 function resolve!(e::Engine; warm::Bool=true, warm_barrier::Bool=true, x0=nothing,
     check_psd::Bool=true, check_weights::Bool=true)
     _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
@@ -60,6 +85,8 @@ function _resolve!(e; warm, warm_barrier, x0, check_psd, check_weights)
     # A raw restart skips initial feasibility and the chance multiplier updates.
     hasproperty(e.cache[],:chance) && throw(ArgumentError(
         "use solve_chance with guess=result.solution to restart a chance-constrained solve"))
+    hasproperty(e.cache[], :structure) && !can_resolve(e, e.prob.data) &&
+        throw(ArgumentError("fixed problem data changed since construction. Rebuild with solve."))
     st,t = _resolve_stats!(e;warm,warm_barrier,x0)
     _finish(e,st,t,check_psd,check_weights)
 end
@@ -211,11 +238,11 @@ previous primal solution only (and re-applies `autoscale`).
 `on_failure = :stop` (the default) returns the solutions so far, with a warning, after
 a solve that did not converge; `:continue` goes on from it.
 """
-function solve_continuation(make_problem, values; guess=nothing, engine=nothing,
+function solve_continuation(make_problem, values; init=nothing, guess=nothing, engine=nothing,
     on_failure::Symbol=:stop, reuse::Bool=true, kwargs...)
     on_failure in (:stop, :continue) || error("on_failure is :stop or :continue, got :$on_failure")
     sols = Solution[]
-    e, g = engine, guess
+    e, g = engine, _initial_guess(init, guess)
     for v in values
         prob = make_problem(v)
         # the caller's engine is checked by `solve`; a later step keeps the previous

@@ -107,19 +107,29 @@ end
 _engine_fits(prob, e::Union{Engine,ReducedEngine}) = _same_problem(prob, e.prob)
 function _same_problem(prob, q)
     prob === q && return true
-    a, b = prob.data, q.data
     _covariance(prob) == _covariance(q) || return false
     _noise1(prob) == _noise1(q) || return false
     _cross_terms(prob) == _cross_terms(q) || return false
     same_fns = typeof(prob) == typeof(q) &&
         all(f -> f in (:data, :formulation, :noise_order, :cross_terms) ||
                  _same_fn(getfield(prob, f), getfield(q, f)), fieldnames(typeof(q)))
-    same_field(f) = f in (:x0, :P0, :params) || isequal(getfield(a, f), getfield(b, f)) ||
-                    (a.Qf isa Function && f === :Qf && _same_fn(a.Qf, b.Qf))
-    same_data = all(same_field, fieldnames(ProblemData)) &&
-        (a.params === nothing) == (b.params === nothing) &&
-        (a.params === nothing || keys(a.params) == keys(b.params))
-    same_fns && same_data
+    same_fns && _same_structure(_structure(prob.data), _structure(q.data))
+end
+
+# Only the initial distribution and parameter values can change on resolve!.
+# Snapshot arrays at construction so later edits to input bounds are visible.
+function _structure(d::ProblemData)
+    names = isnothing(d.params) ? nothing : keys(d.params)
+    (; d.problem_name, d.nx, d.nu, d.nw, d.ny, d.N, d.T, d.Tmin, d.Tmax, d.Qf,
+        names, d.x_lb, d.x_ub, d.xf_lb, d.xf_ub, d.u_lb, d.u_ub)
+end
+_structure_snapshot(d) = map(x -> x isa AbstractArray ? copy(x) : x, _structure(d))
+
+function _same_structure(a, b)
+    all(keys(a)) do k
+        x, y = a[k], b[k]
+        isequal(x,y) || (k === :Qf && x isa Function && _same_fn(x,y))
+    end
 end
 
 """
@@ -145,8 +155,7 @@ _same_captured(a, b) = a isa Function ? _same_fn(a, b) : (a === b || isequal(a, 
 Copy `prob`'s initial condition and parameter values into `e`, so that
 `build_solver(prob; engine = e)` solves `prob` and not whatever the engine held.
 """
-function _sync_engine!(e::Engine, prob)
-    d = prob.data
+function _sync_engine!(e::Engine, prob, d=prob.data)
     d.params === nothing || _update_params!(e, d.x0, pairs(d.params))
     update_boundary!(e; x0=d.x0, P0=e.hasP ? d.P0 : nothing)
     e
@@ -166,11 +175,10 @@ function update_params!(e::ReducedEngine;kw...)
     _update_params!(e.nominal,e.nominal.x0c,kw,e.prob)
     e
 end
-function _sync_engine!(e::ReducedEngine,p)
-    d = p.data
+function _sync_engine!(e::ReducedEngine, p, d=p.data)
     # Validate the new state and parameters together before changing either.
     _check_observation(p,d.x0,0.,_pnum(d))
-    _sync_engine!(e.nominal,p)
+    _sync_engine!(e.nominal, p, d)
     copyto!(e.P0,d.P0)
     e
 end

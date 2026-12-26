@@ -92,6 +92,10 @@ end
     @test fixed_gain_cost > s0.objective                # the noise along the mean underestimates
     s1 = solve(p1; engine=e1, guess=s0, linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
     @test s1.status == :SOLVE_SUCCEEDED
+    K = CTC.kalman_gains(s1)
+    j = 21
+    variance = (0.02 + 0.1s1.x[1,j])^2 + 0.1^2 * (s1.P[1,j] + s1.Σ[1,j])
+    @test K[:,1,j] ≈ psdstates_cov(s1, j)[:,1] / variance
     # (s1's point and MadNLP's multipliers, for the gain_start checks below: later solves
     # and check_derivatives rebuild the engine's solver)
     wo = Vector{Float64}(e1.cache[].last)

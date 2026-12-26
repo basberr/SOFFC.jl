@@ -1,6 +1,7 @@
-# From the repository root, julia --project=benchmarks ContinuousTimeSOFFC/test/test_exa_reduced.jl
+# From the repository root, julia --project=. ContinuousTimeSOFFC/test/test_exa_reduced.jl
 module ExaReducedTests
 using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+import Serialization
 const CT = ContinuousTimeSOFFC
 const CTE = ContinuousTimeSOFFCExa
 const ext = Base.get_extension(CT, :ContinuousTimeSOFFCExaExt)
@@ -31,10 +32,16 @@ function check_reduced()
     @test_throws "eval_on=:host or :auto" ExaBackend(b;eval_on=:device)
     @test_throws "eval_on=:host or :auto" ExaBackend(eval_on=:device,kwargs=(;method=:reduced_kkt))
     @test ExaBackend(eval_on=:device).method === :full_kkt
+    legacy = ExaBackend(formulation=:covariance,
+        kwargs=(; method=:reduced_kkt, gain_policy=:explicit, substeps=:auto))
+    @test legacy.method === :reduced_kkt && legacy.gain_policy === :explicit
+    @test legacy.kwargs == (; substeps=:auto)
+    @test ExaBackend(legacy; method=:full_kkt).method === :full_kkt
     opts = (;print_iter=false,tol=1e-8)
     @test ExaBackend().method == :full_kkt
     @test ExaBackend(b;cross_terms=true).method == :reduced_kkt
     det = build_det(o,f,b;problem_name="midpoint_det")
+    @test isnothing(det.exa_stats)
     sooc = build_sooc(o,f,b;problem_name="midpoint_sooc")
     @test det.discretization == sooc.discretization == :implicit_midpoint
     solve!(det; init=0.,save_inifile=true,opts...)
@@ -54,18 +61,21 @@ function check_reduced()
         @test isfile(path)
         if prob === sooc
             # Old files stored the previous grid. It must not pin :auto.
-            saved = CTE.Serialization.deserialize(path)
-            CTE.Serialization.serialize(path,merge(saved,(;substeps=fill(7,20))))
+            saved = Serialization.deserialize(path)
+            Serialization.serialize(path,merge(saved,(;substeps=fill(7,20))))
         end
         grid_nodes = prob.sol.nlp.nodes
         value = prob.cost
         solve!(prob;init=:file,opts...)
         @test is_solved(prob) && prob.cost ≈ value
         @test prob.sol.nlp.nodes == grid_nodes
-        @test prob.engine.engine.cache[].solver.cnt.k == 0
+        @test CTE.solver_stats(prob).iter == 0
+        @test prob.exa_stats.status === :SOLVE_SUCCEEDED
         engine = prob.engine.engine
         solve!(prob;iterative=true,opts...)
         @test is_solved(prob) && prob.engine.engine === engine
+        @test prob.exa_stats.iter == engine.cache[].solver.cnt.k
+        @test isfinite(prob.exa_stats.primal_feas) && isfinite(prob.exa_stats.dual_feas)
     end
     cold = build_det(o,f,ExaBackend(b;kwargs=(;warm_state=false));problem_name="no_restart")
     solve!(cold;init=det.sol,save_inifile=true,opts...)
@@ -105,7 +115,7 @@ function check_reduced()
     from_file = build_soffc(o,f,b;problem_name=s.problem_name)
     solve!(from_file;init=:file,opts...)
     @test is_solved(from_file)
-    @test from_file.engine.engine.cache[].solver.cnt.k == 0
+    @test from_file.exa_stats.iter == 0
     @test from_file.cost ≈ s.cost rtol=1e-7
     @test from_file.sol.nlp.u.values ≈ nlp.u.values rtol=1e-6
     @test from_file.sol.nlp.nodes == nlp.nodes
@@ -206,10 +216,51 @@ function check_reduced()
     @test ft.sol.T == ft.sol.t[end] == ft.sol.nlp.Σ.t[end]
     @test length(ft.chance.margins) == of.dim.N+1
 end
+
+function check_restarts()
+    opts = (; save_inifile=false, print_iter=false, tol=1e-8)
+    for method in (:full_kkt, :reduced_kkt)
+        o, f = setup()
+        det = build_det(o, f, ExaBackend(; method))
+        solve!(det; init=0., opts...)
+        @test is_solved(det) && maximum(det.sol.u) > 0.1
+        old = det.engine.engine
+        det.ocp.set.umax[1] = 0.1
+        solve!(det; iterative=true, opts...)
+        @test is_solved(det) && det.engine.engine !== old
+        # Node interpolation clips endpoints. Check the actual NLP variables.
+        u = method === :full_kkt ? det.sol.u[:,2:end] : det.sol.nlp.u.values
+        @test maximum(u) <= 0.1 + 1e-7
+    end
+
+    o, f = setup()
+    ub = fill(50., 1, 1)
+    b = ExaBackend(method=:reduced_kkt, formulation=:covariance, gain_policy=:explicit,
+        kwargs=(; L_ub=ub, warm_state=false))
+    cfg = build_soffc(o, f, b)
+    solve!(cfg; init=0., opts...)
+    @test is_solved(cfg)
+    old = cfg.engine.engine
+    L = stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)
+    @test maximum(L) > 0.3
+    copy_cfg = build_soffc(o, f, b)
+    build_iniguess(copy_cfg, cfg.sol)
+    @test copy_cfg.ini.L_mid == L
+    ub[1] = 0.3
+    solve!(cfg; iterative=true, opts...)
+    @test is_solved(cfg) && cfg.engine.engine !== old
+    @test maximum(stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)) <= 0.3 + 1e-7
+    e = cfg.engine.engine
+    @test e.cache[].a.meta.x0[e.nominal.nvar+1:end] ≈ min.(vec(L), 0.3)
+    solve!(cfg; iterative=true, opts...)
+    @test is_solved(cfg) && cfg.engine.engine === e
+end
+
 @testset "ExaBackend reduced KKT" begin
     original = CT.DIR_REF[]
     try
         set_directories(mktempdir())
+        @testset "Iterative updates and held gains" check_restarts()
         check_reduced()
     finally
         set_directories(original)

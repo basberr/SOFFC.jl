@@ -53,7 +53,7 @@ struct InRegion{F,R<:Union{Interval,Disk,Rectangle}}
 end
 
 function _coordinates(p,event,x,t,par)
-    y = _u1(p,event.map,x,t,par)
+    y = _event_value(event.map,x,t,par)
     v = y isa Number ? [y] : collect(y)
     m = event.region isa Interval ? 1 : 2
     v isa AbstractVector && length(v)==m ||

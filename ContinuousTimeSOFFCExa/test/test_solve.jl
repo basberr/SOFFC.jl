@@ -29,12 +29,21 @@
 
     r = psd_report(sol_soffc)
     @test r.ok
+    cte = ContinuousTimeSOFFCExa
+    @test cte.is_solved(sol_soffc)
+    @test cte.solver_stats(sol_soffc).iter == sol_soffc.iter
+    @test cte.feedback_gains(sol_soffc) ≈ feedback_gain_cov(sol_soffc).L
+    K = cte.kalman_gains(sol_soffc)
+    @test size(K) == (2, 1, N)
+    @test K[:,1,end] ≈ psdstates_cov(sol_soffc, N)[:,1] / 0.3^2
+    @test_throws ArgumentError cte.kalman_gains(sol_sooc)
 end
 
 @testset "solve and build_solver share KKT defaults and overrides" begin
     prob = build_det(11)
     for (method, limit, tolerance) in ((:full_kkt, 200, 1e-6), (:reduced_kkt, 400, 1e-8))
         engine = Engine(prob; method)
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, prob.data)
         for options in ((;), (; max_iter=75, tol=1e-7))
             direct = build_solver(prob; method, engine, options...)
             sol = solve(prob; method, engine, options...)
@@ -44,6 +53,20 @@ end
             @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, limit)
             @test actual.opt.tol == direct.opt.tol == get(options, :tol, tolerance)
         end
+        # Reject in-place edits even if the caller passes the original data object.
+        d = prob.data
+        @test ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        d.u_ub[1] = 0.1
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        @test_throws ArgumentError resolve!(engine, d)
+        @test_throws ArgumentError resolve!(engine)
+        d.u_ub[1] = 50.
+        changed = plant_data(11; x0=[0.99, 0.0])
+        next = resolve!(engine, changed)
+        @test ContinuousTimeSOFFCExa.is_solved(next)
+        @test states(next)[:,1] ≈ changed.x0
+        @test_throws ArgumentError solve(prob; method, init=next, guess=next)
+        @test_throws ArgumentError build_solver(prob; method, init=next, guess=next)
     end
 end
 

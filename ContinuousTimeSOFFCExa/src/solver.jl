@@ -6,7 +6,7 @@
 
 `build_model` plus the solver options, returning a `MadNLPSolver` ready for
 `MadNLP.solve!`. Full KKT applies `autoscale` before the model is built.
-Use `guess` to initialize the model. To restore a saved primal-dual state,
+Use `init` or `guess` to initialize the model. To restore a saved primal-dual state,
 call [`solve`](@ref) with `warm=ws`. The `warm_start` option is available here
 to configure MadNLP's initial barrier and bound push.
 
@@ -57,10 +57,18 @@ mean (`complete_guess`).  `:guess` keeps the guess's gains.  `:auto` (the defaul
 noise-1 `:covariance` `Solution` as the guess), and `:guess` otherwise.
 `restoration_stats(engine).gain_start` reports the passes.
 """
-function build_solver(prob::AbstractOptimalControlProblem; warm=nothing, kwargs...)
+function build_solver(prob::AbstractOptimalControlProblem; warm=nothing, init=nothing, guess=nothing, kwargs...)
     isnothing(warm) || throw(ArgumentError(
         "build_solver cannot restore a warm state. Use solve(prob; warm=ws) instead."))
-    last(_setup_solver(prob, nothing; kwargs...))
+    last(_setup_solver(prob, nothing; guess=_initial_guess(init, guess), kwargs...))
+end
+
+function _initial_guess(init, guess)
+    isnothing(init) && return guess
+    isnothing(guess) || throw(ArgumentError("provide either init or guess"))
+    init isa Union{Solution,NamedTuple} || throw(ArgumentError(
+        "init expects a Solution or a NamedTuple with the nominal trajectory"))
+    init
 end
 
 _full_kkt_only(name) = throw(ArgumentError("$name requires method=:full_kkt"))
@@ -78,7 +86,8 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     backend=nothing, eval_on::Symbol=:auto, codegen::Symbol=:auto,
     eltype::Union{Nothing,Type{<:AbstractFloat}}=nothing,
     code=nothing, engine=nothing, tol=nothing,
-    print_level=MadNLP.ERROR, nlp_scaling::Bool=false, autoscale=:auto,
+    print_iter::Bool=false, print_level=print_iter ? MadNLP.INFO : MadNLP.ERROR,
+    nlp_scaling::Bool=false, autoscale=:auto,
     guess=nothing, verbose::Bool=false,
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,

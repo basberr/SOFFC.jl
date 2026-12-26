@@ -50,13 +50,17 @@ The keyword arguments are all optional:
 
   * MODEL     `code`, `engine`, `verbose`, `check_psd`, `check_weights`,
               `backend`, `eval_on`, `eltype`, `codegen`, `use_cache`, `cache_dir`
-  * INITIAL   `guess` -- a `Solution` of the same horizon, or `complete_guess` of
+  * INITIAL   `init` or `guess` -- a `Solution` of the same horizon, or `complete_guess` of
               one (prefer the latter when the source is deterministic: a det
               `Solution` has no `P`/`S`).  `x_guess`, `u_guess`, `P_guess`,
               `S_guess`, `Σ_guess`, `L_guess` override `guess`; `L_lb`, `L_ub`
               bound `L` under `formulation = :covariance`.
-  * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_level`, `autoscale`,
+  * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_iter`, `print_level`, `autoscale`,
               `warm_start`, `mu_init` and additional MadNLP options.
+
+Use `init=previous` for a native Exa trajectory. Supply only one of `init`
+and `guess`. Set `print_iter=true` to show iterations. An explicit MadNLP
+`print_level` takes precedence.
 
 For `:full_kkt`, the default `linear_solver=:auto` selects `:sweeps` with
 moment scaling on standard Float64 CPU SOOC and SOFFC models. Deterministic
@@ -84,8 +88,9 @@ See docs/src/guide.md for all of this at length.
 """
 function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     check_psd::Bool=true, check_weights::Bool=true,
-    guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
+    init=nothing, guess::Union{Nothing,Solution,NamedTuple}=nothing, warm::Union{Nothing,WarmState}=nothing,
     kwargs...)
+    guess = _initial_guess(init, guess)
     e, ips = _setup_solver(prob, warm; method, guess, kwargs...)
     if warm !== nothing
         return _restart_warm!(e, ips, warm; check_psd, check_weights)

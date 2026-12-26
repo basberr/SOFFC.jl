@@ -63,6 +63,13 @@ end
     @test sol.status == :SOLVE_SUCCEEDED
     @test final_time(sol) > 1.1
     @test sol.S[1, end] ≈ final_time(sol) atol=1e-6
+    @test CTclock.kalman_gains(sol)[1,1,end] ≈ sol.P[1,end] / sol.tf^2
+    completed = complete_guess(prob, sol)
+    @test completed.tf == sol.tf
+    @test completed.S[1,end] ≈ sol.tf
+    rolled = complete_guess(prob, 0.; tf=1.5)
+    @test rolled.x[1,end] ≈ d.x0[1] + 1.5^2
+    @test rolled.S[1,end] ≈ 1.5
     v = copy(build_model(e).meta.x0)
     v[e.oclk+1] = 1.5
     for b in 1:e.M

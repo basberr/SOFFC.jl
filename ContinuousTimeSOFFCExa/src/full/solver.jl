@@ -238,7 +238,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=200, tol, pr
     ips = Base.invokelatest(MadNLP.MadNLPSolver, model; opts...)
     # A parameter change alters no dimension, sparsity or bound: `resolve!`
     # reuses this model and solver.
-    e.cache[] = (model=model, solver=ips, last=nothing)
+    e.cache[] = (model=model, solver=ips, last=nothing, structure=_structure_snapshot(e.prob.data))
     isnothing(_chance) || (e.cache[] = merge(e.cache[], (;chance=_chance)))
     ips
 end

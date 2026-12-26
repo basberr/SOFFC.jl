@@ -1,0 +1,22 @@
+# Test the optional bridge from the repository root without a benchmark environment.
+module ExaBridgeTests
+using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+
+@testset "ContinuousTimeSOFFC and Exa" verbose=true begin
+    original = ContinuousTimeSOFFC.DIR_REF[]
+    try
+        set_directories(mktempdir())
+        Base.include(Module(:ExaBackendTests), joinpath(@__DIR__, "test_exa_backend.jl"))
+        include("test_exa_reduced.jl")
+        include("test_exa_chance.jl")
+        @testset "test_readme_soffc_exa.jl" begin
+            m = Module(:ReadmeSoffcExa)
+            Base.include(m, joinpath(@__DIR__, "test_readme_soffc_exa.jl"))
+            @test is_solved(m.det)
+            @test is_solved(m.soffc)
+        end
+    finally
+        set_directories(original)
+    end
+end
+end
