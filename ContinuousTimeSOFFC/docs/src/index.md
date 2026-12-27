@@ -198,5 +198,5 @@ The default linear solver is **Mumps**.  To switch to HSL:
 ```julia
 import HSL_jll, MadNLPHSL
 backend = JuMPBackend(optim=:ipopt, linear_solver=:ma97)   # or optim=:madnlp; :ma27, :ma57, :ma86
-soffc = build_soffc(prob, backend)
+soffc_prob = build_soffc(prob, backend)
 ```

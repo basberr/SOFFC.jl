@@ -71,20 +71,22 @@ set = Settings(
 
 prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
-# Deterministic solution, used as initial guess (completed by an LQG solve)
-det = build_det(prob)
-solve!(det; init=0.0)
+# Use a noise-free trajectory to initialise the feedback controller.
+det_prob = build_det(prob)
+solve!(det_prob; init=0.0)
 
-soffc = build_soffc(prob)
-solve!(soffc; init=det.sol)   # guess: LQG completion of the deterministic solution
+soffc_prob = build_soffc(prob)
+solve!(soffc_prob; init=det_prob.sol)
 
-soffc.sol.x, soffc.sol.u    # mean states and open-loop controls
-soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go S
-soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
+soffc_prob.sol.x, soffc_prob.sol.u    # mean states and open-loop controls
+soffc_prob.sol.p, soffc_prob.sol.s    # vech of the estimation covariance P and cost-to-go S
+soffc_prob.lqg.K, soffc_prob.lqg.L    # Kalman and control gains
 ```
 
-`build_problem` compiles the model once. Reuse `prob` with `build_det`,
-`build_sooc` and `build_soffc`. The [settings guide](docs/src/options.md#parameter-dependent-settings)
+`build_problem` compiles the model once. Choose `build_det` for a noise-free
+plan, `build_sooc` for an open-loop plan under uncertainty or `build_soffc`
+for feedback from noisy observations. Each builder prepares a problem that
+`solve!` optimises. The [settings guide](docs/src/options.md#parameter-dependent-settings)
 shows how to use `set=build_settings` when bounds depend on model parameters.
 
 For implicit midpoint, load `ContinuousTimeSOFFCExa` and
@@ -93,7 +95,7 @@ pass `ExaBackend(method=:reduced_kkt)` as the second argument to `build_det`,
 shows how to transfer solutions, choose a Hessian and sample the output grids.
 For fixed or free final time, use [state chance constraints](docs/src/options.md#state-chance-constraints-with-exa)
 to specify probabilities for state bounds, path inequalities or a terminal target.
-Inspect `soffc.exa_stats` after a solve for the status, iterations, solver time
+Inspect `soffc_prob.exa_stats` after a solve for the status, iterations, solver time
 and final MadNLP feasibility measures.
 
 # Installation 
@@ -130,7 +132,7 @@ import HSL_jll                # HSL for Ipopt
 import MadNLPHSL              # HSL for MadNLP
 backend = JuMPBackend(optim=:ipopt,  linear_solver=:ma97)   # or :ma27, :ma57, :ma86, :mumps (default)
 backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
-soffc = build_soffc(prob, backend)
+soffc_prob = build_soffc(prob, backend)
 ```
 
 ## Testing the Exa bridge

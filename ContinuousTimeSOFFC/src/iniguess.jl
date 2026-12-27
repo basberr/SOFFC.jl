@@ -341,8 +341,10 @@ The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
 
 ```julia
-det = build_det(ocp, fun); solve!(det)
-build_iniguess(soffc, det.sol)
+det_prob = build_det(prob)
+solve!(det_prob; init=0.0)
+soffc_prob = build_soffc(prob)
+build_iniguess(soffc_prob, det_prob.sol)
 ```
 """
 function build_iniguess(soffc::Soffc,

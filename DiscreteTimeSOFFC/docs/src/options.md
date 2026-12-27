@@ -91,8 +91,8 @@ the model itself: the NLP, the LQG and `simulate!` all use it.
 The dynamics and helper variables are wired into JuMP via one of two encodings:
 
 ```julia
-soffc = build_soffc(prob, JuMPBackend(helper_path=:tracing))  # default
-soffc = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
+soffc_prob = build_soffc(prob, JuMPBackend(helper_path=:tracing))  # default
+soffc_prob = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
 ```
 
 - **`:tracing`** (default) traces the dynamics and costs into JuMP expressions,
@@ -160,7 +160,7 @@ speed-up on this path; no code change is required.
 Enable probabilistic bounds via the `chance_bounds` field of the backend:
 
 ```julia
-solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :control
+solve!(soffc_prob, JuMPBackend(soffc_prob.backend; chance_bounds=true))   # or :state, :control
 ```
 
 This tightens the state bounds by $\kappa$ (`ocp.par.κ`) standard deviations
@@ -168,8 +168,8 @@ of the closed-loop state covariance $\Sigma_t + P^+_t$ and the control bounds
 by $\kappa$ standard deviations of $L_t \Sigma_t L_t^\top$. Complete SOFFC
 problem only (the bi-level approximation rejects it).
 
-`κ` is read when the model is built: after `set_par!(soffc; κ=3.0)`, call
-`reset_model!(soffc)` before the next `solve!`, otherwise the old margin is kept.
+`κ` is read when the model is built: after `set_par!(soffc_prob; κ=3.0)`, call
+`reset_model!(soffc_prob)` before the next `solve!`, otherwise the old margin is kept.
 
 ## Initial and terminal state constraints
 
@@ -190,13 +190,13 @@ options are generic, translated for each solver; solver-specific settings
 without a generic option go, verbatim, in the backend's `kwargs`, applied last
 (e.g. `JuMPBackend(optim=:ipopt, kwargs=(; bound_relax_factor=1e-10))`).
 
-`set_par!(soffc; η=0.5)` changes parameter values in place (then
-`solve!(soffc; iterative=true)` re-solves from the previous solution). Integer
+`set_par!(soffc_prob; η=0.5)` changes parameter values in place (then
+`solve!(soffc_prob; iterative=true)` re-solves from the previous solution). Integer
 parameter values are stored as `Float64` (`Bool` flags are kept), so a parameter
 first given as `k = 15` can later be set to `15.5`.
 
 ```julia
-soffc = build_soffc(prob, JuMPBackend(optim=:ipopt))    # default
-soffc = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
-solve!(soffc, JuMPBackend(soffc.backend; optim=:uno); tol=1e-8)
+soffc_prob = build_soffc(prob, JuMPBackend(optim=:ipopt))    # default
+soffc_prob = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
+solve!(soffc_prob, JuMPBackend(soffc_prob.backend; optim=:uno); tol=1e-8)
 ```

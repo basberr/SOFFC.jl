@@ -95,8 +95,9 @@ function. Rebuild the problem to recompute fixed quantities derived there.
 
 ```julia
 prob = build_problem(; dim, par, set, dynamics, costs, outputs)
-det = build_det(prob)
-soffc = build_soffc(prob, JuMPBackend(optim=:madnlp))
+det_prob   = build_det(prob)    # deterministic open-loop control
+sooc_prob  = build_sooc(prob)   # stochastic open-loop control
+soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
 ```
 """
 function build_problem(; dim::Dimensions, par=Parameters(), set, dynamics, costs,

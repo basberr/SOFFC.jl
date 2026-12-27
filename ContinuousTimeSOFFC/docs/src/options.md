@@ -87,18 +87,18 @@ reuse them with a NamedTuple:
 
 ```julia
 backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
-soffc = build_soffc(prob, backend)
+soffc_prob = build_soffc(prob, backend)
 opts  = (tol=1e-8, max_iter=500, print_iter=false, save_inifile=true)
-solve!(soffc; init=0.0, opts...)
-solve!(soffc, JuMPBackend(soffc.backend; optim=:ipopt); opts...)  # switch solver (kept in soffc.backend)
+solve!(soffc_prob; init=0.0, opts...)
+solve!(soffc_prob, JuMPBackend(soffc_prob.backend; optim=:ipopt); opts...)  # switch solver (kept in soffc_prob.backend)
 ```
 
 `iterative=true` re-solves the model already built, from the previous solution,
 typically after a parameter change:
 
 ```julia
-set_par!(soffc; η=0.5)
-solve!(soffc; opts..., iterative=true)
+set_par!(soffc_prob; η=0.5)
+solve!(soffc_prob; opts..., iterative=true)
 ```
 
 Integer parameter values are stored as `Float64` (`Bool` flags are kept), so a
@@ -106,7 +106,7 @@ parameter first given as `k = 15` can later be set to `15.5`.
 
 With `JuMPBackend` the JuMP model is updated in place. Exa chance solves
 reuse the previous trajectory and rebuild the events with the current parameters.
-For ordinary `ExaBackend` solves the cached Exa engine (`soffc.engine`) is re-solved by `resolve!`: parameter values
+For ordinary `ExaBackend` solves the cached Exa engine (`soffc_prob.engine`) is re-solved by `resolve!`: parameter values
 and the initial condition (`s0`, `μ`, `P0`, `Σ`) are overwritten, nothing is
 re-traced. Changes to dimensions, horizon `T`, bounds, backend or solver options
 (`tol`, `max_iter`, `print_iter`, `mu_adaptive`, `warm_start`) trigger a rebuild.
@@ -219,8 +219,8 @@ backend = ExaBackend(method=:reduced_kkt, noise_order=1,
     chance_path=obstacle, path_probability=0.99,
     chance_terminal=InRegion((x, t) -> position(x), Disk(center, radius)),
     terminal_probability=0.95)
-solve!(soffc, backend; init=det.sol)
-is_solved(soffc) || error("Chance solve stopped with $(soffc.chance.status)")
+solve!(soffc_prob, backend; init=det_prob.sol)
+is_solved(soffc_prob) || error("Chance solve stopped with $(soffc_prob.chance.status)")
 ```
 
 - `chance_bounds` applies to each finite state box (`smin/smax`, `ξmin/ξmax`) at
@@ -237,7 +237,7 @@ Both maps receive the mean state `x = [s; ξ]` (plant state followed by
 uncertain parameters) and physical time. They can accept a third
 argument for the model parameters as a named tuple. With `Tmin < Tmax` in
 `Settings`, this tuple includes `tf`, the trial duration. A moving target
-can be expressed relative to its center at time `t`. Read `soffc.sol.T` for
+can be expressed relative to its center at time `t`. Read `soffc_prob.sol.T` for
 the optimized duration. Probabilities must lie in
 `(0.5, 1)`. Path and terminal probabilities default to `0.99`. These Gaussian
 approximations are pointwise. Check nonlinear events in closed-loop simulations.
@@ -254,13 +254,13 @@ Reduced KKT and full KKT with `linear_solver=:sweeps` update the terminal
 probability multiplier between solves.
 
 The inner and chance tolerances default to `1e-8` and `1e-6` for `Float64`,
-and both default to `1e-4` for `Float32`. Set the inner tolerance with `solve!(soffc; tol=1e-8)`. Pass chance
+and both default to `1e-4` for `Float32`. Set the inner tolerance with `solve!(soffc_prob; tol=1e-8)`. Pass chance
 options through `ExaBackend`, for example `kwargs=(; chance_tol=1e-6, max_outer=150)`.
-Check `is_solved(soffc)` even if the last inner solve succeeded.
+Check `is_solved(soffc_prob)` even if the last inner solve succeeded.
 
-`soffc.cost` excludes auxiliary penalties. Inspect `soffc.chance` for
+`soffc_prob.cost` excludes auxiliary penalties. Inspect `soffc_prob.chance` for
 `violation`, `margins`, `multipliers` and `history`. For bounded targets,
-`last(soffc.chance.history).hit` gives the final probability. Each history entry
+`last(soffc_prob.chance.history).hit` gives the final probability. Each history entry
 includes the inner solver time and seconds per iteration (`sec_per_iter`).
 `iterative=true` restarts from the last trajectory and its duration.
 For full KKT covariance solves, `init=previous_solution` also transfers the
@@ -273,11 +273,11 @@ Chance constraints tighten the state/control bounds by `κ` (`ocp.par.κ`) stand
 deviations of the closed-loop state/control; they are a field of the JuMP backend:
 
 ```julia
-solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :control
+solve!(soffc_prob, JuMPBackend(soffc_prob.backend; chance_bounds=true))   # or :state, :control
 ```
 
-`κ` is read when the model is built: after `set_par!(soffc; κ=3.0)`, call
-`reset_model!(soffc)` before the next `solve!`, otherwise the old margin is kept.
+`κ` is read when the model is built: after `set_par!(soffc_prob; κ=3.0)`, call
+`reset_model!(soffc_prob)` before the next `solve!`, otherwise the old margin is kept.
 
 ## Initial and terminal state constraints
 
@@ -308,11 +308,11 @@ including when copying a backend. Switching back to `noise_order=0` selects
 With the covariance formulation, the solve can be sensitive to the
 initial trajectory, especially when observation noise depends on the state.
 If no guess has been set, `solve!` draws a constant control at random within
-each finite control interval. Use `solve!(soffc; init=det.sol)` to start from a
+each finite control interval. Use `solve!(soffc_prob; init=det_prob.sol)` to start from a
 solved deterministic trajectory, or pass a known constant control vector as
 `init`. For `noise_order=0`, a solved `:cost_to_go` problem with the same model
 and parameters can also seed the covariance solve with
-`solve!(soffc; init=ctg.sol, warm_start=true)`.
+`solve!(soffc_prob; init=ctg.sol, warm_start=true)`.
 
 ## Solving and restarting with Exa
 
@@ -358,22 +358,22 @@ Add `eltype=Float32` for single precision. The same backend selects the Hessian 
 | SOFFC | Expected cost with feedback from the state estimate | `:approx` with SR1 by default, experimental `:exact` for cost-to-go | Estimation-error covariance |
 
 Solve any of the three independently, or transfer the nominal trajectory
-with `init`. For example, `solve!(sooc; init=0.0)` starts SOOC directly.
+with `init`. For example, `solve!(sooc_prob; init=0.0)` starts SOOC directly.
 The sequence below uses each solution to initialize the next problem.
 
 ```julia
 using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
 
 backend = ExaBackend(method=:reduced_kkt)
-det = build_det(prob, backend)
-solve!(det; init=0.0)
+det_prob = build_det(prob, backend)
+solve!(det_prob; init=0.0)
 
-sooc = build_sooc(prob, backend)
-solve!(sooc; init=det.sol)
-P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
+sooc_prob = build_sooc(prob, backend)
+solve!(sooc_prob; init=det_prob.sol)
+P_final = sooc_prob.sol.nlp.P(sooc_prob.sol.T)  # nx × nx state covariance
 
 ctg = build_soffc(prob, backend)
-solve!(ctg; init=sooc.sol, tol=1e-8)
+solve!(ctg; init=sooc_prob.sol, tol=1e-8)
 
 feedback = ExaBackend(backend; noise_order=1)
 cov = build_soffc(prob, feedback)
@@ -488,9 +488,9 @@ it with a backend of another discretization re-grids it, interpolating the curre
 solution (or guess):
 
 ```julia
-soffc = build_soffc(prob, JuMPBackend(discretization=:gaussradau))
-solve!(soffc)
-solve!(soffc, JuMPBackend(soffc.backend; discretization=:euler_implicit))   # re-grid + solve
+soffc_prob = build_soffc(prob, JuMPBackend(discretization=:gaussradau))
+solve!(soffc_prob)
+solve!(soffc_prob, JuMPBackend(soffc_prob.backend; discretization=:euler_implicit))   # re-grid + solve
 ```
 
 ## LQG sub-problem solver

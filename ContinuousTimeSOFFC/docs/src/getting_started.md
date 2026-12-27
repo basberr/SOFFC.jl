@@ -56,28 +56,42 @@ outputs(s, t, ξ; ocp) = (s[1:2], ocp.par.η * eye(2))
 prob = build_problem(; problem_name="cartpole", dim, par, set, dynamics, costs, outputs)
 ```
 
-## Solve and inspect the controller
+## Choose a formulation
 
-Solve the deterministic problem first. Use its trajectory to initialise
-the stochastic controller with feedback from noisy observations.
+[`build_problem`](@ref) compiles the model once. Choose any of the three
+builders below. Each returns a problem with its own solution storage.
 
 ```julia
-det = build_det(prob)
-solve!(det; init=0.0)
-is_solved(det) || error("Deterministic solve failed")
+det_prob   = build_det(prob)    # deterministic open-loop control
+sooc_prob  = build_sooc(prob)   # stochastic open-loop control
+soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
+```
 
-soffc = build_soffc(prob)
-solve!(soffc; init=det.sol)
-is_solved(soffc) || error("SOFFC solve failed")
+Both open-loop formulations plan the cart force in advance. The deterministic
+plan ignores noise. SOOC accounts for initial uncertainty and process noise.
+SOFFC uses noisy measurements to adjust the force during the swing, so only
+[`build_soffc`](@ref) requires `outputs`.
 
-soffc.sol.x, soffc.sol.u  # mean states and feedforward controls
-soffc.lqg.L, soffc.lqg.K  # control and Kalman gains
-soffc.cost                # expected cost
+## Solve and inspect the controller
+
+[`solve!`](@ref) runs the optimisation and stores the result in the problem.
+Here we use the deterministic solution as an optional starting point for SOFFC.
+
+```julia
+solve!(det_prob; init=0.0)
+is_solved(det_prob) || error("Deterministic solve failed")
+
+solve!(soffc_prob; init=det_prob.sol)
+is_solved(soffc_prob) || error("SOFFC solve failed")
+
+soffc_prob.sol.x, soffc_prob.sol.u  # mean states and feedforward controls
+soffc_prob.lqg.L, soffc_prob.lqg.K  # control and Kalman gains
+soffc_prob.cost                    # expected cost
 ```
 
 ## What else can I try?
 
-- Use `build_sooc(prob)` for stochastic open-loop control. Only `build_soffc` requires `outputs`.
+- Try `solve!(sooc_prob; init=0.0)` to plan under uncertainty without feedback.
 - [Simulate the controller](solutions.md) with `simulate!` or inspect the covariances.
 - [Explore model and solver options](options.md) such as a free final time, chance constraints and the Exa backend.
 - See the [API reference](api.md) for all arguments and defaults.

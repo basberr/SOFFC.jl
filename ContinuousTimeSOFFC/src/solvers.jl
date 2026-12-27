@@ -161,8 +161,8 @@ With Exa chance constraints the overall solve must converge, including any outer
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia
-solve!(soffc; init=det.sol)
-is_solved(soffc) || error("SOFFC did not converge")
+solve!(soffc_prob; init=det_prob.sol)
+is_solved(soffc_prob) || error("SOFFC did not converge")
 ```
 """
 is_solved(prob::Union{Det,Sooc,Soffc}) = prob.solved

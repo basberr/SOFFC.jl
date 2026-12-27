@@ -74,13 +74,15 @@ prob = build_problem(;
     dynamics, costs, outputs,
 )
 
-det = build_det(prob)
-sooc = build_sooc(prob)
-soffc = build_soffc(prob)
-solve!(soffc)
+det_prob   = build_det(prob)    # deterministic open-loop control
+sooc_prob  = build_sooc(prob)   # stochastic open-loop control
+soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
+solve!(soffc_prob)
 ```
 
-The three formulations share the parameters and compiled functions. Use
+Each builder prepares a problem and reserves space for its solution.
+Here `solve!` optimises only `soffc_prob`. The three problems share the
+parameters and compiled functions. Use
 `set_par!(prob; σ=0.2)` to update all three before their next solves.
 
 ## Paper scripts
