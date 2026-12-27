@@ -84,14 +84,14 @@ soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
 `build_problem` compiles the model once. Reuse `prob` with `build_det`,
-`build_sooc` and `build_soffc`. The [problem definition guide](docs/src/getting_started.md#problem-definition)
+`build_sooc` and `build_soffc`. The [settings guide](docs/src/options.md#parameter-dependent-settings)
 shows how to use `set=build_settings` when bounds depend on model parameters.
 
 For implicit midpoint, load `ContinuousTimeSOFFCExa` and
 pass `ExaBackend(method=:reduced_kkt)` as the second argument to `build_det`,
-`build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
+`build_sooc` or `build_soffc`. The [midpoint guide](docs/src/options.md#reduced-kkt-with-exa)
 shows how to transfer solutions, choose a Hessian and sample the output grids.
-For fixed or free final time, use [state chance constraints](docs/src/getting_started.md#state-chance-constraints-with-exa)
+For fixed or free final time, use [state chance constraints](docs/src/options.md#state-chance-constraints-with-exa)
 to specify probabilities for state bounds, path inequalities or a terminal target.
 Inspect `soffc.exa_stats` after a solve for the status, iterations, solver time
 and final MadNLP feasibility measures.

@@ -9,9 +9,11 @@ makedocs(
     modules   = [ContinuousTimeSOFFC],
     remotes   = nothing,
     pages     = [
-        "Home"            => "index.md",
-        "Getting started" => "getting_started.md",
-        "API reference"   => "api.md",
+        "Home"                     => "index.md",
+        "Getting started"          => "getting_started.md",
+        "Solutions and simulation" => "solutions.md",
+        "Model and solver options" => "options.md",
+        "API reference"            => "api.md",
     ],
     checkdocs = :exports,
 )
