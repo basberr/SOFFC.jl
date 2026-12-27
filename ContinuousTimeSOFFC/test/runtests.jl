@@ -9,6 +9,8 @@ using JuMP
 # Keep any saved warm-start files out of test/
 set_directories(mktempdir())
 
+include("test_problem.jl")
+
 const problem_name = "toy_problem_continuous"
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)  

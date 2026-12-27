@@ -420,6 +420,7 @@ function _problem_setup(ocp::Ocp, fun::Funcs, backend::AbstractBackend, sol_type
 end
 
 """
+    build_det(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name)
     build_det(ocp, fun, backend=JuMPBackend(); problem_name) -> Det
 
 Construct a deterministic problem (noise ignored): find the mean trajectory
@@ -443,6 +444,7 @@ function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
 end
 
 """
+    build_sooc(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name)
     build_sooc(ocp, fun, backend=JuMPBackend(); problem_name) -> Sooc
 
 Construct a `Sooc` (stochastic open-loop problem) from an `Ocp` and its
@@ -480,6 +482,7 @@ function _effective_helper_path(b::JuMPBackend, fun::Funcs)
 end
 
 """
+    build_soffc(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name)
     build_soffc(ocp, fun, backend=JuMPBackend(); problem_name) -> Soffc
 
 Construct a `Soffc` (stochastic optimal feedforward-feedback control problem).

@@ -629,6 +629,7 @@ end
 
 
 """
+    set_par!(prob::CompiledProblem; kwargs...) -> prob
     set_par!(det | sooc | soffc; kwargs...)
 
 Update one or more tunable parameters by keyword, e.g.
@@ -648,7 +649,7 @@ sparsity patterns, the helper-variable layout) cannot react; changing that
 requires a rebuild via `reset_model!`.
 The chance-constraint margin `κ` is also read at build time: after `set_par!(soffc; κ=...)`, call `reset_model!(soffc)` before the next `solve!`.
 """
-function set_par!(prob::Union{Det,Sooc,Soffc}; kwargs...)
+function set_par!(prob::Union{CompiledProblem,Det,Sooc,Soffc}; kwargs...)
     ocp = prob.ocp
     for key in keys(kwargs)
         if !haskey(ocp.par, key)

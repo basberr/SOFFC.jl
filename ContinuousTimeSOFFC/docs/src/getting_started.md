@@ -12,7 +12,7 @@ a running example.
 
 ---
 
-## Problem definition 
+## Problem definition
 
 ```julia
 using ContinuousTimeSOFFC
@@ -20,12 +20,14 @@ using ContinuousTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp = 0.01,   # pole mass [kg]
-       mc = 1.0,    # cart mass [kg]
-        l = 0.5,    # pole half-length [m]
-        g = 9.81,   # gravity [m/s²]
-        σ = 0.05,  # motor-noise amplitude
-        η = 1e-2)   # observation-noise amplitude
+par = Parameters(;
+    mp = 0.01,   # pole mass [kg]
+    mc = 1.0,    # cart mass [kg]
+    l = 0.5,     # pole half-length [m]
+    g = 9.81,    # gravity [m/s²]
+    σ = 0.05,    # motor-noise amplitude
+    η = 1e-2,    # observation-noise amplitude
+)
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
@@ -69,7 +71,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
 
-set = Settings(dim;
+settings = Settings(;
     umin = [-50.0], umax = [50.0],
     smin = [-10.0, -2π, -50.0, -50.0],
     smax = [ 10.0,  2π,  50.0,  50.0],
@@ -81,8 +83,37 @@ set = Settings(dim;
     T    = 1.0,
     ref  = (t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-ocp = Ocp(dim, par, set)
+prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+```
+
+[`build_problem`](@ref) uses `dim` to fill in defaults and validate `settings`,
+then compiles the model once. Omit `outputs` for models used only with
+`build_det` and `build_sooc`. To choose compilation options, pass `cse`,
+`symbolic_simplify` or `xref_mean` directly to `build_problem`.
+
+For settings that depend on model data, supply a function as the `settings`
+keyword. For example, a model with a scalar parameter `u_max` could use
+
+```julia
+function control_bounds(dim, par)
+    return Settings(T=1.0, umin=fill(-par.u_max, dim.nu), umax=fill(par.u_max, dim.nu))
+end
+```
+
+Pass `settings=control_bounds` without calling it. It runs once at construction
+with the supplied `dim` and `par`. All formulations share `prob.ocp` and
+`prob.fun`. Calling `set_par!` on `prob` or a formulation updates their shared
+parameters. Rebuild the problem to recompute fixed bounds derived in this
+function. Build separate problems for independent parameter values.
+
+The lower-level API remains available. `Parameters(...)` returns a named tuple.
+You can pass resolved `Settings(dim; ...)` directly to `build_problem`.
+To perform the same steps by hand, use the existing constructors.
+
+```julia
+ocp = Ocp(dim, par, prob.ocp.set)
 fun = build_funcs(dynamics, costs, outputs, ocp)
+det = build_det(ocp, fun; problem_name)
 ```
 
 ---
@@ -95,7 +126,7 @@ controls and dynamics only) and is the fastest solve.  Its solution is also the
 best starting point for the stochastic problems below.
 
 ```julia
-det = build_det(ocp, fun; problem_name=problem_name)
+det = build_det(prob)
 solve!(det; init=0.0)   # initial guess: constant control u = 0
 
 det.sol.x     # nx × N  states
@@ -114,7 +145,7 @@ feedback gains are computed/considered.  The covariance ``P(t)`` propagates forw
 the mean trajectory (Lyapunov equation) and contributes a trace term to the cost.
 
 ```julia
-sooc = build_sooc(ocp, fun; problem_name)
+sooc = build_sooc(prob)
 solve!(sooc; init=0.0)
 
 sooc.sol.x   # nx × N  mean states
@@ -142,7 +173,7 @@ The recommended initial guess is the deterministic solution completed by an
 LQG solve around it:
 
 ```julia
-soffc = build_soffc(ocp, fun; problem_name)
+soffc = build_soffc(prob)
 solve!(soffc; init=det.sol)     # = build_iniguess(soffc, det.sol); solve!(soffc)
 
 # Solution (vech per node for the covariances)
@@ -228,11 +259,7 @@ so the projection runs at least once per grid interval.
 ### Cost function modes
 
 `Q`, `Qf`, `R` are always computed automatically as second derivatives of
-``\ell`` and ``\phi`` — no separate mode to choose:
-
-```julia
-fun = build_funcs(dynamics, costs, outputs, ocp)
-```
+``\ell`` and ``\phi`` when `build_problem` compiles the cost function.
 
 For a literal quadratic cost written directly in terms of `Q`, `Qf`, `R` from
 `Settings` (the common case — see the walkthrough above), this reproduces
@@ -267,8 +294,8 @@ Three places, one role each:
 
 | Where | What |
 |-------|------|
-| `build_funcs(dynamics, costs, outputs, ocp)` | the compiled model functions, independent of the backend: one `fun` serves every problem and backend |
-| `build_det` / `build_sooc` / `build_soffc(ocp, fun, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)`. `solve!(x, backend)` can replace it |
+| `build_problem(; dim, par, settings, dynamics, costs, outputs)` | Compile the model for reuse across formulations and backends. |
+| `build_det` / `build_sooc` / `build_soffc(prob, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 
 The `solve!` options are generic: each backend translates them for its solver
@@ -285,8 +312,7 @@ reuse them with a NamedTuple:
 
 ```julia
 backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
-fun   = build_funcs(dynamics, costs, outputs, ocp)
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 opts  = (tol=1e-8, max_iter=500, print_iter=false, save_inifile=true)
 solve!(soffc; init=0.0, opts...)
 solve!(soffc, JuMPBackend(soffc.backend; optim=:ipopt); opts...)  # switch solver (kept in soffc.backend)
@@ -335,7 +361,7 @@ JuMPBackend(helper_path=:oracle)   # used automatically for mass-matrix dynamics
   variables than `:tracing` (constants are not folded), which can change the
   number of solver iterations.
 
-If `fun.has_massmatrix == true` (see below), `:oracle` is used regardless of the
+If `prob.fun.has_massmatrix == true` (see below), `:oracle` is used regardless of the
 requested value.
 
 ### Mass-matrix dynamics
@@ -350,7 +376,7 @@ M(x)\,dx = f_{\text{rhs}}(x, u, t)\,dt + G_{\text{rhs}}(x, u, t)\,dw
 
 This is the natural form for mechanical systems with an inertia matrix.
 `build_funcs` detects the 3-tuple form automatically and sets
-`fun.has_massmatrix = true`; no extra flag is needed. The JuMP mass-matrix path
+`prob.fun.has_massmatrix = true`; no extra flag is needed. The JuMP mass-matrix path
 uses `helper_path = :oracle` automatically. Cartpole example:
 
 ```julia
@@ -564,18 +590,18 @@ The sequence below uses each solution to initialize the next problem.
 using ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
 
 backend = ExaBackend(method=:reduced_kkt)
-det = build_det(ocp, fun, backend)
+det = build_det(prob, backend)
 solve!(det; init=0.0)
 
-sooc = build_sooc(ocp, fun, backend)
+sooc = build_sooc(prob, backend)
 solve!(sooc; init=det.sol)
 P_final = sooc.sol.nlp.P(sooc.sol.T)  # nx × nx state covariance
 
-ctg = build_soffc(ocp, fun, backend)
+ctg = build_soffc(prob, backend)
 solve!(ctg; init=sooc.sol, tol=1e-8)
 
 feedback = ExaBackend(backend; noise_order=1)
-cov = build_soffc(ocp, fun, feedback)
+cov = build_soffc(prob, feedback)
 solve!(cov; init=ctg.sol, tol=1e-8)
 ```
 
@@ -687,8 +713,7 @@ it with a backend of another discretization re-grids it, interpolating the curre
 solution (or guess):
 
 ```julia
-fun   = build_funcs(dynamics, costs, outputs, ocp)
-soffc = build_soffc(ocp, fun, JuMPBackend(discretization=:gaussradau); problem_name)
+soffc = build_soffc(prob, JuMPBackend(discretization=:gaussradau))
 solve!(soffc)
 solve!(soffc, JuMPBackend(soffc.backend; discretization=:euler_implicit))   # re-grid + solve
 ```

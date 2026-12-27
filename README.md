@@ -11,7 +11,7 @@ package `SOFFC` that installs them all.
 
 | Package | Folder | What it does |
 |---|---|---|
-| `ContinuousTimeSOFFC` | [`ContinuousTimeSOFFC/`](ContinuousTimeSOFFC) | Continuous-time problems; the user API (`Ocp`, `build_soffc`, `solve!`, …), modelled with JuMP |
+| `ContinuousTimeSOFFC` | [`ContinuousTimeSOFFC/`](ContinuousTimeSOFFC) | Continuous-time problems; the user API (`build_problem`, `build_soffc`, `solve!`, …), modelled with JuMP |
 | `ContinuousTimeSOFFCExa` | [`ContinuousTimeSOFFCExa/`](ContinuousTimeSOFFCExa) | Structured solver route for continuous-time problems (ExaModels + MadNLP); used by `ContinuousTimeSOFFC` as `ExaBackend` |
 | `DiscreteTimeSOFFC` | [`DiscreteTimeSOFFC/`](DiscreteTimeSOFFC) | Discrete-time problems |
 
@@ -53,6 +53,35 @@ pkg> add https://github.com/basberr/SOFFC.jl:DiscreteTimeSOFFC
 ```julia
 using DiscreteTimeSOFFC
 ```
+
+## Define a problem once
+
+The [continuous](ContinuousTimeSOFFC/README.md#getting-started) and
+[discrete](DiscreteTimeSOFFC/README.md#getting-started) packages use the same
+construction API. For example, after loading either package, this scalar model
+can be solved with three different formulations.
+
+```julia
+dynamics(s, u, t, ξ, xr; ocp) = ([u[1] - s[1]], [ocp.par.σ;;])
+costs(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
+outputs(s, t, ξ; ocp) = (copy(s), [ocp.par.η;;])
+
+prob = build_problem(;
+    problem_name = "scalar",
+    dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
+    par = Parameters(σ=0.1, η=0.05),
+    settings = Settings(T=1.0, s0=[1.0]),
+    dynamics, costs, outputs,
+)
+
+det = build_det(prob)
+sooc = build_sooc(prob)
+soffc = build_soffc(prob)
+solve!(soffc)
+```
+
+The three formulations share the parameters and compiled functions. Use
+`set_par!(prob; σ=0.2)` to update all three before their next solves.
 
 ## Paper scripts
 

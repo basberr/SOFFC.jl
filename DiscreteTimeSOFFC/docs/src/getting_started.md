@@ -20,12 +20,14 @@ using DiscreteTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp = 0.01,   # pole mass [kg]
-       mc = 1.0,    # cart mass [kg]
-        l = 0.5,    # pole half-length [m]
-        g = 9.81,   # gravity [m/s²]
-        σ = 0.05,  # motor-noise amplitude
-        η = 1e-2)   # observation-noise amplitude
+par = Parameters(;
+    mp = 0.01,   # pole mass [kg]
+    mc = 1.0,    # cart mass [kg]
+    l = 0.5,     # pole half-length [m]
+    g = 9.81,    # gravity [m/s²]
+    σ = 0.05,    # motor-noise amplitude
+    η = 1e-2,    # observation-noise amplitude
+)
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
@@ -69,7 +71,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
 
-set = Settings(dim;
+settings = Settings(;
     umin = [-50.0], umax = [50.0],
     smin = [-10.0, -2π, -50.0, -50.0],
     smax = [ 10.0,  2π,  50.0,  50.0],
@@ -81,8 +83,37 @@ set = Settings(dim;
     T    = 1.0,
     ref  = (t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-ocp = Ocp(dim, par, set)
+prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+```
+
+[`build_problem`](@ref) uses `dim` to fill in defaults and validate `settings`,
+then compiles the model once. Omit `outputs` for models used only with
+`build_det` and `build_sooc`. To choose compilation options, pass `cse`,
+`symbolic_simplify` or `xref_mean` directly to `build_problem`.
+
+For settings that depend on model data, supply a function as the `settings`
+keyword. For example, a model with a scalar parameter `u_max` could use
+
+```julia
+function control_bounds(dim, par)
+    return Settings(T=1.0, umin=fill(-par.u_max, dim.nu), umax=fill(par.u_max, dim.nu))
+end
+```
+
+Pass `settings=control_bounds` without calling it. It runs once at construction
+with the supplied `dim` and `par`. All formulations share `prob.ocp` and
+`prob.fun`. Calling `set_par!` on `prob` or a formulation updates their shared
+parameters. Rebuild the problem to recompute fixed bounds derived in this
+function. Build separate problems for independent parameter values.
+
+The lower-level API remains available. `Parameters(...)` returns a named tuple.
+You can pass resolved `Settings(dim; ...)` directly to `build_problem`.
+To perform the same steps by hand, use the existing constructors.
+
+```julia
+ocp = Ocp(dim, par, prob.ocp.set)
 fun = build_funcs(dynamics, costs, outputs, ocp)
+det = build_det(ocp, fun; problem_name)
 ```
 
 ---
@@ -95,7 +126,7 @@ controls and the dynamics step only) and the fastest solve. Its solution is the
 recommended initial guess of the stochastic problems.
 
 ```julia
-det = build_det(ocp, fun; problem_name)
+det = build_det(prob)
 solve!(det; init=0.0)
 
 # Optimal mean trajectory
@@ -119,7 +150,7 @@ feedback gains are computed/considered.  The covariance ``P_t`` propagates forwa
 the mean trajectory and contributes a trace term to the cost.
 
 ```julia
-sooc = build_sooc(ocp, fun; problem_name)
+sooc = build_sooc(prob)
 solve!(sooc; init=0.0)
 
 sooc.sol.x   # nx × N  mean state
@@ -143,7 +174,7 @@ optimised jointly. The recommended initial guess is the LQG completion of the
 deterministic solution.
 
 ```julia
-soffc = build_soffc(ocp, fun; problem_name)
+soffc = build_soffc(prob)
 solve!(soffc; init=det.sol)     # = build_iniguess(soffc, det.sol); solve!(soffc)
 
 soffc.sol.x   # nx × N  mean state
@@ -253,10 +284,6 @@ differentiated exactly via the chain rule instead. See [`build_funcs`](@ref) for
 4-tuple `(ℓ, ϕ, ℓ_mean, ϕ_mean)` form when some cost terms should shape the mean
 trajectory without entering this Hessian derivation.
 
-```julia
-fun = build_funcs(dynamics, costs, outputs, ocp)
-```
-
 Degenerate cost matrices are supported: `Qf = 0` (no terminal state penalty)
 and `Q = 0` (running cost driven only by `R`/nonlinear terms) both build and
 solve normally — the underlying symbolic-codegen path falls back gracefully
@@ -269,7 +296,8 @@ By default every row of the continuous-time drift is stepped by Euler–Maruyama
 more accurately; both detect those rows automatically from the symbolic drift:
 
 ```julia
-fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=true, semi_implicit=true)
+prob = build_problem(; dim, par, settings, dynamics, costs, outputs,
+    filter_exact=true, semi_implicit=true)
 ```
 
 - **`filter_exact`**: first-order filter rows, linear in their own state with a
@@ -304,8 +332,8 @@ the model itself: the NLP, the LQG and `simulate!` all use it.
 The dynamics and helper variables are wired into JuMP via one of two encodings:
 
 ```julia
-soffc = build_soffc(ocp, fun, JuMPBackend(helper_path=:tracing))  # default
-soffc = build_soffc(ocp, fun, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
+soffc = build_soffc(prob, JuMPBackend(helper_path=:tracing))  # default
+soffc = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
 ```
 
 - **`:tracing`** (default) traces the dynamics and costs into JuMP expressions,
@@ -321,7 +349,7 @@ soffc = build_soffc(ocp, fun, JuMPBackend(helper_path=:oracle))   # mass-matrix 
   dynamics. It lifts more helper variables than `:tracing` (constants are not
   folded), which can change the number of solver iterations.
 
-If `fun.has_massmatrix == true` (see below), `:oracle` is used regardless of
+If `prob.fun.has_massmatrix == true` (see below), `:oracle` is used regardless of
 the requested value.
 
 ### Mass-matrix dynamics
@@ -336,7 +364,7 @@ M(x_t)\,(x_{t+1} - x_t) = f(x_t, u_t, t)\,\Delta t + G(x_t, u_t, t)\sqrt{\Delta 
 
 This is the natural form for mechanical systems with an inertia matrix.
 `build_funcs` detects the 3-tuple form automatically and sets
-`fun.has_massmatrix = true`; no extra flag is needed. The mass-matrix path
+`prob.fun.has_massmatrix = true`; no extra flag is needed. The mass-matrix path
 requires `helper_path = :oracle` (auto-switched). Cartpole example:
 
 ```julia
@@ -394,7 +422,7 @@ set = Settings(dim; sf=[0.0, π, 0.0, 0.0], ...)        # fix terminal state
 
 ### NLP solver
 
-The NLP and linear solvers are fields of the backend given to `build_*(ocp, fun, backend)`
+The NLP and linear solvers are fields of the backend given to `build_*(prob, backend)`
 (default `JuMPBackend()`); `solve!(x, backend)` replaces it.
 Solver options are `solve!` keywords with fixed defaults (`init`, `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`,
 `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and
@@ -409,7 +437,7 @@ parameter values are stored as `Float64` (`Bool` flags are kept), so a parameter
 first given as `k = 15` can later be set to `15.5`.
 
 ```julia
-soffc = build_soffc(ocp, fun, JuMPBackend(optim=:ipopt))    # default
-soffc = build_soffc(ocp, fun, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
+soffc = build_soffc(prob, JuMPBackend(optim=:ipopt))    # default
+soffc = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
 solve!(soffc, JuMPBackend(soffc.backend; optim=:uno); tol=1e-8)
 ```

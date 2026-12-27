@@ -243,5 +243,5 @@ The default linear solver is **Mumps**.  To switch to HSL:
 ```julia
 import HSL_jll                # HSL for Ipopt
 import MadNLPHSL              # HSL for MadNLP
-soffc = build_soffc(ocp, fun, JuMPBackend(optim=:madnlp, linear_solver=:ma97); problem_name)
+soffc = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
 ```

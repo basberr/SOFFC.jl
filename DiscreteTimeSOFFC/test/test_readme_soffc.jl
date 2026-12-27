@@ -3,7 +3,7 @@ using DiscreteTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp=0.01,   # pole mass [kg]
+par = Parameters(mp=0.01,   # pole mass [kg]
     mc=1.0,    # cart mass [kg]
     l=0.5,    # pole half-length [m]
     g=9.81,   # gravity [m/s²]
@@ -47,7 +47,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
 
-set = Settings(dim;
+settings = Settings(;
     umin=[-50.0], umax=[50.0],
     smin=[-10.0, -2π, -50.0, -50.0],
     smax=[10.0, 2π, 50.0, 50.0],
@@ -59,16 +59,15 @@ set = Settings(dim;
     T=3.0,
     ref=(t, T) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-ocp = Ocp(dim, par, set)
-
+prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs,
+    filter_exact=false, semi_implicit=false)
 backend = JuMPBackend(optim=:madnlp)
-fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=false, semi_implicit=false)
 
 # Deterministic solution, used as initial guess (completed by an LQG solve)
-det = build_det(ocp, fun, backend; problem_name)
+det = build_det(prob, backend)
 solve!(det; init=0.0)
 
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 solve!(soffc; init=det.sol, autoscale=true, nlp_scaling=true, tol=1e-8)
 
 # Optimal solution

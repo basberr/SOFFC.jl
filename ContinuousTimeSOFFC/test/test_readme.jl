@@ -3,7 +3,7 @@ using ContinuousTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp = 0.01,   # pole mass [kg]
+par = Parameters(mp = 0.01,   # pole mass [kg]
        mc = 1.0,    # cart mass [kg]
         l = 0.5,    # pole half-length [m]
         g = 9.81,   # gravity [m/s²]
@@ -49,7 +49,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
 
-set = Settings(dim;
+settings = Settings(;
     umin = [-50.0], umax = [50.0],
     smin = [-10.0, -2π, -50.0, -50.0],
     smax = [ 10.0,  2π,  50.0,  50.0],
@@ -61,10 +61,9 @@ set = Settings(dim;
     T    = 3.0,
     ref  = (t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-ocp = Ocp(dim, par, set)
-fun = build_funcs(dynamics, costs, outputs, ocp)
+prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
 
-det = build_det(ocp, fun; problem_name=problem_name)
+det = build_det(prob)
 solve!(det; init=0.0)
 
 # Optimal deterministic trajectory
@@ -73,14 +72,14 @@ det.sol.u     # nu × N  controls
 det.sol.t     # time grid
 det.cost      # ∫ ℓ dt + ϕ
 
-sooc = build_sooc(ocp, fun; problem_name)
+sooc = build_sooc(prob)
 solve!(sooc; init=0.0)
 
 sooc.sol.x   # nx × N  mean states
 sooc.sol.p   # nc × N  open-loop covariance vech(P)
 sooc.cost    # expected cost  ∫(ℓ + tr(QP)) dt + ϕ + tr(Qf P_N)
 
-soffc = build_soffc(ocp, fun; problem_name)
+soffc = build_soffc(prob)
 solve!(soffc; init=det.sol)
 
 # Feedforward trajectory and covariances (vech per node)

@@ -28,6 +28,7 @@ export AbstractBackend, JuMPBackend, ExaBackend
 
 #--- main codes
 include("structs.jl")
+include("problem.jl")
 include("utils.jl")
 include("massmatrix.jl")
 include("builders.jl")
@@ -59,7 +60,8 @@ function set_directories(path::String=pwd())
 end
 export set_directories
 
-export AbstractParams
+export AbstractParams, Parameters
+export CompiledProblem, build_problem
 export Dimensions, Settings, Iniguess, Funcs, Ocp, Det, Sooc, Lqg, Soffc, Traj, OrthogonalCollocation
 export AbstractSolution, DetSolution, SoocSolution, SoffcSolution
 export build_funcs, build_det, build_sooc, build_lqg, build_iniguess, build_soffc

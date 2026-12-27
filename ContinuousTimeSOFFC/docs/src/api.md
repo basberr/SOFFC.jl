@@ -4,7 +4,10 @@
 
 ```@docs
 Dimensions
+Parameters
 Settings
+build_problem
+CompiledProblem
 Ocp
 AbstractParams
 ```

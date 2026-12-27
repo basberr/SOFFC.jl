@@ -29,12 +29,7 @@ using ContinuousTimeSOFFC
 const problem_name = "cartpole_continuous"
 
 # Scalar problem parameters
-par = (mp = 0.01, 
-       mc = 1.0,
-        l = 0.5,
-        g = 9.81,
-        σ = 0.01,
-        η = 0.01)
+par = Parameters(mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
 
 # Dynamics, costs, outputs
 # s=physical state, ξ=uncertain parameters, xᵣ=reference state, if any
@@ -66,19 +61,21 @@ function outputs(s, t, ξ; ocp)
 end
 
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
-set = Settings(dim; umin=[-50.0], umax=[50.0], 
-                    smin=[-10.0, -2π, -50.0, -50.0 ], smax=[10.0, 2π, 50.0, 50.0 ], 
-                    Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;], 
-                    s0 = zeros(4), P0 = 1e-4*diagm(ones(4)),
-                    T = 1.0, ref = (t,T) -> [0.0, π, 0.0, 0.0] ) 
-ocp = Ocp(dim, par, set)
-fun = build_funcs(dynamics, costs, outputs, ocp) 
+settings = Settings(;
+    umin=[-50.0], umax=[50.0],
+    smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
+    Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
+    s0=zeros(4), P0=1e-4 * diagm(ones(4)),
+    T=1.0, ref=(t, T) -> [0.0, π, 0.0, 0.0],
+)
+
+prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
 
 # Deterministic solution, used as initial guess (completed by an LQG solve)
-det = build_det(ocp, fun; problem_name=problem_name)
+det = build_det(prob)
 solve!(det; init=0.0)
 
-soffc = build_soffc(ocp, fun; problem_name=problem_name)
+soffc = build_soffc(prob)
 solve!(soffc; init=det.sol)   # guess: LQG completion of the deterministic solution
 
 soffc.sol.x, soffc.sol.u    # mean states and open-loop controls
@@ -86,8 +83,13 @@ soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go
 soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
+`build_problem` compiles the model once. Reuse `prob` with `build_det`,
+`build_sooc` and `build_soffc`. For settings that depend on the parameters,
+pass a function `(dim, par) -> Settings(...)`. The [problem definition guide](docs/src/getting_started.md#problem-definition)
+also describes the lower-level `Ocp` and `build_funcs` interface.
+
 For implicit midpoint, load `ContinuousTimeSOFFCExa` and
-pass `ExaBackend(method=:reduced_kkt)` as the third argument to `build_det`,
+pass `ExaBackend(method=:reduced_kkt)` as the second argument to `build_det`,
 `build_sooc` or `build_soffc`. The [midpoint guide](docs/src/getting_started.md#reduced-kkt-with-exa)
 shows how to transfer solutions, choose a Hessian and sample the output grids.
 For fixed or free final time, use [state chance constraints](docs/src/getting_started.md#state-chance-constraints-with-exa)
@@ -129,8 +131,7 @@ import HSL_jll                # HSL for Ipopt
 import MadNLPHSL              # HSL for MadNLP
 backend = JuMPBackend(optim=:ipopt,  linear_solver=:ma97)   # or :ma27, :ma57, :ma86, :mumps (default)
 backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
-fun = build_funcs(dynamics, costs, outputs, ocp)
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 ```
 
 ## Testing the Exa bridge

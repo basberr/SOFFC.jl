@@ -695,6 +695,7 @@ end
 
 
 """
+    set_par!(prob::CompiledProblem; kwargs...) -> prob
     set_par!(det; kwargs...) -> det
     set_par!(sooc; kwargs...) -> sooc
     set_par!(soffc; kwargs...) -> soffc
@@ -714,7 +715,7 @@ function-valued `Settings` field (`s0min`, `s0max`, `sfmin`, `sfmax`, `P0`,
 cannot react — changing that requires a rebuild.
 The chance-constraint margin `κ` is also read at build time: after `set_par!(soffc; κ=...)`, call `reset_model!(soffc)` before the next `solve!`.
 """
-function set_par!(prob::Union{Det,Sooc,Soffc}; kwargs...)
+function set_par!(prob::Union{CompiledProblem,Det,Sooc,Soffc}; kwargs...)
     ocp = prob.ocp
     for key in keys(kwargs)
         if !haskey(ocp.par, key)
