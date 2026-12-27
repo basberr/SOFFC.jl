@@ -39,7 +39,7 @@ x_t = \begin{pmatrix} s_t \\ \xi \end{pmatrix}
 
 The initial physical state ``s_0`` is Gaussian with mean ``\bar{s}_0`` (set via
 `s0` in `Settings`) and covariance ``P_0`` (set via `P0` in `Settings`).
-The prior distribution of ``\xi`` is specified via `Settings(dim; μ=..., Σ=...)`.
+The prior distribution of ``\xi`` is specified via `Settings(μ=..., Σ=...)`.
 When ``n_\xi = 0`` the augmented state reduces to the physical state, ``x_t = s_t``.
 
 ## Cost formulation

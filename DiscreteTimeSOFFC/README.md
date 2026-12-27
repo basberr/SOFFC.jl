@@ -81,9 +81,8 @@ soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
 `build_problem` compiles the model once. Reuse `prob` with `build_det`,
-`build_sooc` and `build_soffc`. For settings that depend on the parameters,
-pass a function `(dim, par) -> Settings(...)`. The [problem definition guide](docs/src/getting_started.md#problem-definition)
-also describes the lower-level `Ocp` and `build_funcs` interface.
+`build_sooc` and `build_soffc`. The [problem definition guide](docs/src/getting_started.md#problem-definition)
+shows how to use `set=build_settings` when bounds depend on model parameters.
 
 
 # Installation 

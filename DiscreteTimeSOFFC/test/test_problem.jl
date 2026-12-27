@@ -11,7 +11,32 @@ using Test, DiscreteTimeSOFFC
     set = Settings(; opts...)
     prob = build_problem(; dim, par, set, dynamics, costs, outputs, problem_name="toy", cse=false)
     @test_throws UndefKeywordError build_problem(; dim, par, dynamics, costs)
-    @test_throws ArgumentError build_problem(; dim, par, set, settings=set, dynamics, costs)
+
+    @testset "Interactive summaries" begin
+        for text in (repr(prob), repr(MIME"text/plain"(), prob))
+            @test all(occursin(label, text) for label in
+                ("toy", "N=5", "ns=1", "nu=1", "outputs=true", "σ"))
+            @test length(text) < 200
+            @test !occursin("RuntimeGeneratedFunction", text)
+        end
+        @test repr(Settings()) == "Settings()"
+        @test repr(Settings(T=1.0, s0=[0.0])) == "Settings(T=1.0, s0=[0.0])"
+        @test length(repr(MIME"text/plain"(), Settings(P0=zeros(100, 100)))) < 100
+    end
+
+    @testset "Deferred settings" begin
+        spec = Settings(T=1.0, s0=[0.0])
+        @test spec.T == 1.0
+        @test spec.s0 == [0.0]
+        @test propertynames(spec) == (:T, :s0)
+        @test !hasproperty(spec, :P0)
+        @test_throws ArgumentError spec.P0
+        resolved = Ocp(dim, Parameters(), spec)
+        @test resolved.T == spec.T
+        @test resolved.set.s0min == spec.s0
+        @test resolved.set.P0 == Settings(dim).P0
+        @test_throws "Q must" Ocp(dim, par, Settings(Q=zeros(2, 2)))
+    end
 
     # The lower-level API remains the reference for defaults and compilation.
     old = Ocp(dims(), (σ=1, T=2), Settings(dims(); opts...))
@@ -53,11 +78,15 @@ using Test, DiscreteTimeSOFFC
     set_par!(open; σ=0.4)
     @test open.ocp.set.s0min == [0.2]
 
-    # Existing calls using the original keyword remain valid.
+    # No model parameters are needed for a fixed noise amplitude.
+    fixed_noise(s, u, t, ξ, xr; ocp) = ([u[1] - s[1]], [0.1;;])
     ready = Settings(dims(); T=1.0)
-    exact = build_problem(; dim=dims(), par=Parameters(σ=1), settings=ready, dynamics, costs,
+    exact = build_problem(; dim=dims(), set=ready, dynamics=fixed_noise, costs,
         filter_exact=true, semi_implicit=true)
     @test exact.ocp.set === ready
+    @test exact.ocp.par == Ocp(dim, Parameters(), ready).par
+    @test occursin("outputs=false", repr(exact))
+    @test build_det(exact) isa Det
     @test exact.fun.user_fun.filter_exact && exact.fun.user_fun.semi_implicit
     @test_throws "Q must" build_problem(; dim=dims(), par, set=Settings(Q=zeros(2, 2)), dynamics, costs)
     @test_throws ArgumentError build_problem(; dim=dims(), par, set=(d, p) -> nothing, dynamics, costs)

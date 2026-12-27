@@ -27,6 +27,7 @@ par = Parameters(
     g = 9.81,    # gravity [m/s²]
     σ = 0.05,    # motor-noise amplitude
     η = 1e-2,    # observation-noise amplitude
+    u_max = 50.0, # maximum cart force [N]
 )
 
 # ── Problem functions ─────────────────────────────────────────────────────────
@@ -71,50 +72,29 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
 
-set = Settings(
-    umin = [-50.0], umax = [50.0],
-    smin = [-10.0, -2π, -50.0, -50.0],
-    smax = [ 10.0,  2π,  50.0,  50.0],
-    Q    = diagm([0.0, 6.0, 0.3, 0.3]),
-    Qf   = diagm([0.0, 6.0, 0.3, 0.3]),
-    R    = [0.5;;],
-    s0   = zeros(4),
-    P0   = 1e-4 * eye(4),    # initial state covariance 
-    T    = 1.0,
-    ref  = (t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
-
-prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
-```
-
-[`build_problem`](@ref) uses `dim` to fill in defaults and validate `set`,
-then compiles the model once. Omit `outputs` for models used only with
-`build_det` and `build_sooc`. To choose compilation options, pass `cse`,
-`symbolic_simplify` or `xref_mean` directly to `build_problem`.
-
-For settings that depend on model data, supply a function as the `set`
-keyword. For example, a model with a scalar parameter `u_max` could use
-
-```julia
-function control_bounds(dim, par)
-    return Settings(T=1.0, umin=fill(-par.u_max, dim.nu), umax=fill(par.u_max, dim.nu))
+function build_settings(dim, par)
+    umax = fill(par.u_max, dim.nu)
+    return Settings(
+        umin = -umax, umax = umax,
+        smin = [-10.0, -2π, -50.0, -50.0],
+        smax = [ 10.0,  2π,  50.0,  50.0],
+        Q    = diagm([0.0, 6.0, 0.3, 0.3]),
+        Qf   = diagm([0.0, 6.0, 0.3, 0.3]),
+        R    = [0.5;;],
+        s0   = zeros(dim.ns),
+        P0   = 1e-4 * eye(dim.ns),
+        T    = 1.0,
+        ref  = (t, tf) -> [0.0, π, 0.0, 0.0],  # upright pole at rest
+    )
 end
+
+prob = build_problem(; problem_name, dim, par, set=build_settings, dynamics, costs, outputs)
 ```
 
-Pass `set=control_bounds` without calling it. It runs once at construction
-with the supplied `dim` and `par`. All formulations share `prob.ocp` and
-`prob.fun`. Calling `set_par!` on `prob` or a formulation updates their shared
-parameters. Rebuild the problem to recompute fixed bounds derived in this
-function. Build separate problems for independent parameter values.
-
-The lower-level API remains available. `Parameters(...)` returns a named tuple.
-You can pass resolved `Settings(dim; ...)` directly to `build_problem`.
-To perform the same steps by hand, use the existing constructors.
-
-```julia
-ocp = Ocp(dim, par, prob.ocp.set)
-fun = build_funcs(dynamics, costs, outputs, ocp)
-det = build_det(ocp, fun; problem_name)
-```
+[`build_problem`](@ref) calls `build_settings(dim, par)` once and compiles the model
+for all three formulations. Rebuild `prob` if you change `u_max` so the force bounds
+are recomputed. Only `build_soffc` requires `outputs`. Omit `par` for
+models without tunable parameters.
 
 ---
 
@@ -412,7 +392,7 @@ speed-up on this path; no code change is required.
 ### Free time horizon
 
 ```julia
-set = Settings(dim; ..., T=2.0, Tmin=1.0, Tmax=5.0)
+set = Settings(T=2.0, Tmin=1.0, Tmax=5.0)
 ```
 
 ### Choosing chance bounds
@@ -507,9 +487,9 @@ solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :co
 ### Initial and terminal state constraints
 
 ```julia
-set = Settings(dim; s0=[0.0, 0.0, 0.0, 0.0], ...)     # fix initial state
-set = Settings(dim; s0min=[-0.1, ...], s0max=[0.1, ...], ...)  # box constraint
-set = Settings(dim; sf=[0.0, π, 0.0, 0.0], ...)        # fix terminal state
+set = Settings(s0=zeros(4))                            # fixed initial state
+set = Settings(s0min=fill(-0.1, 4), s0max=fill(0.1, 4)) # initial bounds
+set = Settings(sf=[0.0, π, 0.0, 0.0])                  # fixed terminal state
 ```
 
 ### NLP solver

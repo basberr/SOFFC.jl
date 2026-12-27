@@ -16,16 +16,41 @@ end
 """
     Settings(; kwargs...)
 
-Specify settings for [`build_problem`](@ref). Defaults and validation are
-deferred until the dimensions are known. Use `Settings(dim; kwargs...)`
-to construct the resolved settings immediately.
+Specify settings for [`build_problem`](@ref) or [`Ocp`](@ref). You can inspect
+the supplied fields immediately, e.g. `Settings(T=1.0).T`. Both builders
+apply defaults and validate the settings once the dimensions are known.
+Use `Settings(dim; kwargs...)` to construct the resolved settings immediately.
 """
 Settings(; kwargs...) = SettingsSpec((; kwargs...))
 
-_resolve_settings(dim, spec::SettingsSpec) = Settings(dim; spec.values...)
+Base.propertynames(spec::SettingsSpec, private::Bool=false) = keys(getfield(spec, :values))
+
+function Base.getproperty(spec::SettingsSpec, name::Symbol)
+    values = getfield(spec, :values)
+    haskey(values, name) && return getproperty(values, name)
+    throw(ArgumentError("Setting `$name` was not supplied. Use Settings(dim; ...) to include defaults."))
+end
+
+function Base.show(io::IO, spec::SettingsSpec)
+    print(io, "Settings(")
+    for (i, (name, value)) in enumerate(pairs(getfield(spec, :values)))
+        i > 1 && print(io, ", ")
+        print(io, name, "=")
+        if value isa AbstractArray && length(value) > 8
+            summary(io, value)
+        else
+            show(IOContext(io, :compact => true, :limit => true), value)
+        end
+    end
+    print(io, ")")
+end
+
+_resolve_settings(dim, spec::SettingsSpec) = Settings(dim; getfield(spec, :values)...)
 _resolve_settings(dim, settings::Settings) = settings
 _resolve_settings(dim, _) = throw(ArgumentError(
     "Expected Settings(...), Settings(dim; ...), or a function (dim, par) returning either form."))
+
+Ocp(dim::Dimensions, par, spec::SettingsSpec) = Ocp(dim, par, _resolve_settings(dim, spec))
 
 """
     CompiledProblem
@@ -40,19 +65,32 @@ struct CompiledProblem{O<:Ocp,F<:Funcs}
     fun::F
 end
 
+function Base.show(io::IO, prob::CompiledProblem)
+    d = prob.ocp.dim
+    print(io, "CompiledProblem(")
+    if !isempty(prob.problem_name)
+        show(io, prob.problem_name)
+        print(io, ", ")
+    end
+    print(io, "N=", d.N, ", ns=", d.ns, ", nξ=", d.nξ, ", nu=", d.nu,
+        ", ny=", d.ny, ", nw=", d.nw, ", outputs=", !isnothing(prob.fun.g_fun),
+        ", parameters=", propertynames(prob.ocp.par), ")")
+end
+
 """
-    build_problem(; dim, par, set, dynamics, costs, outputs=nothing,
+    build_problem(; dim, par=Parameters(), set, dynamics, costs, outputs=nothing,
                     problem_name="", kwargs...) -> CompiledProblem
 
 Assemble an [`Ocp`](@ref) and compile the model once with [`build_funcs`](@ref).
-Pass `par` as [`Parameters`](@ref) or a named tuple. Supply `set` as
+Pass `par` as [`Parameters`](@ref) or a named tuple, or omit it if the model
+has no tunable parameters. Supply `set` as
 `Settings(...)`, `Settings(dim; ...)`, or a function `(dim, par) -> set`
 returning either form. The function runs once, with the supplied parameters.
-The former keyword `settings` is accepted as an alias for `set`. Supply only one.
 Only [`build_soffc`](@ref) requires `outputs`.
 
-Additional keywords go to `build_funcs`, including `cse`, `symbolic_simplify`
-and `xref_mean`. Choose a backend when building each formulation.
+Additional keywords go to `build_funcs`, including `cse`, `symbolic_simplify`,
+`xref_mean`, `filter_exact` and `semi_implicit`. Choose a backend when building
+each formulation.
 [`set_par!`](@ref) updates the shared parameters without rerunning the settings
 function. Rebuild the problem to recompute fixed quantities derived there.
 
@@ -62,14 +100,8 @@ det = build_det(prob)
 soffc = build_soffc(prob, JuMPBackend(optim=:madnlp))
 ```
 """
-function build_problem(; dim::Dimensions, par, set=nothing, dynamics, costs,
-    outputs=nothing, problem_name::String="", settings=nothing, kwargs...)
-    if set === nothing
-        settings === nothing && throw(UndefKeywordError(:set))
-        set = settings
-    elseif settings !== nothing
-        throw(ArgumentError("Pass only one of `set` and `settings` to build_problem."))
-    end
+function build_problem(; dim::Dimensions, par=Parameters(), set, dynamics, costs,
+    outputs=nothing, problem_name::String="", kwargs...)
     spec = set isa Function ? set(dim, par) : set
     ocp = Ocp(dim, par, _resolve_settings(dim, spec))
     fun = build_funcs(dynamics, costs, outputs, ocp; kwargs...)

@@ -34,7 +34,7 @@ x_t = \begin{pmatrix} s_t \\ \xi \end{pmatrix}
 
 The initial physical state ``s_0`` is Gaussian with mean ``\bar{s}_0`` (set via
 `s0` in `Settings`) and covariance ``P_0`` (set via `P0` in `Settings`).
-The prior distribution of ``\xi`` is specified via `Settings(dim; μ=..., Σ=...)`,
+The prior distribution of ``\xi`` is specified via `Settings(μ=..., Σ=...)`,
 where ``\mu`` and ``\Sigma`` are either fixed values or functions
 `(par) -> value` of the tunable parameters (function-valued fields re-evaluate
 automatically after `set_par!`, without rebuilding the model).  When

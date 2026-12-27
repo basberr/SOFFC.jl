@@ -576,8 +576,9 @@ LQG solve. The recommended guess is the LQG completion of the deterministic
 solution:
 
 ```julia
-det = build_det(ocp, fun; problem_name); solve!(det)
-soffc = build_soffc(ocp, fun; problem_name)
+det = build_det(prob)
+solve!(det)
+soffc = build_soffc(prob)
 solve!(soffc; init=det.sol)
 ```
 
@@ -587,7 +588,7 @@ function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend(
     problem_name::String="")
 
     fun.g_fun === nothing &&
-        error("A Soffc problem needs an `outputs` function: build_funcs(dynamics, costs, outputs, ocp).")
+        error("A Soffc problem needs an `outputs` function. Supply it to build_problem or build_funcs.")
 
     sol = SoffcSolution(ocp.dim; T=ocp.T)
     TY = eltype(sol.x)
