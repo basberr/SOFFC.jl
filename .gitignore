@@ -26,7 +26,6 @@ papers/wrist_pert/run_continuous.jl
 
 # Design notes: local only, never committed
 design-notes/
-papers-local/
+local/
 sandbox/
 colab/
-problems/
