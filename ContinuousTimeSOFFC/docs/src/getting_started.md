@@ -28,7 +28,8 @@ set = Settings(
 ```
 
 Define the dynamics and process noise, the running and terminal costs,
-and the observations and sensor noise. Here `xᵣ` is the reference state.
+and the observations and sensor noise. Here `xᵣ` is the reference state. 
+Note that the state is composed of the physical state + uncertain parameters: `x=[s,ξ]`.
 
 ```julia
 function dynamics(s, u, t, ξ, xᵣ; ocp)
