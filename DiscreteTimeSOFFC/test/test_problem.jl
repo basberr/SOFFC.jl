@@ -7,8 +7,11 @@ using Test, DiscreteTimeSOFFC
     outputs(s, t, ξ; ocp) = (copy(s), [0.1;;])
     par = Parameters(σ=1, T=2)
     opts = (; s0=[0.0], Q=[2.0;;])
-    prob = build_problem(; dim=dims(), par, settings=Settings(; opts...),
-        dynamics, costs, outputs, problem_name="toy", cse=false)
+    dim = dims()
+    set = Settings(; opts...)
+    prob = build_problem(; dim, par, set, dynamics, costs, outputs, problem_name="toy", cse=false)
+    @test_throws UndefKeywordError build_problem(; dim, par, dynamics, costs)
+    @test_throws ArgumentError build_problem(; dim, par, set, settings=set, dynamics, costs)
 
     # The lower-level API remains the reference for defaults and compilation.
     old = Ocp(dims(), (σ=1, T=2), Settings(dims(); opts...))
@@ -40,8 +43,8 @@ using Test, DiscreteTimeSOFFC
     @test prob.ocp.par.σ == 0.5
     @test_throws ErrorException set_par!(prob; unknown=1)
 
-    settings(dim, p) = Settings(s0=fill(p.σ, dim.ns))
-    open = build_problem(; dim=dims(), par=(σ=0.2, T=2.0), settings,
+    initial_state(dim, p) = Settings(s0=fill(p.σ, dim.ns))
+    open = build_problem(; dim=dims(), par=(σ=0.2, T=2.0), set=initial_state,
         dynamics, costs, xref_mean=true)
     @test open.fun.xref_mean
     @test build_det(open) isa Det
@@ -50,11 +53,12 @@ using Test, DiscreteTimeSOFFC
     set_par!(open; σ=0.4)
     @test open.ocp.set.s0min == [0.2]
 
+    # Existing calls using the original keyword remain valid.
     ready = Settings(dims(); T=1.0)
     exact = build_problem(; dim=dims(), par=Parameters(σ=1), settings=ready, dynamics, costs,
         filter_exact=true, semi_implicit=true)
     @test exact.ocp.set === ready
     @test exact.fun.user_fun.filter_exact && exact.fun.user_fun.semi_implicit
-    @test_throws "Q must" build_problem(; dim=dims(), par, settings=Settings(Q=zeros(2, 2)), dynamics, costs)
-    @test_throws ArgumentError build_problem(; dim=dims(), par, settings=(d, p) -> nothing, dynamics, costs)
+    @test_throws "Q must" build_problem(; dim=dims(), par, set=Settings(Q=zeros(2, 2)), dynamics, costs)
+    @test_throws ArgumentError build_problem(; dim=dims(), par, set=(d, p) -> nothing, dynamics, costs)
 end

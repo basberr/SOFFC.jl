@@ -51,7 +51,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=301, ns=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=51, Nnodes=5)
 
-settings = Settings(;
+set = Settings(
     umin=[-50.0], umax=[50.0],
     smin=[-10.0, -2π, -50.0, -50.0],
     smax=[10.0, 2π, 50.0, 50.0],
@@ -62,7 +62,7 @@ settings = Settings(;
     T=3.0, Tmin=3.0, Tmax=3.0,
     ref=(t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Recommended initial guess: the deterministic solution, completed by an LQG solve
 det = build_det(prob, backend)

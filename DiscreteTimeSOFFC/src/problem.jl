@@ -41,13 +41,14 @@ struct CompiledProblem{O<:Ocp,F<:Funcs}
 end
 
 """
-    build_problem(; dim, par, settings, dynamics, costs, outputs=nothing,
+    build_problem(; dim, par, set, dynamics, costs, outputs=nothing,
                     problem_name="", kwargs...) -> CompiledProblem
 
 Assemble an [`Ocp`](@ref) and compile the model once with [`build_funcs`](@ref).
-Pass `par` as [`Parameters`](@ref) or a named tuple. Supply `settings` as
-`Settings(...)`, `Settings(dim; ...)`, or a function `(dim, par) -> settings`
+Pass `par` as [`Parameters`](@ref) or a named tuple. Supply `set` as
+`Settings(...)`, `Settings(dim; ...)`, or a function `(dim, par) -> set`
 returning either form. The function runs once, with the supplied parameters.
+The former keyword `settings` is accepted as an alias for `set`. Supply only one.
 Only [`build_soffc`](@ref) requires `outputs`.
 
 Additional keywords go to `build_funcs`, including `cse`, `symbolic_simplify`
@@ -56,14 +57,20 @@ and `xref_mean`. Choose a backend when building each formulation.
 function. Rebuild the problem to recompute fixed quantities derived there.
 
 ```julia
-prob = build_problem(; dim, par, settings, dynamics, costs, outputs)
+prob = build_problem(; dim, par, set, dynamics, costs, outputs)
 det = build_det(prob)
 soffc = build_soffc(prob, JuMPBackend(optim=:madnlp))
 ```
 """
-function build_problem(; dim::Dimensions, par, settings, dynamics, costs,
-    outputs=nothing, problem_name::String="", kwargs...)
-    spec = settings isa Function ? settings(dim, par) : settings
+function build_problem(; dim::Dimensions, par, set=nothing, dynamics, costs,
+    outputs=nothing, problem_name::String="", settings=nothing, kwargs...)
+    if set === nothing
+        settings === nothing && throw(UndefKeywordError(:set))
+        set = settings
+    elseif settings !== nothing
+        throw(ArgumentError("Pass only one of `set` and `settings` to build_problem."))
+    end
+    spec = set isa Function ? set(dim, par) : set
     ocp = Ocp(dim, par, _resolve_settings(dim, spec))
     fun = build_funcs(dynamics, costs, outputs, ocp; kwargs...)
     return CompiledProblem(problem_name, ocp, fun)

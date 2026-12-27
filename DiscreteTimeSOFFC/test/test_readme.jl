@@ -46,7 +46,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
 
-settings = Settings(;
+set = Settings(
     umin = [-50.0], umax = [50.0],
     smin = [-10.0, -2π, -50.0, -50.0],
     smax = [ 10.0,  2π,  50.0,  50.0],
@@ -58,7 +58,7 @@ settings = Settings(;
     T    = 3.0,
     ref  = (t, T) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 det = build_det(prob)
 solve!(det; init=0.0)

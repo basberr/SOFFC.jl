@@ -20,7 +20,7 @@ using ContinuousTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = Parameters(;
+par = Parameters(
     mp = 0.01,   # pole mass [kg]
     mc = 1.0,    # cart mass [kg]
     l = 0.5,     # pole half-length [m]
@@ -71,7 +71,7 @@ end
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
 
-settings = Settings(;
+set = Settings(
     umin = [-50.0], umax = [50.0],
     smin = [-10.0, -2π, -50.0, -50.0],
     smax = [ 10.0,  2π,  50.0,  50.0],
@@ -83,15 +83,15 @@ settings = Settings(;
     T    = 1.0,
     ref  = (t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 ```
 
-[`build_problem`](@ref) uses `dim` to fill in defaults and validate `settings`,
+[`build_problem`](@ref) uses `dim` to fill in defaults and validate `set`,
 then compiles the model once. Omit `outputs` for models used only with
 `build_det` and `build_sooc`. To choose compilation options, pass `cse`,
 `symbolic_simplify` or `xref_mean` directly to `build_problem`.
 
-For settings that depend on model data, supply a function as the `settings`
+For settings that depend on model data, supply a function as the `set`
 keyword. For example, a model with a scalar parameter `u_max` could use
 
 ```julia
@@ -100,7 +100,7 @@ function control_bounds(dim, par)
 end
 ```
 
-Pass `settings=control_bounds` without calling it. It runs once at construction
+Pass `set=control_bounds` without calling it. It runs once at construction
 with the supplied `dim` and `par`. All formulations share `prob.ocp` and
 `prob.fun`. Calling `set_par!` on `prob` or a formulation updates their shared
 parameters. Rebuild the problem to recompute fixed bounds derived in this
@@ -294,7 +294,7 @@ Three places, one role each:
 
 | Where | What |
 |-------|------|
-| `build_problem(; dim, par, settings, dynamics, costs, outputs)` | Compile the model for reuse across formulations and backends. |
+| `build_problem(; dim, par, set, dynamics, costs, outputs)` | Compile the model for reuse across formulations and backends. |
 | `build_det` / `build_sooc` / `build_soffc(prob, backend; ...)` | **what** is solved (`problem_name`) and **how**: the backend, `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)` (default) or `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)`. `solve!(x, backend)` can replace it |
 | `solve!(x; kwargs...)` | per-call options: `init` (the initial guess: a control guess, a solution or `:file`), `tol`, `max_iter`, `print_iter`, `warm_start`, `mu_adaptive`, `nlp_scaling`, `hessian_approx`, `iterative`, `save_inifile`, and `chol`, `autoscale` for the stochastic problems |
 

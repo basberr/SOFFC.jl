@@ -70,7 +70,7 @@ prob = build_problem(;
     problem_name = "scalar",
     dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
     par = Parameters(σ=0.1, η=0.05),
-    settings = Settings(T=1.0, s0=[1.0]),
+    set = Settings(T=1.0, s0=[1.0]),
     dynamics, costs, outputs,
 )
 

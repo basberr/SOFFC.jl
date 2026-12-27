@@ -58,7 +58,7 @@ function outputs(s, t, ξ; ocp)
 end
 
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
-settings = Settings(;
+set = Settings(
     umin=[-50.0], umax=[50.0],
     smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
     Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
@@ -66,7 +66,7 @@ settings = Settings(;
     T=1.0, ref=(t, T) -> [0.0, π, 0.0, 0.0],
 )
 
-prob = build_problem(; problem_name, dim, par, settings, dynamics, costs, outputs)
+prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Deterministic solution, used as initial guess (completed by an LQG solve)
 det = build_det(prob)
