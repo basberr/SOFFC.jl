@@ -71,12 +71,12 @@ soffc.sol.s   # nc × N  cost-to-go vech(S)
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), or nothing
 soffc.cost    # expected cost
 
-# The same quantities as matrices, with the gains
+# Covariances as matrices
 soffc.lqg.P⁻  # Vector of nx × nx matrices — a priori estimation error covariance P⁻_t
 soffc.lqg.P⁺  # Vector of nx × nx matrices — a posteriori estimation error covariance P⁺_t
 soffc.lqg.Σ   # Vector of nx × nx matrices — closed-loop covariance of the estimate x̂_t (chance_bounds only, NaN otherwise)
 
-# Feedback gains (jointly optimised in the NLP)
+# Feedback gains from the SOFFC solution
 soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
 soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 ```

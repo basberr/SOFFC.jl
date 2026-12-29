@@ -67,11 +67,11 @@ soffc.sol.s   # nc × N  cost-to-go vech(S)
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), when available
 soffc.cost    # expected cost
 
-# The same as matrices, with the gains, in the LQG sub-problem
+# Covariances as matrices
 soffc.lqg.P   # Vector of nx × nx matrices — estimation error covariance P(t)
 soffc.lqg.Σ   # Vector of nx × nx matrices — covariance of the estimate x̂(t), when available
 
-# Feedback gains (computed by the LQG sub-solver)
+# Feedback gains from the SOFFC solution
 soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
 soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 ```

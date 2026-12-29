@@ -75,15 +75,12 @@ yields $Q_t = r\,Q\,dt$, $R_t = r\,R\,dt$, and $Q_f = r\,Q_f$ exactly.
 The full cost $\ell_t$/$\phi_N$ is evaluated along the mean trajectory, but
 the stochastic part (the LQ gains and the covariance terms of the expected cost)
 sees the cost only through the three blocks above, evaluated along the mean
-trajectory. Two consequences:
+trajectory.
 
-- **Mixed state–control curvature is ignored.** A cross term such as
-  $x^\top N u$ contributes $\partial^2\ell_t/\partial x\,\partial u \neq 0$,
-  which is not part of $Q_t$/$R_t$: it shapes the mean trajectory, but the
-  gains and the covariance terms are those of the cost without it
-  (`build_funcs` warns when it detects such a term). The underlying theory
-  assumes a separable quadratic cost $x^\top Q x + u^\top R u$; handling the
-  cross term would need the corresponding extension of the Riccati equations.
+**Mixed state–control curvature is ignored.** A cross term such as
+$x^\top N u$ affects the mean trajectory. Its mixed derivative falls outside
+$Q_t$ and $R_t$, so it does not enter the Riccati equations or covariance
+cost directly. `build_funcs` warns when it detects such a term.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 

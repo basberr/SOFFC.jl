@@ -263,9 +263,9 @@ Chance solves rebuild the events on each call, including iterative solves.
 
 ## Probabilistic constraint tightening with JuMP
 
-Include `κ` in `Parameters(...)` when defining the problem. For example,
-`κ=2.0` tightens each selected bound by two standard deviations of the
-closed-loop state or control.
+The default margin is `κ=1.645`. Set `κ=2.0` in `Parameters(...)` to
+tighten each selected bound by two standard deviations of the closed-loop
+state or control.
 
 ```julia
 solve!(soffc, JuMPBackend(chance_bounds=true))   # or :state, :control

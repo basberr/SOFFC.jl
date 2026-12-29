@@ -87,7 +87,7 @@ using Test, DiscreteTimeSOFFC
         # Uncertain parameters are part of x, distinct from the tunable p.
         aug = Dimensions(N=5, ns=1, nξ=1, nu=1, nw=1, ny=1)
         aug_dyn(x, u, t, p) = ([x[2] * u[1], zero(t)], [p.σ; zero(t);;])
-        aug_obs(x, t, p) = ([x[1] + x[2]], [p.σ;;])
+        aug_obs(x, t, p; kw...) = ([x[1] + x[2]], [p.σ;;])
         mixed = build_problem(; dim=aug, par, set, dynamics=aug_dyn, costs, outputs=aug_obs)
         @test mixed.fun.user_fun.costs === costs
         x = [0.1, 0.4]
@@ -95,8 +95,10 @@ using Test, DiscreteTimeSOFFC
         @test mixed.fun.g_fun(x, 0.0, 0.5, args[end]) ≈ [0.25]
         @test prob.fun.user_fun.outputs === outputs
 
-        # A reference can be passed independently of the augmented state and parameters.
-        track_dyn(x, u, t, p, xᵣ) = ([u[1] + x[2] + p.σ * (xᵣ[1] - x[1]), zero(t)], [p.σ; zero(t);;])
+        # A reference takes precedence over four arguments. A keyword splat alone
+        # must not turn a basic callback into a general one.
+        track_dyn(x, u, t, p) = error("missing reference")
+        track_dyn(x, u, t, p, xᵣ; kw...) = ([u[1] + x[2] + p.σ * (xᵣ[1] - x[1]), zero(t)], [p.σ; zero(t);;])
         track_cost(x, u, t, p, xᵣ) = ((x[1] - xᵣ[1])^2 + u[1]^2, p.σ * (x[1] - xᵣ[1])^2)
         tracking = build_problem(; dim=aug, par, set, dynamics=track_dyn, costs=track_cost, outputs=aug_obs)
         xᵣ = [0.3, 0.0]
@@ -105,10 +107,18 @@ using Test, DiscreteTimeSOFFC
         @test tracking.fun.ℓ_fun(inputs...) ≈ 0.5 * 0.29
         @test tracking.fun.ϕ_fun(x, 0.0, xᵣ, updated) ≈ 0.25 * 0.04
 
+        # Stored callbacks also read the current parameters after an update.
+        set_par!(tracking; σ=0.25)
+        maps = tracking.fun.user_fun
+        @test maps.dynamics([0.1], [0.5], 0.0, [0.4], xᵣ; ocp=tracking.ocp)[2][1, 1] == 0.25
+        @test maps.outputs([0.1], 0.0, [0.4]; ocp=tracking.ocp)[2] == [0.25;;]
+
         # Prefer the general form and propagate errors from its body.
         broken(x, u, t, p) = dyn(x, u, t, p)
-        broken(s, u, t, ξ, xr; ocp) = error("inside dynamics")
+        broken(s, u, t, ξ, xr; ocp, kw...) = error("inside dynamics")
         @test_throws "inside dynamics" build_problem(; dim, par, set, dynamics=broken, costs)
+        @test_throws ArgumentError build_problem(; dim, par, set, dynamics=identity, costs)
+        @test_throws ArgumentError build_problem(; dim, par, set, dynamics, costs=identity)
         @test_throws ArgumentError build_problem(; dim, par, set, dynamics, costs, outputs=identity)
     end
 

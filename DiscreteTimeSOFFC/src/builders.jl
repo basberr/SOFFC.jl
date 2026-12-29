@@ -123,9 +123,13 @@ end
 # for all downstream uses, and read the current parameters on every call.
 _callback_state(s, ξ) = isempty(ξ) ? s : vcat(s, ξ)
 
+# hasmethod(..., (:ocp,)) also matches a basic callback with only kwargs...
+function _declares_ocp(f, args...)
+    applicable(f, args...) && :ocp in Base.kwarg_decl(which(f, typeof(args)))
+end
+
 function _control_callback(f, s, u, t, ξ, xᵣ, p)
-    # Both five-argument forms accept vectors. Only the general form takes ocp.
-    hasmethod(f, typeof((s, u, t, ξ, xᵣ)), (:ocp,)) && return f
+    _declares_ocp(f, s, u, t, ξ, xᵣ) && return f
     x = _callback_state(s, ξ)
     if applicable(f, x, u, t, p, xᵣ)
         return (s, u, t, ξ, xᵣ; ocp) -> f(_callback_state(s, ξ), u, t, ocp.par, xᵣ)
@@ -137,9 +141,8 @@ end
 
 function _output_callback(f, s, t, ξ, p)
     f === nothing && return nothing
-    # Both signatures have three positional arguments. The keyword distinguishes them.
-    hasmethod(f, typeof((s, t, ξ)), (:ocp,)) && return f
-    applicable(f, s, t, p) || throw(ArgumentError(
+    _declares_ocp(f, s, t, ξ) && return f
+    applicable(f, _callback_state(s, ξ), t, p) || throw(ArgumentError(
         "Expected outputs(x, t, p) or outputs(s, t, ξ; ocp)."))
     return (s, t, ξ; ocp) -> f(_callback_state(s, ξ), t, ocp.par)
 end
@@ -163,9 +166,9 @@ outputs(x, t, p)         -> (g, H)
 
 Append the reference state `xᵣ` to dynamics or costs when needed. Use the
 general form to access settings or receive `s` and `ξ` separately. You can
-mix forms across callbacks. They accept the same return tuples. If several
-signatures match, the general form takes precedence, followed by the basic
-form with `xᵣ`.
+mix forms across callbacks. They accept the same return tuples. A method
+that explicitly declares `ocp` takes precedence, followed by the basic form
+with `xᵣ`. A catch-all `kwargs...` alone does not select the general form.
 
 ```julia
 dynamics(s, u, t, ξ, xᵣ; ocp) -> (f, G)      # standard:     Euler step x_{k+1} = x_k + f dt + G √dt wₖ

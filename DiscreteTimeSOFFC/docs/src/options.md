@@ -118,7 +118,7 @@ soffc = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dyna
   `C`, `H` become per-step helper variables (constant, parameter- and `dt`-only
   entries are folded in). Smaller NLP, fewer helper variables, usually fewer
   IPOPT iterations on small explicit problems. Cannot represent dynamics whose
-  right-hand side involves an `M(x)\\rhs` solve (mass-matrix form).
+  right-hand side involves an `M(x)\rhs` solve (mass-matrix form).
 - **`:oracle`** evaluates all residuals of a step with one compiled function
   (common-subexpression elimination across all its rows) inside an
   `MOI.VectorNonlinearOracle`: block-diagonal Jacobian / Hessian, exact by sparse
@@ -186,8 +186,9 @@ of the closed-loop state covariance $\Sigma_t + P^+_t$ and the control bounds
 by $\kappa$ standard deviations of $L_t \Sigma_t L_t^\top$. Complete SOFFC
 problem only (the bi-level approximation rejects it).
 
-`κ` is read when the model is built: after `set_par!(soffc; κ=3.0)`, call
-`reset_model!(soffc)` before the next `solve!`, otherwise the old margin is kept.
+The default margin is `κ=1.645`. Set `κ` in `Parameters(...)` to override it.
+JuMP reads `κ` when it builds the model. After `set_par!(soffc; κ=3.0)`, call
+`reset_model!(soffc)` before the next `solve!` to apply the new margin.
 
 ## Initial and terminal state constraints
 
