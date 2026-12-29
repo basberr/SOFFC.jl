@@ -12,21 +12,20 @@ par = Parameters(mp = 0.01,   # pole mass [kg]
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
-# State:   s = [x, θ, ẋ, θ̇]   (ns = 4)
+# State:   s = [q, θ, q̇, θ̇]   (ns = 4)
 # Control: u = [F]            (nu = 1)
-# Output:  y = [x, θ]         (ny = 2)
+# Output:  y = [q, θ]         (ny = 2)
 # ξ = optional parametric uncertainty
 # t = optional explicit time dependence
 # xᵣ = optional reference trajectory
 
 function dynamics(x, u, t, p)
     (; mp, mc, l, g, σ) = p
-    _, θ, ẋ, θ̇ = x
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
-         θ̇;
-         (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
-         (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
+    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
+    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
+    f = [q̇, θ̇, q̈, θ̈]
     G = [ 0 0; 0 0; σ*u[1]/D  0; 0  -σ*u[1]*cos(θ)/(l*D)]
     return f, G
 end

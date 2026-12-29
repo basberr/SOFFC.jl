@@ -1,12 +1,12 @@
 # Getting started
 
 Swing a cartpole from hanging down to upright in one second. The cart force
-is the only control. The controller observes the cart position and pole angle
+is the only control. The controller observes the cart position `q` and pole angle `θ`
 through noisy sensors.
 
 ## Problem definition
 
-The physical state is `s=[x, θ, ẋ, θ̇]`. Set the control and state limits, initial uncertainty and
+The physical state is `s = [q, θ, q̇, θ̇]`. Set the control and state limits, initial uncertainty and
 cost weights directly in [`Settings`](@ref).
 
 ```julia
@@ -34,11 +34,11 @@ the general form to read the weights from `ocp.set`.
 ```julia
 function dynamics(x, u, t, p)
     (; mp, mc, l, g, σ) = p
-    _, θ, ẋ, θ̇ = x
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
-    ẍ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
-    θ̈ = -(g * sin(θ) + ẍ * cos(θ)) / l
-    f = [ẋ, θ̇, ẍ, θ̈]
+    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
+    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
+    f = [q̇, θ̇, q̈, θ̈]
     G = [0  0  0         0
          0  0  0         0
          1  0  σ*u[1]/D  0

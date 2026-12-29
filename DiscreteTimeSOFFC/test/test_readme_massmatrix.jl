@@ -13,11 +13,11 @@ par = (mp=0.01,
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
 
     # Implicit right-hand side (no denominators)
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
         -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]

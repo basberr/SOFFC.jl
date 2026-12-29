@@ -12,18 +12,17 @@ par = (mp = 0.01,   # pole mass [kg]
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
-# State:   s = [x_cart, θ, ẋ_cart, θ̇]   (ns = 4)
-# Control: u = [F]                        (nu = 1)
-# Output:  y = [x_cart, θ]               (ny = 2)
+# State:   s = [q, θ, q̇, θ̇]   (ns = 4)
+# Control: u = [F]            (nu = 1)
+# Output:  y = [q, θ]         (ny = 2)
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
-         θ̇;
-         (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
-         (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
+    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
+    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
+    f = [q̇, θ̇, q̈, θ̈]
     G = [ 0 0; 0 0; σ*u[1]/D  0; 0  -σ*u[1]*cos(θ)/(l*D)]
     return f, G
 end

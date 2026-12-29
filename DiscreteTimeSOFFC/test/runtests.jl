@@ -131,9 +131,9 @@ const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
 function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
         (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
@@ -147,9 +147,9 @@ end
 # Mass-matrix cartpole dynamics — M(x)(x_{k+1}−x_k) = f_rhs·dt + G_rhs·√dt·w
 function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
         -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]
@@ -829,7 +829,7 @@ println("------------- Semi-implicit (symplectic) Euler step for position states
         @test fun.user_fun.semi_implicit == semi
     end
 
-    # Cartpole (s = [x, θ, ẋ, θ̇]): positions 1, 2 take the stepped velocities 3, 4; the velocity
+    # Cartpole (s = [q, θ, q̇, θ̇]): positions 1, 2 take the stepped velocities 3, 4; the velocity
     # rows are unchanged
     dim_si = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
     set_si = Settings(dim_si;

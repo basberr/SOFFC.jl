@@ -147,9 +147,9 @@ requires `helper_path = :oracle` (auto-switched). Cartpole example:
 ```julia
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ; θ̇; mp*sin(θ)*(l*θ̇^2 + g*cos(θ)) + u[1];
+    f = [q̇; θ̇; mp*sin(θ)*(l*θ̇^2 + g*cos(θ)) + u[1];
               -mp*l*θ̇^2*cos(θ)*sin(θ) - (mc + mp)*g*sin(θ) - u[1]*cos(θ)]
     G = [0 0 0 0;  0 0 0 0;  D 0 σ*u[1] 0;  0 l*D 0 -σ*u[1]*cos(θ)]
     M = [1 0 0 0;  0 1 0 0;  0 0 D 0;  0 0 0 l*D]
