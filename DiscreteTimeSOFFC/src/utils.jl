@@ -593,7 +593,7 @@ function gen_filename(list_symbols, par::AbstractParams, N::Int)
 end
 
 """
-    get_filename(det) -> String
+    get_filename(deter) -> String
     get_filename(sooc) -> String
     get_filename(soffc) -> String
 
@@ -630,7 +630,7 @@ end
 
 """
     set_par!(prob::CompiledProblem; kwargs...) -> prob
-    set_par!(det | sooc | soffc; kwargs...)
+    set_par!(deter | sooc | soffc; kwargs...)
 
 Update one or more tunable parameters by keyword, e.g.
 `set_par!(soffc; η=0.05, T=0.8)`. Errors if a name does not exist in `Params`.
@@ -686,7 +686,7 @@ end
 #---------------------------------------#
 
 """
-    reset_model!(det | sooc | soffc)
+    reset_model!(deter | sooc | soffc)
 
 Empty the JuMP model(s) stored in the given struct (for a `Soffc`, also the one
 of its bi-level open-loop problem), freeing all variables and constraints.
@@ -776,7 +776,7 @@ function update_iniguess(soffc::Soffc)
 end
 
 """
-    update_iniguess(det | sooc)
+    update_iniguess(deter | sooc)
 
 Load a previously saved solution of the same problem and kind, if available,
 and populate `ini`.

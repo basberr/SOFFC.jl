@@ -19,9 +19,9 @@ par = Parameters(mp = 0.01,   # pole mass [kg]
 # t = optional explicit time dependence
 # xᵣ = optional reference trajectory
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    _, θ, ẋ, θ̇ = x
     D = mc + mp * sin(θ)^2
     f = [ẋ;
          θ̇;
@@ -39,12 +39,7 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return ℓ, ϕ
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
-    H = η * eye(2)
-    return g, H
-end
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
@@ -63,14 +58,14 @@ set = Settings(
 
 prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
-det = build_det(prob)
-solve!(det; init=0.0)
+deter = build_det(prob)
+solve!(deter; init=0.0)
 
 # Optimal deterministic trajectory
-det.sol.x     # nx × N  states
-det.sol.u     # nu × N  controls
-det.sol.t     # time grid
-det.cost      # ∫ ℓ dt + ϕ
+deter.sol.x     # nx × N  states
+deter.sol.u     # nu × N  controls
+deter.sol.t     # time grid
+deter.cost      # ∫ ℓ dt + ϕ
 
 sooc = build_sooc(prob)
 solve!(sooc; init=0.0)
@@ -80,7 +75,7 @@ sooc.sol.p   # nc × N  open-loop covariance vech(P)
 sooc.cost    # expected cost  ∫(ℓ + tr(QP)) dt + ϕ + tr(Qf P_N)
 
 soffc = build_soffc(prob)
-solve!(soffc; init=det.sol)
+solve!(soffc; init=deter.sol)
 
 # Feedforward trajectory and covariances (vech per node)
 soffc.sol.x   # nx × N  mean states

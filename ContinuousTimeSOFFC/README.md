@@ -32,10 +32,9 @@ const problem_name = "cartpole_continuous"
 par = Parameters(mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
 
 # Dynamics, costs, outputs
-# s=physical state, ξ=uncertain parameters, xᵣ=reference state, if any
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    _, θ, ẋ, θ̇ = x
     D = mc + mp * sin(θ)^2
     f = [ẋ;
          θ̇;
@@ -45,6 +44,7 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
     return f, G
 end
 
+# Use the general form to read the weights from ocp.set.
 function costs(s, u, t, ξ, xᵣ; ocp)
     (; Q, Qf, R) = ocp.set
     x = vcat(s, ξ)
@@ -53,12 +53,7 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return ℓ, ϕ
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
-    H = η * [1.0 0.0 ; 0.0 1.0]
-    return g, H
-end
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
 set = Settings(
@@ -72,31 +67,28 @@ set = Settings(
 prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Use a noise-free trajectory to initialise the feedback controller.
-det_prob = build_det(prob)
-solve!(det_prob; init=0.0)
+deter = build_det(prob)
+solve!(deter; init=0.0)
 
-soffc_prob = build_soffc(prob)
-solve!(soffc_prob; init=det_prob.sol)
+soffc = build_soffc(prob)
+solve!(soffc; init=deter.sol)
 
-soffc_prob.sol.x, soffc_prob.sol.u    # mean states and open-loop controls
-soffc_prob.sol.p, soffc_prob.sol.s    # vech of the estimation covariance P and cost-to-go S
-soffc_prob.lqg.K, soffc_prob.lqg.L    # Kalman and control gains
+soffc.sol.x, soffc.sol.u    # mean states and open-loop controls
+soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go S
+soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
 `build_problem` compiles the model once. Choose `build_det` for a noise-free
 plan, `build_sooc` for an open-loop plan under uncertainty or `build_soffc`
 for feedback from noisy observations. Each builder prepares a problem that
 `solve!` optimises. The [settings guide](docs/src/options.md#parameter-dependent-settings)
-shows how to use `set=build_settings` when bounds depend on model parameters.
+shows how to call `set = build_settings(dim, par)` for parameter-dependent bounds.
 
-For implicit midpoint, load `ContinuousTimeSOFFCExa` and
-pass `ExaBackend(method=:reduced_kkt)` as the second argument to `build_det`,
-`build_sooc` or `build_soffc`. The [midpoint guide](docs/src/options.md#reduced-kkt-with-exa)
-shows how to transfer solutions, choose a Hessian and sample the output grids.
-For fixed or free final time, use [state chance constraints](docs/src/options.md#state-chance-constraints-with-exa)
-to specify probabilities for state bounds, path inequalities or a terminal target.
-Inspect `soffc_prob.exa_stats` after a solve for the status, iterations, solver time
-and final MadNLP feasibility measures.
+To use ExaModels and MadNLP, load `ContinuousTimeSOFFCExa` and pass
+`ExaBackend()` or `ExaBackend(method=:reduced_kkt)` to the same builders.
+See [Using ExaBackend](docs/src/options.md#using-exabackend) for an example
+and the [Exa guide](../ContinuousTimeSOFFCExa/docs/src/bridge.md) for
+solver options, chance constraints and restarts.
 
 # Installation 
 
@@ -132,7 +124,7 @@ import HSL_jll                # HSL for Ipopt
 import MadNLPHSL              # HSL for MadNLP
 backend = JuMPBackend(optim=:ipopt,  linear_solver=:ma97)   # or :ma27, :ma57, :ma86, :mumps (default)
 backend = JuMPBackend(optim=:madnlp, linear_solver=:ma97)
-soffc_prob = build_soffc(prob, backend)
+soffc = build_soffc(prob, backend)
 ```
 
 ## Testing the Exa bridge

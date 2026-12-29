@@ -2,7 +2,7 @@
 
 Continuous-time Stochastic Optimal Feedforward-Feedback Control (SOFFC), Stochastic Optimal Open-Loop Control (SOOC), and deterministic trajectory optimization in Julia, built on [ExaModels.jl](https://github.com/exanauts/ExaModels.jl) and [MadNLP.jl](https://github.com/MadNLP/MadNLP.jl).
 
-Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` uses it as its `ExaBackend`, and it can also be used directly.
+Part of [SOFFC.jl](https://github.com/basberr/SOFFC.jl): `ContinuousTimeSOFFC` uses it through [`ExaBackend`](docs/src/bridge.md), and it can also be used directly.
 
 > **Notice.** This package is experimental and vibe-coded. Its author sets the goals, the method and the design decisions, and reviews and validates the results. The code, tests and documentation are mostly written by Claude (Anthropic's AI model). The goal of this package is to experiment quickly and identify an implementation that is fast and robust to solve approximate SOFFC problems by maximally exploiting their mathematical structure.
 

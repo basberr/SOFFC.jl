@@ -27,13 +27,14 @@ set = Settings(
 )
 ```
 
-Define the dynamics and process noise, the running and terminal costs,
-and the observations and sensor noise. Here `xᵣ` is the reference state.
+The basic callbacks receive the state `x = [s; ξ]` and parameters `p`.
+Here `x = s`. For tracking, use `costs(x, u, t, p, xᵣ)`. This example uses
+the general form to read the weights from `ocp.set`.
 
 ```julia
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    _, θ, ẋ, θ̇ = x
     D = mc + mp * sin(θ)^2
     ẍ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
     θ̈ = -(g * sin(θ) + ẍ * cos(θ)) / l
@@ -51,7 +52,7 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return e' * Q * e + u' * R * u, e' * Qf * e
 end
 
-outputs(s, t, ξ; ocp) = (s[1:2], ocp.par.η * eye(2))
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 prob = build_problem(; problem_name="cartpole", dim, par, set, dynamics, costs, outputs)
 ```
@@ -62,9 +63,9 @@ prob = build_problem(; problem_name="cartpole", dim, par, set, dynamics, costs, 
 builders below. Each returns a problem with its own solution storage.
 
 ```julia
-det_prob   = build_det(prob)    # deterministic open-loop control
-sooc_prob  = build_sooc(prob)   # stochastic open-loop control
-soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic open-loop control
+soffc = build_soffc(prob)  # stochastic feedforward and feedback control
 ```
 
 Both open-loop formulations plan the cart force in advance. The deterministic
@@ -78,20 +79,20 @@ SOFFC uses noisy measurements to adjust the force during the swing, so only
 Here we use the deterministic solution as an optional starting point for SOFFC.
 
 ```julia
-solve!(det_prob; init=0.0)
-is_solved(det_prob) || error("Deterministic solve failed")
+solve!(deter; init=0.0)
+is_solved(deter) || error("Deterministic solve failed")
 
-solve!(soffc_prob; init=det_prob.sol)
-is_solved(soffc_prob) || error("SOFFC solve failed")
+solve!(soffc; init=deter.sol)
+is_solved(soffc) || error("SOFFC solve failed")
 
-soffc_prob.sol.x, soffc_prob.sol.u  # mean states and feedforward controls
-soffc_prob.lqg.L, soffc_prob.lqg.K  # control and Kalman gains
-soffc_prob.cost                    # expected cost
+soffc.sol.x, soffc.sol.u  # mean states and feedforward controls
+soffc.lqg.L, soffc.lqg.K  # control and Kalman gains
+soffc.cost                # expected cost
 ```
 
 ## What else can I try?
 
-- Try `solve!(sooc_prob; init=0.0)` to plan under uncertainty without feedback.
+- Try `solve!(sooc; init=0.0)` to plan under uncertainty without feedback.
 - [Simulate the controller](solutions.md) with `simulate!` or inspect the covariances.
 - [Explore model and solver options](options.md) such as time stepping, chance constraints and solver selection.
 - See the [API reference](api.md) for all arguments and defaults.

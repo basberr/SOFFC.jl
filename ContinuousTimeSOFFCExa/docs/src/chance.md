@@ -81,12 +81,16 @@ on the same implicit Euler grid, solve with `method=:full_kkt` and switch
 For scalar margins, `chance_update=:auto` starts with `:lagged` and can
 switch to `:anderson`. Use `:coupled` to recompute the margin at each
 trial point. `tol` controls the inner solve and `chance_tol` the chance checks.
-Both default to `1e-4` in Float32. Use Float64 for tighter margins.
+The defaults are `tol=1e-8` and `chance_tol=1e-6` in Float64, and `1e-4`
+for both in Float32. `max_iter` limits each inner solve. `max_outer`
+limits outer iterations.
 
 Check **`result.status`** before using `result.solution`. Only
 `:SOLVE_SUCCEEDED` confirms both checks. For `:OUTER_LIMIT`,
 `:CHANCE_VIOLATION` or `:INNER_FAILED`, inspect `result.violation` and
 `last(result.history)`. For bounded targets, the latter includes `hit`.
+Each history entry reports the inner solver time and `sec_per_iter`.
+For `ExaBackend`, see [event options and diagnostics](bridge.md).
 
 `result.objective` excludes auxiliary penalties. To restart, repeat
 `solve_chance` with the same events and `guess=result.solution`.

@@ -492,9 +492,9 @@ end
     Det{TY}
 
 Container for the deterministic optimal control problem (noise ignored): the mean
-trajectory minimising `Σℓ + ϕ`. Built by `build_det`; results in `det.sol.x`,
-`det.sol.u` and `det.cost`. Its solution is the recommended starting point of a
-SOFFC initial guess (`build_iniguess(soffc, det.sol)`).
+trajectory minimising `Σℓ + ϕ`. Built by `build_det`; results in `deter.sol.x`,
+`deter.sol.u` and `deter.cost`. Its solution is the recommended starting point of a
+SOFFC initial guess (`build_iniguess(soffc, deter.sol)`).
 """
 mutable struct Det{TY<:Real}
     problem_name::String
@@ -665,7 +665,7 @@ end
 """
     Traj(soffc; n=100)
     Traj(sooc; n=100)
-    Traj(det)
+    Traj(deter)
 
 Pre-allocated container for `n` Monte-Carlo closed-loop (soffc) or open-loop
 (sooc) trajectories, or for the single noise-free trajectory of a `Det`.

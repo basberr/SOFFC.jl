@@ -258,14 +258,14 @@ const _UGuess = Union{Real,AbstractVecOrMat,NTuple{2}}
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    build_iniguess(det | sooc, xopt, uopt, topt; popt=nothing, method=:ode_exact) -> nothing
-    build_iniguess(det | sooc, u; method=:ode_exact) -> nothing
-    build_iniguess(det | sooc, sol::AbstractSolution; method=:ode_exact) -> nothing
+    build_iniguess(deter | sooc, xopt, uopt, topt; popt=nothing, method=:ode_exact) -> nothing
+    build_iniguess(deter | sooc, u; method=:ode_exact) -> nothing
+    build_iniguess(deter | sooc, sol::AbstractSolution; method=:ode_exact) -> nothing
 
 Populate `ini` from a trajectory `(xopt, uopt, topt)`, from an open-loop
 control guess `u` (scalar, tuple `(u0, uf)`, vector, or matrix; the mean
 dynamics are integrated forward from `s0`), or from a previous solution `sol`
-(`det.sol`, `sooc.sol` or `soffc.sol`). For a `Sooc` the open-loop covariance
+(`deter.sol`, `sooc.sol` or `soffc.sol`). For a `Sooc` the open-loop covariance
 `ini.p` comes from `popt` (or `sooc.sol.p`) when given, else from the
 Lyapunov equation. Reduced SOOC leaves `ini.p` empty and propagates the covariance
 inside the solver.
@@ -327,7 +327,7 @@ open-loop control guess `u`, or from a previous solution `sol`. The Riccati
 quantities (P, S, K, L, Σ) are completed by an LQG solve around the trajectory
 (`build_lqg`, `solve!(lqg)`), unless given (`Kopt`, …, typically from a saved
 SOFFC file). The LQG is stored in `soffc.lqg`. Under full KKT `ExaBackend` (with default
-`fast_completion = true`), `build_iniguess(soffc, det.sol / sooc.sol)` uses Exa's
+`fast_completion = true`), `build_iniguess(soffc, deter.sol / sooc.sol)` uses Exa's
 fast Riccati completion instead and `soffc.lqg` is populated when `solve!(soffc)`
 runs (pass `ExaBackend(kwargs = (; fast_completion = false))` to run the full LQG
 solve during `build_iniguess`).
@@ -341,10 +341,10 @@ The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
 
 ```julia
-det_prob = build_det(prob)
-solve!(det_prob; init=0.0)
-soffc_prob = build_soffc(prob)
-build_iniguess(soffc_prob, det_prob.sol)
+deter = build_det(prob)
+solve!(deter; init=0.0)
+soffc = build_soffc(prob)
+build_iniguess(soffc, deter.sol)
 ```
 """
 function build_iniguess(soffc::Soffc,

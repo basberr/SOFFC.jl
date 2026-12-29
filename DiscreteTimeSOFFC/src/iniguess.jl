@@ -133,12 +133,12 @@ _guess_cov(::AbstractSolution) = nothing
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    build_iniguess(det | sooc, u) -> nothing
-    build_iniguess(det | sooc, sol::AbstractSolution) -> nothing
-    build_iniguess(det | sooc, xopt, uopt, topt; popt=nothing) -> nothing
+    build_iniguess(deter | sooc, u) -> nothing
+    build_iniguess(deter | sooc, sol::AbstractSolution) -> nothing
+    build_iniguess(deter | sooc, xopt, uopt, topt; popt=nothing) -> nothing
 
 Populate `ini` from an open-loop control guess `u` (the discrete mean
-dynamics are rolled out from `s0`), from a previous solution `sol` (`det.sol`,
+dynamics are rolled out from `s0`), from a previous solution `sol` (`deter.sol`,
 `sooc.sol` or `soffc.sol`), or from a trajectory `(xopt, uopt, topt)`.
 `u` can be:
 - a scalar `Real` or vector of length `nu`       → constant control over time
@@ -178,12 +178,12 @@ build_iniguess(sooc::Sooc, sol::AbstractSolution) =
     build_iniguess(soffc, xopt, uopt, topt; Kopt, Lopt, sopt, popt, σopt, chance_bounds) -> nothing
 
 Populate `soffc.ini` from an open-loop control guess `u`, from a previous
-solution `sol` (`det.sol`, `sooc.sol` or `soffc.sol`), or from a mean trajectory
+solution `sol` (`deter.sol`, `sooc.sol` or `soffc.sol`), or from a mean trajectory
 `(xopt, uopt, topt)`. The Riccati quantities (`K`, `L`, `S`, `P⁻`, `Σ`) are
 completed by a (delay-free) discrete LQG solve around the trajectory, stored in
 `soffc.lqg`, unless given (`Kopt`, …, typically from a saved SOFFC file).
 
-From `det.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
+From `deter.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
 (`soffc.sol`) its `P⁻`, `S` and, when present, `Σ` are reloaded as well; the gains
 still come from the LQG solve.
 
@@ -191,10 +191,10 @@ The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
 
 ```julia
-det_prob = build_det(prob)
-solve!(det_prob; init=0.0)
-soffc_prob = build_soffc(prob)
-solve!(soffc_prob; init=det_prob.sol)
+deter = build_det(prob)
+solve!(deter; init=0.0)
+soffc = build_soffc(prob)
+solve!(soffc; init=deter.sol)
 ```
 
 `chance_bounds` (default `true`) is forwarded to the LQG completion, which then

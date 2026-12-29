@@ -31,6 +31,7 @@ makedocs(;
         "Reduced KKT" => "reduced.md",
         "Results and restarts" => "guide.md",
         "State chance constraints" => "chance.md",
+        "Using Exa with ContinuousTimeSOFFC" => "bridge.md",
         "API reference" => "api.md",
     ],
     checkdocs = :exports,

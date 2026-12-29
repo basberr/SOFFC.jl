@@ -653,7 +653,7 @@ end
     @testset "test_readme.jl" begin
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.sooc)
         @test is_solved(m.soffc)
         @test isfinite(m.expected_cost)
@@ -666,13 +666,13 @@ end
     @testset "test_readme_soffc.jl" begin
         m = Module(:ReadmeSoffc)
         Base.include(m, joinpath(@__DIR__, "test_readme_soffc.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     @testset "test_readme_massmatrix.jl" begin
         m = Module(:ReadmeMassMatrix)
         Base.include(m, joinpath(@__DIR__, "test_readme_massmatrix.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     if Base.find_package("ContinuousTimeSOFFCExa") !== nothing

@@ -424,13 +424,13 @@ function simulate!(traj::Traj, sooc::Sooc;
 end
 
 """
-    simulate!(traj, det; fix_bounds=false) -> (cost, 0.0)
+    simulate!(traj, deter; fix_bounds=false) -> (cost, 0.0)
 
 Noise-free simulation of the deterministic solution: roll the discrete mean
-dynamics `x_{k+1} = f(x_k, u_k)` out from `det.sol.x[:, 1]` under the open-loop
-controls `det.sol.u`, and evaluate `Σℓ + ϕ` along the result (equal to
-`det.cost` up to the solver's feasibility tolerance, since the NLP uses the same step). There is a single
-trajectory (`traj.n == 1`, see `Traj(det)`); the returned standard deviation is
+dynamics `x_{k+1} = f(x_k, u_k)` out from `deter.sol.x[:, 1]` under the open-loop
+controls `deter.sol.u`, and evaluate `Σℓ + ϕ` along the result (equal to
+`deter.cost` up to the solver's feasibility tolerance, since the NLP uses the same step). There is a single
+trajectory (`traj.n == 1`, see `Traj(deter)`); the returned standard deviation is
 `0.0`, for the same `(mean, std)` form as the stochastic methods.
 
 Results are written into `traj.xs` (nx × N × 1), `traj.x̄`, `traj.ū`, `traj.t`

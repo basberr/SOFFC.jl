@@ -45,12 +45,8 @@ function Base.show(io::IO, spec::SettingsSpec)
     print(io, ")")
 end
 
-_resolve_settings(dim, spec::SettingsSpec) = Settings(dim; getfield(spec, :values)...)
-_resolve_settings(dim, settings::Settings) = settings
-_resolve_settings(dim, _) = throw(ArgumentError(
-    "Expected Settings(...), Settings(dim; ...), or a function (dim, par) returning either form."))
-
-Ocp(dim::Dimensions, par, spec::SettingsSpec) = Ocp(dim, par, _resolve_settings(dim, spec))
+Ocp(dim::Dimensions, par, spec::SettingsSpec) =
+    Ocp(dim, par, Settings(dim; getfield(spec, :values)...))
 
 """
     CompiledProblem
@@ -83,28 +79,30 @@ end
 
 Assemble an [`Ocp`](@ref) and compile the model once with [`build_funcs`](@ref).
 Pass `par` as [`Parameters`](@ref) or a named tuple, or omit it if the model
-has no tunable parameters. Supply `set` as
-`Settings(...)`, `Settings(dim; ...)`, or a function `(dim, par) -> set`
-returning either form. The function runs once, with the supplied parameters.
-Only [`build_soffc`](@ref) requires `outputs`.
+has no tunable parameters. Supply `set` as `Settings(...)` or `Settings(dim; ...)`.
+If you define a helper, call it first with `set = build_settings(dim, par)`.
+
+Each callback can use the basic or general signature described in
+[`build_funcs`](@ref). Only [`build_soffc`](@ref) requires `outputs`.
 
 Additional keywords go to `build_funcs`, including `cse`, `symbolic_simplify`,
 `xref_mean`, `filter_exact` and `semi_implicit`. Choose a backend when building
 each formulation.
-[`set_par!`](@ref) updates the shared parameters without rerunning the settings
-function. Rebuild the problem to recompute fixed quantities derived there.
+[`set_par!`](@ref) updates the shared parameters. To change fixed bounds
+derived from them, recompute `set` and rebuild the problem.
 
 ```julia
 prob = build_problem(; dim, par, set, dynamics, costs, outputs)
-det_prob   = build_det(prob)    # deterministic open-loop control
-sooc_prob  = build_sooc(prob)   # stochastic open-loop control
-soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic open-loop control
+soffc = build_soffc(prob)  # stochastic feedforward and feedback control
 ```
 """
 function build_problem(; dim::Dimensions, par=Parameters(), set, dynamics, costs,
     outputs=nothing, problem_name::String="", kwargs...)
-    spec = set isa Function ? set(dim, par) : set
-    ocp = Ocp(dim, par, _resolve_settings(dim, spec))
+    set isa Union{Settings,SettingsSpec} || throw(ArgumentError(
+        "Expected Settings(...) or Settings(dim; ...). Call any settings helper before passing set."))
+    ocp = Ocp(dim, par, set)
     fun = build_funcs(dynamics, costs, outputs, ocp; kwargs...)
     return CompiledProblem(problem_name, ocp, fun)
 end

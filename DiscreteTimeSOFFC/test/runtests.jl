@@ -958,7 +958,7 @@ end
     @testset "test_readme.jl" begin
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
     end
     @testset "test_readme_sooc.jl" begin
         m = Module(:ReadmeSooc)
@@ -968,13 +968,13 @@ end
     @testset "test_readme_soffc.jl" begin
         m = Module(:ReadmeSoffc)
         Base.include(m, joinpath(@__DIR__, "test_readme_soffc.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     @testset "test_readme_massmatrix.jl" begin
         m = Module(:ReadmeMassMatrix)
         Base.include(m, joinpath(@__DIR__, "test_readme_massmatrix.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
 end

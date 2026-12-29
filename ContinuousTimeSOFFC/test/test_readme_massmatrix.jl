@@ -64,8 +64,8 @@ fun = build_funcs(dynamics, costs, outputs, ocp)
 
 
 # build SOFFC with mass matrix
-det = build_det(ocp, fun, backend; problem_name)
-solve!(det; init=0.0)
+deter = build_det(ocp, fun, backend; problem_name)
+solve!(deter; init=0.0)
 
 
 solve_opts = (; save_inifile=false,
@@ -79,4 +79,4 @@ solve_opts = (; save_inifile=false,
 )
 
 soffc = build_soffc(ocp, fun, backend; problem_name)
-@time solve!(soffc; init=det.sol,  solve_opts...)
+@time solve!(soffc; init=deter.sol,  solve_opts...)

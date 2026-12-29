@@ -2,9 +2,9 @@
 
 ## Parameter-dependent settings
 
-When a bound depends on a parameter, pass a function as `set`. For example,
-to make the cart force limit in [Getting started](getting_started.md) depend
-on `par.u_max`, use the same model functions with the following settings.
+If bounds depend on parameters, define a helper and call it before
+[`build_problem`](@ref). For the [cartpole](getting_started.md), you can
+derive the force limits from `par.u_max`.
 
 ```julia
 par = merge(par, (u_max=50.0,))
@@ -25,11 +25,29 @@ function build_settings(dim, par)
     )
 end
 
-prob = build_problem(; dim, par, set=build_settings, dynamics, costs, outputs)
+set = build_settings(dim, par)
+prob = build_problem(; dim, par, set, dynamics, costs, outputs)
 ```
 
-[`build_problem`](@ref) calls `build_settings(dim, par)` once. Rebuild the
-problem to recompute the bounds after changing `u_max` with `set_par!`.
+These bounds are fixed at construction. To change them, update `par`,
+call the helper again and rebuild the problem. [`set_par!`](@ref) updates
+parameters used directly in callbacks.
+
+## Callback signatures
+
+Choose each callback independently. For tracking, append the reference
+state `xᵣ` after `p` in dynamics, costs or both.
+
+| Basic | Basic with reference | General |
+| --- | --- | --- |
+| `dynamics(x, u, t, p)` | `dynamics(x, u, t, p, xᵣ)` | `dynamics(s, u, t, ξ, xᵣ; ocp)` |
+| `costs(x, u, t, p)` | `costs(x, u, t, p, xᵣ)` | `costs(s, u, t, ξ, xᵣ; ocp)` |
+| `outputs(x, t, p)` | — | `outputs(s, t, ξ; ocp)` |
+
+In the basic form, `p` is the current `ocp.par`. The augmented state
+`x = [s; ξ]` contains the physical state followed by any uncertain parameters.
+Use the general form to access `ocp.set` or receive `s` and `ξ` separately.
+See [`build_funcs`](@ref) for the return values.
 
 ## Cost function
 
@@ -91,8 +109,8 @@ the model itself: the NLP, the LQG and `simulate!` all use it.
 The dynamics and helper variables are wired into JuMP via one of two encodings:
 
 ```julia
-soffc_prob = build_soffc(prob, JuMPBackend(helper_path=:tracing))  # default
-soffc_prob = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
+soffc = build_soffc(prob, JuMPBackend(helper_path=:tracing))  # default
+soffc = build_soffc(prob, JuMPBackend(helper_path=:oracle))   # mass-matrix dynamics
 ```
 
 - **`:tracing`** (default) traces the dynamics and costs into JuMP expressions,
@@ -160,7 +178,7 @@ speed-up on this path; no code change is required.
 Enable probabilistic bounds via the `chance_bounds` field of the backend:
 
 ```julia
-solve!(soffc_prob, JuMPBackend(soffc_prob.backend; chance_bounds=true))   # or :state, :control
+solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :control
 ```
 
 This tightens the state bounds by $\kappa$ (`ocp.par.κ`) standard deviations
@@ -168,8 +186,8 @@ of the closed-loop state covariance $\Sigma_t + P^+_t$ and the control bounds
 by $\kappa$ standard deviations of $L_t \Sigma_t L_t^\top$. Complete SOFFC
 problem only (the bi-level approximation rejects it).
 
-`κ` is read when the model is built: after `set_par!(soffc_prob; κ=3.0)`, call
-`reset_model!(soffc_prob)` before the next `solve!`, otherwise the old margin is kept.
+`κ` is read when the model is built: after `set_par!(soffc; κ=3.0)`, call
+`reset_model!(soffc)` before the next `solve!`, otherwise the old margin is kept.
 
 ## Initial and terminal state constraints
 
@@ -190,13 +208,13 @@ options are generic, translated for each solver; solver-specific settings
 without a generic option go, verbatim, in the backend's `kwargs`, applied last
 (e.g. `JuMPBackend(optim=:ipopt, kwargs=(; bound_relax_factor=1e-10))`).
 
-`set_par!(soffc_prob; η=0.5)` changes parameter values in place (then
-`solve!(soffc_prob; iterative=true)` re-solves from the previous solution). Integer
+`set_par!(soffc; η=0.5)` changes parameter values in place (then
+`solve!(soffc; iterative=true)` re-solves from the previous solution). Integer
 parameter values are stored as `Float64` (`Bool` flags are kept), so a parameter
 first given as `k = 15` can later be set to `15.5`.
 
 ```julia
-soffc_prob = build_soffc(prob, JuMPBackend(optim=:ipopt))    # default
-soffc_prob = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
-solve!(soffc_prob, JuMPBackend(soffc_prob.backend; optim=:uno); tol=1e-8)
+soffc = build_soffc(prob, JuMPBackend(optim=:ipopt))    # default
+soffc = build_soffc(prob, JuMPBackend(optim=:madnlp, linear_solver=:ma97))
+solve!(soffc, JuMPBackend(soffc.backend; optim=:uno); tol=1e-8)
 ```

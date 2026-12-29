@@ -16,9 +16,9 @@ par = Parameters(mp=0.01,   # pole mass [kg]
 # Control: u = [F]                        (nu = 1)
 # Output:  y = [x_cart, θ]               (ny = 2)
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    _, θ, ẋ, θ̇ = x
     D = mc + mp * sin(θ)^2
     f = [ẋ;
         θ̇;
@@ -36,12 +36,7 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return ℓ, ϕ
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
-    H = η * [1.0 0.0; 0.0 1.0]
-    return g, H
-end
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
@@ -64,11 +59,11 @@ prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs,
 backend = JuMPBackend(optim=:madnlp)
 
 # Deterministic solution, used as initial guess (completed by an LQG solve)
-det = build_det(prob, backend)
-solve!(det; init=0.0)
+deter = build_det(prob, backend)
+solve!(deter; init=0.0)
 
 soffc = build_soffc(prob, backend)
-solve!(soffc; init=det.sol, autoscale=true, nlp_scaling=true, tol=1e-8)
+solve!(soffc; init=deter.sol, autoscale=true, nlp_scaling=true, tol=1e-8)
 
 # Optimal solution
 soffc.sol.x   # nx × N  mean state

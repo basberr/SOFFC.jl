@@ -52,10 +52,16 @@ full KKT options `structural_restoration`,
 - `substeps=:auto` refines moment integration where the matrices change
   quickly. The controls and constraint nodes stay fixed. To test accuracy,
   repeat the solve with `substeps=2 .* diff(mid.nlp.nodes)`.
+  Automatic selection runs again when parameters or initial conditions
+  change. To fix the grid across restarts, supply one positive integer
+  per nominal interval. The current solver settings determine the grid
+  even when loading a saved warm state.
 - Deterministic and open-loop solves default to `hessian=:exact`.
   SOFFC defaults to `:approx` with six symmetric rank-one (SR1) updates.
   `memory=0` disables those updates. Exact curvature is experimental
-  for cost-to-go SOFFC and unavailable for covariance.
+  for cost-to-go SOFFC and unavailable for covariance. SOOC also accepts
+  `hessian=:approx`. Exact Hessian–vector products can reduce the iteration
+  count at the expense of more work per iteration.
 
 ## Sampling the policy
 

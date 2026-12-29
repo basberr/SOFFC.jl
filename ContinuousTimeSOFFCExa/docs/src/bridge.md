@@ -1,0 +1,168 @@
+# Using Exa with ContinuousTimeSOFFC
+
+Use `ExaBackend` when you already have a `ContinuousTimeSOFFC` model.
+The package extension translates the model and stores the result on the
+problem passed to `solve!`. For the direct Exa API, start with the
+[pendulum example](index.md).
+
+## Solve a model
+
+Loading `ContinuousTimeSOFFCExa` activates the extension. If you installed
+the umbrella package, replace the two imports below with
+`using SOFFC.ContinuousTime` and `import SOFFC.ContinuousTimeSOFFCExa as Exa`.
+
+```julia
+using ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa as Exa
+
+dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
+costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+outputs(x, t, p) = (copy(x), [p.η;;])
+
+prob = build_problem(;
+    dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
+    par = Parameters(σ=0.1, η=0.05),
+    set = Settings(T=1.0, s0=[1.0]),
+    dynamics, costs, outputs,
+)
+
+backend = ExaBackend(method=:reduced_kkt)
+deter = build_det(prob, backend)
+solve!(deter; init=0.0)
+is_solved(deter) || error("Deterministic solve failed")
+
+sooc = build_sooc(prob, backend)
+solve!(sooc; init=deter.sol)
+is_solved(sooc) || error("SOOC solve failed")
+
+soffc = build_soffc(prob, backend)
+solve!(soffc; init=sooc.sol)
+is_solved(soffc) || error("SOFFC solve failed")
+```
+
+Each solve can also start independently with `init=0.0`. For covariance
+problems sensitive to the initial trajectory, try a deterministic solution
+or a converged cost-to-go solution on the same grid. The [starting point
+guide](guide.md) covers the formats accepted by both APIs.
+
+## Map solver options
+
+| Task | ContinuousTimeSOFFC interface |
+|---|---|
+| Choose [full KKT](backends.md) or [reduced KKT](reduced.md) | `ExaBackend(method=:full_kkt)` or `ExaBackend(method=:reduced_kkt)` |
+| Change precision or linear solver | Set `eltype` or `linear_solver` on `ExaBackend`. |
+| Use a [GPU](backends.md) | Pass the KernelAbstractions backend as `device`. The corresponding keyword in Exa's `solve` is `backend`. |
+| Set solver tolerances or iteration limits | `solve!(soffc; tol=1e-8, max_iter=500)` |
+| Choose reduced curvature or moment integration | `ExaBackend(backend; kwargs=(; hessian=:approx, substeps=counts))` |
+| Include mixed state–control cost terms | `ExaBackend(backend; cross_terms=true)` also includes them in `simulate!` with `cost_approx=true`. |
+
+Copying a backend with `ExaBackend(backend; ...)` preserves its KKT method.
+Changing `noise_order` or enabling or disabling chance constraints resets
+the default [feedback formulation](formulation.md). Pass `formulation`
+explicitly to override it. The gain policy is preserved within reduced
+covariance and reset to the appropriate default when entering or leaving it.
+
+For example, the following solve starts from the cost-to-go solution above
+and includes first-order noise effects.
+
+```julia
+feedback = ExaBackend(backend; noise_order=1)
+covariance = build_soffc(prob, feedback)
+solve!(covariance; init=soffc.sol)
+```
+
+For free duration, `ref(t, tf)` receives the trial horizon, so reserve the
+parameter name `tf`. Read the optimized duration from `soffc.sol.T`.
+When comparing unconstrained cost-to-go solutions, full KKT evaluates
+the backward Riccati flow one node later than JuMP's implicit Euler
+scheme. Expect differences of order `dt` on a finite grid.
+
+## Read the native grid
+
+The wrapper stores `N` samples in `sol.x` and `sol.u`. Reduced solutions
+also retain the native midpoint controls and moment grids in `sol.nlp`.
+
+```julia
+P_final = sooc.sol.nlp.P(sooc.sol.T)
+grid = Exa.nominal_grid(soffc.sol)
+nlp = soffc.sol.nlp
+t = 0.37 * soffc.sol.T
+x, u, L = nlp.x(t), nlp.u(t), nlp.L(t)
+P, S = nlp.P(t), nlp.S(t)
+```
+
+- `P` is the state covariance in SOOC and the estimation error covariance
+  in SOFFC. Use `soffc.sol.σ` or `soffc.lqg.Σ` for the estimate covariance
+  when available. With explicit reduced gains, `grid.S` and `nlp.S` are
+  `nothing` and `soffc.sol.s` is a zero placeholder.
+- Keep `sol.nlp` when saving reduced solutions for `compute_cost!`. Det
+  and SOOC use `nlp.u.values` at interval midpoints. SOOC integrates the
+  covariance on every substep with one state weight per nominal interval.
+- For reduced SOFFC, `simulate!` samples `x`, `u` and `L` from the stored
+  policy and interpolates `K` from node values. The simulation uses
+  split-step implicit Euler–Maruyama. Refine `dt` to resolve gain changes
+  and check both cost and terminal covariance.
+
+## Reuse a solve
+
+```julia
+set_par!(soffc; σ=0.2)
+solve!(soffc; iterative=true)
+is_solved(soffc) || error("Restart failed")
+stats = soffc.exa_stats
+```
+
+For ordinary solves, `iterative=true` calls [`resolve!`](@ref) on a
+compatible engine. Both KKT methods reuse primal values and MadNLP's
+constraint and bound multipliers. This works with `warm_start=false`.
+The separate `warm_start` option changes the barrier and bound push.
+
+Parameter values and the initial distribution can change in place.
+Changing the horizon, bounds (including gain bounds), backend or solver
+options such as `tol`, `max_iter`, `print_iter`, `mu_adaptive` and `warm_start`
+requires a rebuild. Changing `autoscale` or `nlp_scaling` matters only
+for full KKT. Reduced KKT disables NLP scaling. A rebuild can still use
+the previous trajectory.
+
+On a matching grid, `init=previous.sol` preserves reduced midpoint controls
+and explicit interval gains unless `L_guess` overrides them. Full KKT
+covariance solves can also transfer the two covariances and feedback gains.
+Use `save_inifile=true` and `init=:file` for trajectory files. Ordinary
+stochastic solves and reduced deterministic solves also save a matching
+primal-dual restart beside the trajectory. Set `kwargs=(; warm_state=false)`
+on the backend to skip reading and writing that extra file.
+
+## Add chance constraints
+
+Pass the events directly to `ExaBackend`. For a reaching task, let
+`obstacle(x, t)` return inequalities with feasible side `≤ 0` and
+`position(x)` return the two coordinates of the hand. Given a disk with
+the desired `center` and `radius`, combine the events as follows.
+
+```julia
+target = Exa.InRegion((x, t) -> position(x), Exa.Disk(center, radius))
+constrained = ExaBackend(
+    chance_bounds=0.95,
+    chance_path=obstacle, path_probability=0.99,
+    chance_terminal=target, terminal_probability=0.95,
+    kwargs=(; chance_tol=1e-6, max_outer=150),
+)
+```
+
+Event maps receive the augmented mean state `x = [s; ξ]` and physical
+time. They may take a third argument for the parameter named tuple.
+State boxes include `smin/smax` and `ξmin/ξmax`. Terminal `sfmin/sfmax`
+constrain the mean. See [state chance constraints](chance.md) for the
+probability model and solver choices.
+
+Check `is_solved(soffc)` on the constrained problem. `soffc.exa_stats`
+and `Exa.solver_stats(soffc)` give the same report. Before an Exa solve or
+after switching to JuMP, the report is `nothing`.
+
+- `status` describes the entire solve. `iter` and `time` sum the inner
+  iterations and solver seconds. `inner_status`, `primal_feas` and
+  `dual_feas` describe the final MadNLP solve.
+- Inspect `soffc.chance.violation`, `margins`, `multipliers` and `history`
+  for event diagnostics. `soffc.cost` excludes auxiliary penalties.
+- Each chance solve rebuilds the events and starts with fresh multipliers.
+  `iterative=true` reuses the trajectory and duration.

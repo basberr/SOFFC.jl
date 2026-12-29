@@ -172,20 +172,21 @@ the `helper_path` field of the backend, `JuMPBackend(helper_path=…)`, given to
   whenever the user `dynamics` function returns a 3-tuple
   $(f_{\text{rhs}}, G_{\text{rhs}}, M)$.
 
-An alternative backend, `ExaBackend()` (package `ContinuousTimeSOFFCExa`), models
-the same problem with ExaModels and solves it with MadNLP; see [`ExaBackend`](@ref).
+To solve the same problem with ExaModels and MadNLP, see [Using ExaBackend](@ref).
 
 ## Installation
 
-From its folder of the [SOFFC.jl](https://github.com/basberr/SOFFC.jl) repository:
+To install the continuous-time package alone, run
 
 ```julia
 pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFC
 ```
 
-or the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl` (Julia 1.13 or later), loaded as
-`using SOFFC.ContinuousTime`. For `ExaBackend`, also add
-`ContinuousTimeSOFFCExa` (`pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa`); `using SOFFC` loads it.
+For `ExaBackend`, also run `pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa`.
+
+The whole toolbox includes both packages. On Julia 1.13 or later, install it
+with `pkg> add https://github.com/basberr/SOFFC.jl` and load it with
+`using SOFFC.ContinuousTime`.
 
 ### HSL linear solvers
 
@@ -198,5 +199,5 @@ The default linear solver is **Mumps**.  To switch to HSL:
 ```julia
 import HSL_jll, MadNLPHSL
 backend = JuMPBackend(optim=:ipopt, linear_solver=:ma97)   # or optim=:madnlp; :ma27, :ma57, :ma86
-soffc_prob = build_soffc(prob, backend)
+soffc = build_soffc(prob, backend)
 ```

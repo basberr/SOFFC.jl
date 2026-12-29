@@ -21,9 +21,9 @@ par = Parameters(mp=0.01,   # pole mass [kg]
 # Control: u = [F]            (nu = 1)
 # Output:  y = [x, θ]         (ny = 2)
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    _, θ, ẋ, θ̇ = x
     D = mc + mp * sin(θ)^2
     f = [ẋ;
         θ̇;
@@ -41,12 +41,7 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return ℓ, ϕ
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
-    H = η * eye(2)
-    return g, H
-end
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=301, ns=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=51, Nnodes=5)
@@ -65,9 +60,9 @@ set = Settings(
 prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Recommended initial guess: the deterministic solution, completed by an LQG solve
-det = build_det(prob, backend)
+deter = build_det(prob, backend)
 
-solve!(det) # ; init=:file, save_inifile = true
+solve!(deter) # ; init=:file, save_inifile = true
 
 soffc = build_soffc(prob, backend)
 
@@ -81,4 +76,4 @@ solve_opts = (;
     iterative=false
 )
 
-solve!(soffc; init=det.sol, solve_opts...)
+solve!(soffc; init=deter.sol, solve_opts...)

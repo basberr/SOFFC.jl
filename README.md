@@ -62,9 +62,9 @@ construction API. For example, after loading either package, this scalar model
 can be solved with three different formulations.
 
 ```julia
-dynamics(s, u, t, ξ, xr; ocp) = ([u[1] - s[1]], [ocp.par.σ;;])
-costs(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
-outputs(s, t, ξ; ocp) = (copy(s), [ocp.par.η;;])
+dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
+costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+outputs(x, t, p) = (copy(x), [p.η;;])
 
 prob = build_problem(;
     problem_name = "scalar",
@@ -74,14 +74,14 @@ prob = build_problem(;
     dynamics, costs, outputs,
 )
 
-det_prob   = build_det(prob)    # deterministic open-loop control
-sooc_prob  = build_sooc(prob)   # stochastic open-loop control
-soffc_prob = build_soffc(prob)  # stochastic feedforward and feedback control
-solve!(soffc_prob)
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic open-loop control
+soffc = build_soffc(prob)  # stochastic feedforward and feedback control
+solve!(soffc)
 ```
 
 Each builder prepares a problem and reserves space for its solution.
-Here `solve!` optimises only `soffc_prob`. The three problems share the
+Here `solve!` optimises only `soffc`. The three problems share the
 parameters and compiled functions. Use
 `set_par!(prob; σ=0.2)` to update all three before their next solves.
 

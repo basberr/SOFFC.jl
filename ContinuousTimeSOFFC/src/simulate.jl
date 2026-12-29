@@ -521,18 +521,18 @@ function simulate!(traj::Traj, sooc::Sooc;
 end
 
 """
-    simulate!(traj, det; kwargs...) -> (cost, 0.0)
+    simulate!(traj, deter; kwargs...) -> (cost, 0.0)
 
 Noise-free simulation of the deterministic solution: integrate the drift
-`ẋ = f(x, u, t)` from the nominal initial state `det.sol.x[:, 1]` under the
-open-loop controls `det.sol.u` (interpolated), and evaluate `∫ℓ + ϕ` along the
-result. There is a single trajectory (`traj.n == 1`, see `Traj(det)`); the
+`ẋ = f(x, u, t)` from the nominal initial state `deter.sol.x[:, 1]` under the
+open-loop controls `deter.sol.u` (interpolated), and evaluate `∫ℓ + ϕ` along the
+result. There is a single trajectory (`traj.n == 1`, see `Traj(deter)`); the
 returned standard deviation is `0.0`, for the same `(mean, std)` form as the
 stochastic methods.
 
 Results are written into `traj.xs` (nx × Nsim × 1), `traj.x̄` (nx × Nsim),
 `traj.ū` (nu × Nsim), `traj.t` and `traj.costs[1]`. With a fine `dt` the
-cost approaches `det.cost` up to the discretization error of the NLP.
+cost approaches `deter.cost` up to the discretization error of the NLP.
 
 # Keyword arguments
 - `fix_bounds` : `true` clamps `x` to `[xmin, xmax]` and `u` to `[umin, umax]`

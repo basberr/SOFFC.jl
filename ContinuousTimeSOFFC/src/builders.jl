@@ -120,13 +120,53 @@ end
 #------- Symbolic Function Builder -----#
 #---------------------------------------#
 
+# Choose each signature once, before symbolic tracing. Keep the general form
+# for all downstream uses, and read the current parameters on every call.
+_callback_state(s, ξ) = isempty(ξ) ? s : vcat(s, ξ)
+
+function _control_callback(f, s, u, t, ξ, xᵣ, p)
+    # Both five-argument forms accept vectors. Only the general form takes ocp.
+    hasmethod(f, typeof((s, u, t, ξ, xᵣ)), (:ocp,)) && return f
+    x = _callback_state(s, ξ)
+    if applicable(f, x, u, t, p, xᵣ)
+        return (s, u, t, ξ, xᵣ; ocp) -> f(_callback_state(s, ξ), u, t, ocp.par, xᵣ)
+    end
+    applicable(f, x, u, t, p) || throw(ArgumentError(
+        "Expected $f(x, u, t, p), $f(x, u, t, p, xᵣ) or $f(s, u, t, ξ, xᵣ; ocp)."))
+    return (s, u, t, ξ, xᵣ; ocp) -> f(_callback_state(s, ξ), u, t, ocp.par)
+end
+
+function _output_callback(f, s, t, ξ, p)
+    f === nothing && return nothing
+    # Both signatures have three positional arguments. The keyword distinguishes them.
+    hasmethod(f, typeof((s, t, ξ)), (:ocp,)) && return f
+    applicable(f, s, t, p) || throw(ArgumentError(
+        "Expected outputs(x, t, p) or outputs(s, t, ξ; ocp)."))
+    return (s, t, ξ; ocp) -> f(_callback_state(s, ξ), t, ocp.par)
+end
+
 """
     build_funcs(dynamics, costs, outputs, ocp; kwargs...) -> Funcs
 
 Generate all runtime-compiled functions needed by the SOOC/SOFFC solver
 from user-supplied symbolic dynamics, costs, and observation maps.
 
-The user functions must have the signatures:
+Each callback can use a basic signature with the augmented state `x = [s; ξ]`
+and the current parameters `p = ocp.par`. When `nξ = 0`, `x` is just `s`.
+
+```julia
+dynamics(x, u, t, p)     -> (f, G)
+dynamics(x, u, t, p, xᵣ) -> (f, G)
+costs(x, u, t, p)        -> (ℓ, ϕ)
+costs(x, u, t, p, xᵣ)    -> (ℓ, ϕ)
+outputs(x, t, p)         -> (g, H)
+```
+
+Append the reference state `xᵣ` to dynamics or costs when needed. Use the
+general form to access settings or receive `s` and `ξ` separately. You can
+mix forms across callbacks. They accept the same return tuples. If several
+signatures match, the general form takes precedence, followed by the basic
+form with `xᵣ`.
 
 ```julia
 dynamics(s, u, t, ξ, xᵣ; ocp) -> (f, G)             # dx = f dt + G dw
@@ -191,6 +231,9 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     x = vcat(s, ξ)
 
     # ---- Evaluate user-supplied symbolic maps ----
+    dynamics = _control_callback(dynamics, s, u, t, ξ, xᵣ, ocp_sym.par)
+    costs = _control_callback(costs, s, u, t, ξ, xᵣ, ocp_sym.par)
+    outputs = _output_callback(outputs, s, t, ξ, ocp_sym.par)
     dynamics_expr = dynamics(s, u, t, ξ, xᵣ; ocp=ocp_sym)
     costs_expr = costs(s, u, t, ξ, xᵣ; ocp=ocp_sym)
 
@@ -425,9 +468,9 @@ Prepare a deterministic open-loop control problem. The solver minimises
 the running and terminal costs along a noise-free trajectory subject to
 the dynamics and bounds. It ignores initial uncertainty and process noise.
 
-After `solve!(det_prob)`, read the states in `det_prob.sol.x`, controls in
-`det_prob.sol.u` and objective in `det_prob.cost`. The solution can initialise
-a feedback problem with `solve!(soffc_prob; init=det_prob.sol)`.
+After `solve!(deter)`, read the states in `deter.sol.x`, controls in
+`deter.sol.u` and objective in `deter.cost`. The solution can initialise
+a feedback problem with `solve!(soffc; init=deter.sol)`.
 
 $(_BUILD_KWARGS_DOC)
 """
@@ -449,9 +492,9 @@ control sequence for all trials. It propagates the covariance due to initial
 uncertainty and process noise to approximate the expected cost. Observations
 and feedback gains play no role in this formulation.
 
-After `solve!(sooc_prob)`, `sooc_prob.sol.x` holds the mean states,
-`sooc_prob.sol.u` the controls and `sooc_prob.sol.p` the packed state
-covariances. Read the approximate expected cost in `sooc_prob.cost`.
+After `solve!(sooc)`, `sooc.sol.x` holds the mean states,
+`sooc.sol.u` the controls and `sooc.sol.p` the packed state
+covariances. Read the approximate expected cost in `sooc.cost`.
 
 $(_BUILD_KWARGS_DOC)
 """
@@ -489,19 +532,19 @@ Prepare a stochastic feedforward and feedback control problem. Supply
 noise. The solver accounts for feedback from the estimated state when
 optimising the mean trajectory and feedforward controls.
 
-After `solve!(soffc_prob)`, read the mean states and feedforward controls
-in `soffc_prob.sol.x` and `soffc_prob.sol.u`, the control and Kalman gains
-in `soffc_prob.lqg.L` and `soffc_prob.lqg.K`, and the approximate expected
-cost in `soffc_prob.cost`.
+After `solve!(soffc)`, read the mean states and feedforward controls
+in `soffc.sol.x` and `soffc.sol.u`, the control and Kalman gains
+in `soffc.lqg.L` and `soffc.lqg.K`, and the approximate expected
+cost in `soffc.cost`.
 
 You can solve SOFFC directly or initialise it from a deterministic solution.
 In this example `solve!` computes the initial gains along that trajectory.
 
 ```julia
-det_prob = build_det(prob)
-solve!(det_prob; init=0.0)
-soffc_prob = build_soffc(prob)
-solve!(soffc_prob; init=det_prob.sol)
+deter = build_det(prob)
+solve!(deter; init=0.0)
+soffc = build_soffc(prob)
+solve!(soffc; init=deter.sol)
 ```
 
 $(_BUILD_KWARGS_DOC)
@@ -526,10 +569,10 @@ end
 
 """
     build_lqg(ocp, fun, x, u, t, T, discretization) -> Lqg
-    build_lqg(det_prob | sooc_prob | soffc_prob) -> Lqg
+    build_lqg(deter | sooc | soffc) -> Lqg
 
 Use a solved problem to compute feedback around a fixed trajectory.
-For example, `lqg = build_lqg(det_prob)` followed by `solve!(lqg)` computes
+For example, `lqg = build_lqg(deter)` followed by `solve!(lqg)` computes
 gains while keeping the deterministic plan fixed. A [`build_soffc`](@ref)
 problem also optimises the plan.
 
@@ -681,7 +724,7 @@ function _helper_matrices(v, i_nnz, idx_var, idx_fix, fold, n, m, tracing::Bool)
 end
 
 """
-    build_jump_model(det; opts, backend, helper_path=det.helper_path) -> nothing
+    build_jump_model(deter; opts, backend, helper_path=deter.helper_path) -> nothing
 
 Construct the lean JuMP NLP of the deterministic problem: states `x`, controls
 `u` and `ẋ = f(x, u)`, with the objective `∫ℓ + ϕ`. On the `:oracle` path (needed

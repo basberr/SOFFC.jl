@@ -12,7 +12,7 @@ using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
         @testset "test_readme_soffc_exa.jl" begin
             m = Module(:ReadmeSoffcExa)
             Base.include(m, joinpath(@__DIR__, "test_readme_soffc_exa.jl"))
-            @test is_solved(m.det)
+            @test is_solved(m.deter)
             @test is_solved(m.soffc)
         end
     finally

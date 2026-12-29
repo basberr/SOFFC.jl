@@ -661,7 +661,7 @@ function gen_filename(list_symbols, par::AbstractParams, N::Int)
 end
 
 """
-    get_filename(det) -> String
+    get_filename(deter) -> String
     get_filename(sooc) -> String
     get_filename(soffc) -> String
 
@@ -696,7 +696,7 @@ end
 
 """
     set_par!(prob::CompiledProblem; kwargs...) -> prob
-    set_par!(det; kwargs...) -> det
+    set_par!(deter; kwargs...) -> deter
     set_par!(sooc; kwargs...) -> sooc
     set_par!(soffc; kwargs...) -> soffc
 
@@ -736,7 +736,7 @@ free_time(ocp::Ocp) = ocp.Tmin < ocp.Tmax
 #---------------------------------------#
 
 """
-    reset_model!(det | sooc | soffc)
+    reset_model!(deter | sooc | soffc)
 
 Empty the JuMP model stored in the given struct, freeing all variables and
 constraints, and drop the cached ExaBackend engine (the next `solve!` rebuilds).
@@ -807,7 +807,7 @@ function update_iniguess(soffc::Soffc)
 end
 
 """
-    update_iniguess(det | sooc)
+    update_iniguess(deter | sooc)
 
 Load a previously saved solution of the same problem and kind, if available,
 and populate `ini`.

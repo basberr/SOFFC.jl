@@ -60,17 +60,62 @@ using Test, ContinuousTimeSOFFC
         @test cfg.ocp === prob.ocp
         @test cfg.fun === prob.fun
     end
-    det = build_det(prob; problem_name="other")
-    @test det.problem_name == "other"
+    deter = build_det(prob; problem_name="other")
+    @test deter.problem_name == "other"
     @test set_par!(prob; σ=0.25) === prob
-    @test det.ocp.par.σ == 0.25
-    set_par!(det; σ=0.5)
+    @test deter.ocp.par.σ == 0.25
+    set_par!(deter; σ=0.5)
     @test prob.ocp.par.σ == 0.5
     @test_throws ErrorException set_par!(prob; unknown=1)
 
+    @testset "Basic and mixed callbacks" begin
+        dyn(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
+        loss(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+        obs(x, t, p) = (copy(x), [0.1;;])
+        basic = build_problem(; dim, par, set, dynamics=dyn, costs=loss, outputs=obs)
+        sensor_args = ([0.1], 0.0, args[end])
+        for field in (:f_fun, :G_fun, :A_fun, :ℓ_fun, :Q_fun)
+            @test getproperty(basic.fun, field)(args...) ≈ getproperty(fun, field)(args...)
+        end
+        for field in (:g_fun, :H_fun, :C_fun)
+            @test getproperty(basic.fun, field)(sensor_args...) ≈ getproperty(fun, field)(sensor_args...)
+        end
+        set_par!(basic; σ=0.25)
+        updated = ContinuousTimeSOFFC.get_par_array(basic.ocp.par)
+        @test basic.fun.G_fun(args[1:end-1]..., updated) ≈ 0.25 .* fun.G_fun(args...)
+
+        # Uncertain parameters are part of x, distinct from the tunable p.
+        aug = Dimensions(N=5, ns=1, nξ=1, nu=1, nw=1, ny=1)
+        aug_dyn(x, u, t, p) = ([x[2] * u[1], zero(t)], [p.σ; zero(t);;])
+        aug_obs(x, t, p) = ([x[1] + x[2]], [p.σ;;])
+        mixed = build_problem(; dim=aug, par, set, dynamics=aug_dyn, costs, outputs=aug_obs)
+        @test mixed.fun.user_fun.costs === costs
+        x = [0.1, 0.4]
+        @test mixed.fun.f_fun(x, [0.5], 0.0, zeros(2), args[end]) ≈ [0.2, 0.0]
+        @test mixed.fun.g_fun(x, 0.0, args[end]) ≈ [0.5]
+        @test prob.fun.user_fun.outputs === outputs
+
+        # A reference can be passed independently of the augmented state and parameters.
+        track_dyn(x, u, t, p, xᵣ) = ([u[1] + x[2] + p.σ * (xᵣ[1] - x[1]), zero(t)], [p.σ; zero(t);;])
+        track_cost(x, u, t, p, xᵣ) = ((x[1] - xᵣ[1])^2 + u[1]^2, p.σ * (x[1] - xᵣ[1])^2)
+        tracking = build_problem(; dim=aug, par, set, dynamics=track_dyn, costs=track_cost, outputs=aug_obs)
+        xᵣ = [0.3, 0.0]
+        inputs = (x, [0.5], 0.0, xᵣ, args[end])
+        @test tracking.fun.f_fun(inputs...) ≈ [1.1, 0.0]
+        @test tracking.fun.ℓ_fun(inputs...) ≈ 0.29
+        @test tracking.fun.ϕ_fun(x, 0.0, xᵣ, updated) ≈ 0.25 * 0.04
+
+        # Prefer the general form and propagate errors from its body.
+        broken(x, u, t, p) = dyn(x, u, t, p)
+        broken(s, u, t, ξ, xr; ocp) = error("inside dynamics")
+        @test_throws "inside dynamics" build_problem(; dim, par, set, dynamics=broken, costs)
+        @test_throws ArgumentError build_problem(; dim, par, set, dynamics, costs, outputs=identity)
+    end
+
     initial_state(dim, p) = Settings(s0=fill(p.σ, dim.ns))
-    open = build_problem(; dim=dims(), par=(σ=0.2, T=2.0), set=initial_state,
-        dynamics, costs, xref_mean=true)
+    data = Parameters(σ=0.2, T=2.0)
+    @test_throws ArgumentError build_problem(; dim, par=data, set=initial_state, dynamics, costs)
+    open = build_problem(; dim, par=data, set=initial_state(dim, data), dynamics, costs, xref_mean=true)
     @test open.fun.xref_mean
     @test build_det(open) isa Det
     @test build_sooc(open) isa Sooc
@@ -89,5 +134,4 @@ using Test, ContinuousTimeSOFFC
     @test ContinuousTimeSOFFC.free_time(free.ocp)
     @test_throws "Free-time" build_problem(; dim=dims(), par, set=ready, dynamics, costs)
     @test_throws "Q must" build_problem(; dim=dims(), par, set=Settings(Q=zeros(2, 2)), dynamics, costs)
-    @test_throws ArgumentError build_problem(; dim=dims(), par, set=(d, p) -> nothing, dynamics, costs)
 end
