@@ -19,8 +19,8 @@ function plot_trajectories(list_traj, list_soffc)
         traj = list_traj[i]
         soffc = list_soffc[i]
 
-        (; nx) = soffc.ocp.dim
-        sqδ = round(sqrt(soffc.ocp.par.δ), sigdigits=6)   # H = η/√δ: the figure is in √δ
+        (; nx) = soffc.data.dim
+        sqδ = round(sqrt(soffc.data.par.δ), sigdigits=6)   # H = η/√δ: the figure is in √δ
 
         ga = fig[1, i] = GridLayout()
         gb = fig[2, i] = GridLayout()

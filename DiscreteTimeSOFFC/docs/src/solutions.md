@@ -74,7 +74,7 @@ soffc.cost    # expected cost
 # Covariances as matrices
 soffc.lqg.P⁻  # Vector of nx × nx matrices — a priori estimation error covariance P⁻_t
 soffc.lqg.P⁺  # Vector of nx × nx matrices — a posteriori estimation error covariance P⁺_t
-soffc.lqg.Σ   # Vector of nx × nx matrices — closed-loop covariance of the estimate x̂_t (chance_bounds only, NaN otherwise)
+soffc.lqg.Σ   # Vector of nx × nx matrices — closed-loop covariance of the estimate x̂_t (NaN when unavailable)
 
 # Feedback gains from the SOFFC solution
 soffc.lqg.L   # Vector of nu × nx matrices — LQ control gains
@@ -85,7 +85,9 @@ The state estimate $\hat x_t$ has covariance $\Sigma_t$ about the mean
 trajectory. Since the estimation error is orthogonal to the estimate,
 state chance constraints use the closed-loop state covariance
 $\Sigma_t + P^+_t$ (`soffc.lqg.Σ[t] + soffc.lqg.P⁺[t]`).
-With chance bounds, read the estimate covariance from `soffc.sol.σ`
+The complete SOFFC formulation propagates the estimate covariance when
+chance bounds are enabled or any entry of `Σ_min` or `Σ_max` is finite.
+Read it from `soffc.sol.σ`
 (packed) or `soffc.lqg.Σ` (matrices).
 
 Check the solver status before using the solution: after an unsuccessful solve
@@ -120,9 +122,11 @@ with, so `λ` or `bilevel_approx` with a `chance_bounds` backend throws an error
 
 ## Monte Carlo simulation
 
-When changing the horizon `T` with `set_par!`, run `solve!` before simulating
-so the policy and simulation use the same time grid. You can reuse `traj`.
-Each call to `simulate!` refreshes `traj.t` from the solution.
+Simulation, cost evaluation and LQG construction use the saved solution's
+horizon and the current values of other parameters. After `set_par!(prob; T=...)`,
+call `solve!` to obtain a policy for the new horizon. Each call to `simulate!`
+refreshes `traj.t` from the solution. Seed Julia's RNG before the call to
+reproduce the random draws independently of thread scheduling.
 
 Run closed-loop stochastic roll-outs to evaluate the controller in practice:
 
@@ -147,14 +151,23 @@ To apply a policy optimised for one condition in another (e.g. a null-field
 policy in a force field), give the true plant its own parameter values with
 `sim_par`. The plant (dynamics, process noise, observations) uses them; the
 controller (feedforward, gains `L`/`K`, the estimator's internal model) and the
-cost terms keep `soffc.ocp.par`:
+cost terms keep `prob.par`:
 
 ```julia
 simulate!(traj, soffc; sim_par=(mc=2.0,))
 ```
 
 `fix_bounds=true` (or `:state` / `:control`) keeps the simulated plant inside
-the boxes of `Settings`: the controls are clipped to `[umin, umax]`, and the
+the problem bounds: the controls are clipped to `[u_min, u_max]`, and the
 true state is projected onto its box at the first node and after every step,
 so the observations, the recorded `traj.xs` and the costs all see the clamped
 state (the filter estimate is never clamped).
+
+
+### Initial samples
+
+Pass `x0` to `simulate!` as a vector shared by all trials or a matrix with
+one column per trial. Use `x0_idx` to override selected rows. Unspecified
+components are sampled from their initial marginal distribution.
+For models with `nξ > 0`, `ξ0=values` is shorthand for
+`x0=values, x0_idx=prob.dim.idx_ξ`. The filter keeps its nominal initial mean.

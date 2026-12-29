@@ -18,7 +18,7 @@ par = Parameters(mp=0.01,   # pole mass [kg]
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
-# State:   s = [q, θ, q̇, θ̇]   (ns = 4)
+# State:   x = [q, θ, q̇, θ̇]   (nx = 4)
 # Control: u = [F]            (nu = 1)
 # Output:  y = [q, θ]         (ny = 2)
 
@@ -33,31 +33,24 @@ function dynamics(x, u, t, p)
     return f, G
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = s
-    ℓ = u' * R * u + (x - xᵣ)' * Q * (x - xᵣ)
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
-dim = Dimensions(N=301, ns=4, nξ=0, nu=1, ny=2, nw=2)
+dim = Dimensions(N=301, nx=4, nξ=0, nu=1, ny=2, nw=2)
 
-set = Settings(
-    umin=[-50.0], umax=[50.0],
-    smin=[-10.0, -2π, -50.0, -50.0],
-    smax=[10.0, 2π, 50.0, 50.0],
-    Q=diagm([0.0, 6.0, 0.3, 0.3]),
-    Qf=diagm([0.0, 6.0, 0.3, 0.3]),
-    R=[0.5;;],
-    s0=zeros(4), P0=1e-4 * eye(4),    # initial state covariance 
-    T=3.0, Tmin=3.0, Tmax=3.0,
-    ref=(t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
-
-prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
+prob = build_problem(;
+    problem_name, dim, par, dynamics, costs, outputs,
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0],
+    x_max=[10.0, 2π, 50.0, 50.0],
+    x0=zeros(4), P0=1e-4 * eye(4),    # initial state covariance
+    T=3.0,
+)
 
 # Recommended initial guess: the deterministic solution, completed by an LQG solve
 deter = build_det(prob, backend)

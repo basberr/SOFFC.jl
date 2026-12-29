@@ -3,7 +3,7 @@
 This package considers discrete time formulations, built from
 **continuous-time** dynamics, cost-rate, and observation-rate functions that the user
 supplies and that the package discretises internally (Euler–Maruyama by default; see
-`build_funcs` for the exact scaling):
+`build_problem` for the exact scaling):
 
 $$\mathbf{x}_{t+1} = \mathbf{x}_{t} + \mathbf{f}_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})\,dt + \mathbf{G}_{t}(\mathbf{x}_{t}, \mathbf{u}_{t})\sqrt{dt}\,\boldsymbol{\omega}_{t}, \qquad \mathbf{x}_{0} \sim \mathcal{N}(\mathbf{m}_{0}, \boldsymbol{\Omega}_{0}), \qquad t = 0, 1, \dots, N-1$$
 
@@ -41,27 +41,22 @@ function dynamics(x, u, t, p)
     return f, G
 end
 
-# Use the general form to read the weights from ocp.set.
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = u' * R * u + (x-xᵣ)' * Q * (x-xᵣ)
-    ϕ = (x-xᵣ)' * Qf * (x-xᵣ)
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    # Track an upright pole at rest.
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
-dim = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=2)
-set = Settings(
-    umin=[-50.0], umax=[50.0],
-    smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-    Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-    s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-    T=1.0, ref=(t, T) -> [0.0, π, 0.0, 0.0],
+dim = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=2)
+prob = build_problem(;
+    problem_name, dim, par, dynamics, costs, outputs,
+    T=1.0, x0=zeros(dim.nx), P0=1e-4 * eye(dim.nx),
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0],
+    x_max=[ 10.0,  2π,  50.0,  50.0],
 )
-
-prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Use a noise-free trajectory to initialise the feedback controller.
 deter = build_det(prob)
@@ -79,7 +74,7 @@ soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 plan, `build_sooc` for an open-loop plan under uncertainty or `build_soffc`
 for feedback from noisy observations. Each builder prepares a problem that
 `solve!` optimises. The [settings guide](docs/src/options.md#parameter-dependent-settings)
-shows how to call `set = build_settings(dim, par)` for parameter-dependent bounds.
+shows how to define bounds as functions of the parameters.
 
 
 # Installation 

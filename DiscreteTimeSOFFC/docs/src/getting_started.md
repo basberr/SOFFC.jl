@@ -6,32 +6,13 @@ through noisy sensors.
 
 ## Problem definition
 
-The physical state is `s = [q, θ, q̇, θ̇]`. Set the control and state limits, initial uncertainty and
-cost weights directly in [`Settings`](@ref).
+The state is `x = [q, θ, q̇, θ̇]`. Define the tracking target and weights in `costs`.
 
 ```julia
 using DiscreteTimeSOFFC
 
-dim = Dimensions(N=101, ns=4, nu=1, ny=2, nw=4)
+dim = Dimensions(N=101, nx=4, nu=1, ny=2, nw=4)
 par = Parameters(mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=0.01)
-set = Settings(
-    T = 1.0,
-    s0 = zeros(dim.ns), P0 = 1e-4 * eye(dim.ns),
-    umin = [-50.0], umax = [50.0],
-    smin = [-10.0, -2π, -50.0, -50.0],
-    smax = [ 10.0,  2π,  50.0,  50.0],
-    Q  = diagm([0.0, 6.0, 0.3, 0.3]),
-    Qf = diagm([0.0, 6.0, 0.3, 0.3]),
-    R  = [0.5;;],
-    ref = (t, tf) -> [0.0, π, 0.0, 0.0],
-)
-```
-
-The basic callbacks receive the state `x = [s; ξ]` and parameters `p`.
-Here `x = s`. For tracking, use `costs(x, u, t, p, xᵣ)`. This example uses
-the general form to read the weights from `ocp.set`.
-
-```julia
 function dynamics(x, u, t, p)
     (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = x
@@ -46,15 +27,21 @@ function dynamics(x, u, t, p)
     return f, G
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    e = s - xᵣ
-    return e' * Q * e + u' * R * u, e' * Qf * e
+function costs(x, u, t, p)
+    # Track an upright pole at rest.
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
-prob = build_problem(; problem_name="cartpole", dim, par, set, dynamics, costs, outputs)
+prob = build_problem(;
+    problem_name="cartpole", dim, par, dynamics, costs, outputs,
+    T=1.0, x0=zeros(dim.nx), P0=1e-4 * eye(dim.nx),
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0],
+    x_max=[ 10.0,  2π,  50.0,  50.0],
+)
 ```
 
 ## Choose a formulation

@@ -3,11 +3,11 @@
 # Important for warm starting the NLP solves
 # =============================================================================
 
-# Default control guess: one random draw uniformly in [umin, umax].
+# Default control guess: one random draw uniformly in [u_min, u_max].
 # Falls back to 0 for components where either bound is infinite.
-function _default_uguess(ocp)
-    lo, hi = ocp.set.umin, ocp.set.umax
-    map(1:ocp.dim.nu) do i
+function _default_uguess(data)
+    lo, hi = data.bounds.u_min, data.bounds.u_max
+    map(1:data.dim.nu) do i
         (isfinite(lo[i]) && isfinite(hi[i])) ? lo[i] + rand() * (hi[i] - lo[i]) : 0.0
     end
 end
@@ -24,54 +24,50 @@ _expand_u(u::AbstractMatrix, _, _) = Float64.(u)
 
 const _UGuess = Union{Real,AbstractVecOrMat,NTuple{2}}
 
-# Initial augmented covariance blkdiag(P0, Σ(α))
-_P0_aug(ocp) = cat(ocp.set.P0, _resolve(ocp.set.Σ, ocp.par), dims=(1, 2))
-
 # Discrete Lyapunov recursion Pⱼ₊₁ = Aⱼ Pⱼ Aⱼᵀ + Gⱼ Gⱼᵀ along (x, u) on the grid t,
-# from P₁ = blkdiag(P0, Σ(α)); returns vech(P) per node (nc×N).
-function _lyapunov_vech(ocp, fun, x, u, t)
-    (; nx, nw, N) = ocp.dim
+# from P₁ = P0; returns vech(P) per node (nc×N).
+function _lyapunov_vech(data, fun, x, u, t)
+    (; nx, nw, N) = data.dim
     (; A_fun, G_fun, i_nnzA, i_nnzG) = fun
-    (; ref) = ocp.set
-    T = ocp.T
+    T = data.T
     dt = T / (N - 1)
-    par_array = get_par_array(ocp.par)
-    pc = zeros(ocp.dim.nc, N)
-    pc[:, 1] = vech(Symmetric(_P0_aug(ocp)))
+    par_array = get_par_array(data.par)
+    pc = zeros(data.dim.nc, N)
+    pc[:, 1] = vech(Symmetric(data.bounds.P0))
     for j in 1:N-1
-        xr_j = _xr(fun, ref, x[:, j], t[j], T)
-        A_j = vec2mat(float(A_fun(x[:, j], u[:, j], t[j], xr_j, dt, par_array)), nx, nx, i_nnzA)
-        G_j = vec2mat(float(G_fun(x[:, j], u[:, j], t[j], xr_j, dt, par_array)), nx, nw, i_nnzG)
+        x̄_j = x[:, j]
+        A_j = vec2mat(float(A_fun(x[:, j], u[:, j], t[j], x̄_j, dt, par_array)), nx, nx, i_nnzA)
+        G_j = vec2mat(float(G_fun(x[:, j], u[:, j], t[j], x̄_j, dt, par_array)), nx, nw, i_nnzG)
         P_j = vech2symm(pc[:, j])
         pc[:, j+1] = vech(Symmetric(A_j * P_j * A_j' + G_j * G_j'))
     end
     return pc
 end
 
-# Roll the discrete mean dynamics out from s0 under the control guess `uguess`:
+# Roll the discrete mean dynamics out from x0 under the control guess `uguess`:
 # returns (x, u, t).
-function _rollout(ocp, fun, uguess)
-    (; nx, nu, N) = ocp.dim
+function _rollout(data, fun, uguess)
+    (; nx, nu, N) = data.dim
     (; f_fun) = fun
-    (; s0min, s0max, ref, μ) = ocp.set
-    T = ocp.T
+    (; x0_min, x0_max) = data.bounds
+    T = data.T
     dt = T / (N - 1)
-    par_array = get_par_array(ocp.par)
+    par_array = get_par_array(data.par)
 
     topt = collect(range(0.0, T; length=N))
-    uopt = clamp.(_expand_u(uguess, nu, N), ocp.set.umin, ocp.set.umax)
-    s0_ini = map((lo, hi) -> isfinite(lo) && isfinite(hi) ? (lo + hi) / 2 :
-                             isfinite(lo) ? lo : isfinite(hi) ? hi : 0.0, s0min, s0max)
+    uopt = clamp.(_expand_u(uguess, nu, N), data.bounds.u_min, data.bounds.u_max)
+    x0 = map((lo, hi) -> isfinite(lo) && isfinite(hi) ? (lo + hi) / 2 :
+                             isfinite(lo) ? lo : isfinite(hi) ? hi : 0.0, x0_min, x0_max)
     x = zeros(nx, N)
-    x[:, 1] = vcat(s0_ini, _resolve(μ, ocp.par))
+    x[:, 1] = x0
     for j in 1:N-1
-        x[:, j+1] = f_fun(x[:, j], uopt[:, j], topt[j], _xr(fun, ref, x[:, j], topt[j], T), dt, par_array)
+        x[:, j+1] = f_fun(x[:, j], uopt[:, j], topt[j], x[:, j], dt, par_array)
     end
     return x, uopt, topt
 end
 
 """
-    _openloop_iniguess(ocp, fun, xopt, uopt, topt; popt=nothing, with_P=true) -> Iniguess
+    _openloop_iniguess(data, fun, xopt, uopt, topt; popt=nothing, with_P=true) -> Iniguess
 
 Open-loop guess on the uniform solver grid from a trajectory `(xopt, uopt)` on
 the grid `topt`: interpolated states/controls, the Jacobian/diffusion helper
@@ -79,34 +75,31 @@ values and, when `with_P`, the open-loop covariance `p = vech(P)` (from `popt`
 when given and finite, else by the Lyapunov recursion). Only the first `nx` rows
 of `xopt` are used.
 """
-function _openloop_iniguess(ocp, fun, xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
+function _openloop_iniguess(data, fun, xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     popt::Union{Nothing,AbstractMatrix}=nothing, with_P::Bool=true)
-    (; N, nx) = ocp.dim
-    (; ref) = ocp.set
+    (; N, nx) = data.dim
     (; A_fun, B_fun, C_fun, G_fun, H_fun) = fun
-    _check_guess_dims(ocp.dim, xopt, uopt, topt)
+    _check_guess_dims(data.dim, xopt, uopt, topt)
 
-    T = ocp.T
+    T = data.T
     dt = T / (N - 1)
     tguess = collect(range(0.0, T; length=N))
-    par_array = get_par_array(ocp.par)
+    par_array = get_par_array(data.par)
 
     xguess = interp(topt, xopt[1:nx, :], tguess)
     uguess = interp(topt, uopt, tguess)
     # clamp to the bounds of the NLP variables
-    xguess .= clamp.(xguess, vcat(ocp.set.smin, ocp.set.ξmin), vcat(ocp.set.smax, ocp.set.ξmax))
-    uguess .= clamp.(uguess, ocp.set.umin, ocp.set.umax)
+    xguess .= clamp.(xguess, data.bounds.x_min, data.bounds.x_max)
+    uguess .= clamp.(uguess, data.bounds.u_min, data.bounds.u_max)
     pguess = !with_P ? nothing :
              (popt !== nothing && all(isfinite, popt)) ? interp(topt, popt, tguess) :
-             _lyapunov_vech(ocp, fun, xguess, uguess, tguess)
-    xr = _xr_traj(fun, ref, xguess, tguess, T)
-
+             _lyapunov_vech(data, fun, xguess, uguess, tguess)
     # ---- Evaluate Jacobian / diffusion guesses (nzval vectors) ----
-    aguess = reduce(hcat, [float(A_fun(xguess[:, j], uguess[:, j], tguess[j], xr[:, j], dt, par_array)) for j in eachindex(tguess)])
-    bguess = B_fun !== nothing ? reduce(hcat, [float(B_fun(xguess[:, j], uguess[:, j], tguess[j], xr[:, j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
-    gguess = reduce(hcat, [float(G_fun(xguess[:, j], uguess[:, j], tguess[j], xr[:, j], dt, par_array)) for j in eachindex(tguess)])
-    cguess = C_fun !== nothing ? reduce(hcat, [float(C_fun(xguess[:, j], tguess[j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
-    hguess = H_fun !== nothing ? reduce(hcat, [float(H_fun(xguess[:, j], tguess[j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
+    aguess = reduce(hcat, [float(A_fun(xguess[:, j], uguess[:, j], tguess[j], xguess[:, j], dt, par_array)) for j in eachindex(tguess)])
+    bguess = B_fun !== nothing ? reduce(hcat, [float(B_fun(xguess[:, j], uguess[:, j], tguess[j], xguess[:, j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
+    gguess = reduce(hcat, [float(G_fun(xguess[:, j], uguess[:, j], tguess[j], xguess[:, j], dt, par_array)) for j in eachindex(tguess)])
+    cguess = C_fun !== nothing ? reduce(hcat, [float(C_fun(xguess[:, j], tguess[j], xguess[:, j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
+    hguess = H_fun !== nothing ? reduce(hcat, [float(H_fun(xguess[:, j], tguess[j], xguess[:, j], dt, par_array)) for j in eachindex(tguess)]) : zeros(0, N)
 
     return Iniguess(xguess, uguess, tguess, aguess, bguess, cguess, gguess, hguess; p=pguess)
 end
@@ -138,7 +131,7 @@ _guess_cov(::AbstractSolution) = nothing
     build_iniguess(deter | sooc, xopt, uopt, topt; popt=nothing) -> nothing
 
 Populate `ini` from an open-loop control guess `u` (the discrete mean
-dynamics are rolled out from `s0`), from a previous solution `sol` (`deter.sol`,
+dynamics are rolled out from `x0`), from a previous solution `sol` (`deter.sol`,
 `sooc.sol` or `soffc.sol`), or from a trajectory `(xopt, uopt, topt)`.
 `u` can be:
 - a scalar `Real` or vector of length `nu`       → constant control over time
@@ -151,17 +144,17 @@ trajectory.
 """
 function build_iniguess(sooc::Sooc, xopt::AbstractMatrix, uopt::AbstractMatrix,
     topt::AbstractVector; popt::Union{Nothing,AbstractMatrix}=nothing)
-    sooc.ini = _openloop_iniguess(sooc.ocp, sooc.fun, xopt, uopt, topt; popt, with_P=true)
-    return nothing
+    sooc.ini = _openloop_iniguess(sooc.data, sooc.fun, xopt, uopt, topt; popt, with_P=true)
+    return _clamp_moments!(sooc)
 end
 
 function build_iniguess(det::Det, xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector)
-    det.ini = _openloop_iniguess(det.ocp, det.fun, xopt, uopt, topt; with_P=false)
+    det.ini = _openloop_iniguess(det.data, det.fun, xopt, uopt, topt; with_P=false)
     return nothing
 end
 
-build_iniguess(prob::Union{Det,Sooc}, uguess::_UGuess) =
-    build_iniguess(prob, _rollout(prob.ocp, prob.fun, uguess)...)
+build_iniguess(formulation::Union{Det,Sooc}, uguess::_UGuess) =
+    build_iniguess(formulation, _rollout(formulation.data, formulation.fun, uguess)...)
 
 build_iniguess(det::Det, sol::AbstractSolution) = build_iniguess(det, sol.x, sol.u, sol.t)
 
@@ -206,12 +199,12 @@ function build_iniguess(soffc::Soffc,
     popt=nothing, σopt=nothing, chance_bounds::Union{Bool,Symbol}=true)
 
     # the open-loop covariance is not needed: the LQG provides P⁻
-    ini = _openloop_iniguess(soffc.ocp, soffc.fun, xopt, uopt, topt; with_P=false)
+    ini = _openloop_iniguess(soffc.data, soffc.fun, xopt, uopt, topt; with_P=false)
     tguess = ini.t
 
     if isnothing(Kopt)
         @info "Completing initial guess with LQG solution."
-        soffc.lqg = build_lqg(soffc.ocp, soffc.fun, ini.x, ini.u, tguess; δ=0.0)
+        soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, tguess; δ=0.0)
         solve!(soffc.lqg; chance_bounds=chance_bounds)
 
         Kguess = stack_to_3d(soffc.lqg.K)
@@ -230,11 +223,11 @@ function build_iniguess(soffc::Soffc,
 
     soffc.ini = Iniguess(ini.x, ini.u, tguess, ini.a, ini.b, ini.c, ini.g, ini.h,
         Kguess, Lguess, sguess, pguess, σguess)
-    return nothing
+    return _clamp_moments!(soffc)
 end
 
 build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Union{Bool,Symbol}=true) =
-    build_iniguess(soffc, _rollout(soffc.ocp, soffc.fun, uguess)...; chance_bounds)
+    build_iniguess(soffc, _rollout(soffc.data, soffc.fun, uguess)...; chance_bounds)
 
 build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Union{Bool,Symbol}=true) =
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
@@ -248,6 +241,23 @@ function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Union{B
     ini.p .= onto(sol.p)
     ini.s .= onto(sol.s)
     sol.σ === nothing || (ini.σ .= onto(sol.σ))
+    _clamp_moments!(soffc)
     @info "Initial guess from a SOFFC solution: P⁻, S$(sol.σ === nothing ? "" : ", Σ") reloaded, gains from the LQG solve."
+    return nothing
+end
+
+# Apply entrywise diagnostic bounds to warm starts in physical coordinates.
+function _clamp_moments!(formulation)
+    ini = formulation.ini
+    bounds = formulation.matrix_bounds
+    for (M, lo, hi) in ((ini.p, :P_min, :P_max), (ini.s, :S_min, :S_max), (ini.σ, :Σ_min, :Σ_max))
+        (isnothing(M) || isempty(M)) && continue
+        L, U = get(bounds, lo, nothing), get(bounds, hi, nothing)
+        isnothing(L) || (M .= max.(M, vech(L)))
+        isnothing(U) || (M .= min.(M, vech(U)))
+        for j in idiag(formulation.data.dim.nx)
+            @views M[j, :] .= max.(0.0, M[j, :])
+        end
+    end
     return nothing
 end

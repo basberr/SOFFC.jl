@@ -10,7 +10,7 @@
     AbstractBackend
 
 Supertype of the modelling/solving backends, [`JuMPBackend`](@ref) and
-[`ExaBackend`](@ref), given to `build_*(ocp, fun, backend)` or `solve!(x, backend)`.
+[`ExaBackend`](@ref), given to `build_*(prob, backend)` or `solve!(x, backend)`.
 """
 abstract type AbstractBackend end
 
@@ -27,7 +27,7 @@ which store it in `x.backend`; `solve!(x, backend)` replaces it.
 | `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only), `:accelerate` (MadNLP ≥ 0.12 on macOS, `using AppleAccelerate`) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
 | `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-node helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
 | `discretization` | `:euler_implicit`, `:euler`, `:trapz`, `:gausslegendre`, `:gaussradau` (L-stable forward), `:gaussradau_backward` (L-stable backward, for a stiff terminal S) | Time discretization of the NLP. A problem is built on the grid of its backend; `solve!` with a backend of another discretization re-grids it (the current guess or solution is interpolated). |
-| `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`ocp.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
+| `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`prob.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
 | `kwargs` | `NamedTuple` | Solver-native options, passed verbatim to the solver with `JuMP.set_attribute` (names are those of `optim`), for anything the generic `solve!` options do not cover, e.g. `(; bound_relax_factor=1e-10, max_cpu_time=600.0)` for Ipopt or `(; kkt_system=MadNLP.SparseCondensedKKTSystem)` for MadNLP. Unlike the `solve!` options (`tol`, `mu_adaptive`, …, translated for each solver), they are not translated; they are applied last, so they override a `solve!` option with the same effect (e.g. `max_iter`). |
 
 `JuMPBackend(b; kw...)` copies `b` with some fields changed, e.g.
@@ -80,10 +80,10 @@ to `build_det`, `build_sooc` or `build_soffc`, or switch with `solve!(soffc, bac
 Changing noise order or toggling chance constraints recomputes the default
 formulation. Specify `formulation` explicitly to override that default.
 
-Both methods require a fixed initial state. Free `s0` entries are pinned to
-the guess. Initial boxes, `chol=true` and `xref_mean=true` are unsupported.
-Exa warns and ignores `cmin`, `cmax` and `hessian_approx`. With free duration,
-`ref(t, tf)` uses the trial duration and `tf` is a reserved parameter name.
+Both methods require a fixed initial state. Free `x0` entries are pinned to
+the guess. Initial boxes, `chol=true` and callbacks with a nominal mean argument are unsupported.
+Diagnostic matrix bounds require JuMP. For free duration, `p.T` gives
+the trial duration and `tf` is a reserved parameter name.
 
 See the [Exa guide for ContinuousTimeSOFFC](https://github.com/basberr/SOFFC.jl/blob/main/ContinuousTimeSOFFCExa/docs/src/bridge.md)
 for precision, linear solvers, output grids and restart behaviour.

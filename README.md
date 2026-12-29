@@ -68,9 +68,9 @@ outputs(x, t, p) = (copy(x), [p.η;;])
 
 prob = build_problem(;
     problem_name = "scalar",
-    dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
+    dim = Dimensions(N=51, nx=1, nu=1, ny=1, nw=1),
     par = Parameters(σ=0.1, η=0.05),
-    set = Settings(T=1.0, s0=[1.0]),
+    T = 1.0, x0 = [1.0],
     dynamics, costs, outputs,
 )
 

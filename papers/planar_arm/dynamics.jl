@@ -2,21 +2,20 @@
 ###         Dynamics functions            ###
 #############################################
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    # dx = f(x,u,t;ξ)dt + G(x,u,t)dW
+function dynamics(x, u, t, par)
+    # dx = f(x,u,t)dt + G(x,u,t)dW
 
-    (; par, dim) = ocp
-    (; nx, nw) = dim
+    nx, nw = length(x), 8
     (; σₐ, σₘ, ρ, γ, ω1, ω2) = par # unpack tuple
 
     # Internal saturation of u 
     ũ = sat.(u)
 
-    q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, e₁, e₂, e₃, e₄, e₅, e₆, zq₁, zq₂ = s # arm's state
+    q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, e₁, e₂, e₃, e₄, e₅, e₆, zq₁, zq₂ = x # arm's state
 
     u₁, u₂, u₃, u₄, u₅, u₆ = ũ
 
-    q̈ = rigidbodydynamics(s, ũ, t, ξ, par)
+    q̈ = rigidbodydynamics(x, ũ, t, par)
 
     q̈₁, q̈₂ = q̈
 
@@ -123,7 +122,7 @@ function coriolistorque(s, par)
 
 end
 
-function externaltorque(s, t, ξ, par)
+function externaltorque(s, t, par)
 
     q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, zq₁, zq₂ = s
 
@@ -157,7 +156,7 @@ function massmatrix(q, par)
 
 end
 
-function rigidbodydynamics(s, u, t, ξ, par)
+function rigidbodydynamics(s, u, t, par)
 
     q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, e₁, e₂, e₃, e₄, e₅, e₆, zq₁, zq₂ = s # arm's state
 
@@ -173,7 +172,7 @@ function rigidbodydynamics(s, u, t, ξ, par)
     τc = coriolistorque(s, par)
 
     # External torque
-    τe = externaltorque(s, t, ξ, par)
+    τe = externaltorque(s, t, par)
 
     # 2-dof arm's dynamics
     q̈ = M⁻¹ * (τₘ + τe - τc) #M \ (τₘ + τe - τc) 
@@ -229,6 +228,9 @@ function sat(u; umin=0.0, umax=1.0, ϵ=0.01)
 end
 
 #------- Misc functions ------#
+# Cartesian start and goal (m) shared by the boundary conditions and tracking cost.
+arm_endpoints() = ((0.0, 0.30), (0.0, 0.55))
+
 function minjerk1(x0, xf, t, tf)
 
     x = x0 + (x0 - xf) * (15 * (t / tf)^4 - 6 * (t / tf)^5 - 10 * (t / tf)^3)

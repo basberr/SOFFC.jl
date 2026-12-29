@@ -5,23 +5,15 @@
 ```@docs
 Dimensions
 Parameters
-Settings
 build_problem
-CompiledProblem
+Problem
 AbstractParams
-Ocp
-```
-
-## Compiling model functions
-
-```@docs
-build_funcs
 ```
 
 ## Choosing a formulation
 
 [`build_det`](@ref), [`build_sooc`](@ref) and [`build_soffc`](@ref) reuse the
-parameters and compiled functions of the same [`CompiledProblem`](@ref).
+parameters and compiled functions of the same [`Problem`](@ref).
 Each stores the selected backend and allocates its own solution arrays.
 The first [`solve!`](@ref) assembles the optimisation model and runs the solver.
 

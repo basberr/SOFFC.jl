@@ -37,7 +37,7 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            default split-step SDE integrator. Forcing the
                            discretization selects linear interpolation for K.
 - `fix_bounds`           : if `true`, clamp the true physical state `x` to
-                           `[xmin, xmax]` and the control `u` to `[umin, umax]`
+                           `[xmin, xmax]` and the control `u` to `[u_min, u_max]`
                            during simulation (`:state` / `:control`: only one).
                            The state is projected onto its box at t = 0 and
                            after every integrator step, so the sensors, the
@@ -52,6 +52,10 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            (`:cubicspline` or `:linear`); with
                            `force_discretization` and an Euler/trapz scheme,
                            it applies to the states only.
+- `x0` and `x0_idx` override the sampled initial state or selected rows.
+  Use a vector for all trials or a matrix with one column per trial.
+  Other rows retain their marginal distribution. Use `ξ0` alone as
+  shorthand for `x0` with `x0_idx=dim.idx_ξ`.
 - `ξ0`                   : controls the true `ξ` part of the initial condition.
                            `nothing` → sample from the prior; `Vector{Float64}`
                            of length `nξ` → same value for all trajectories;
@@ -65,13 +69,13 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            finer simulation/save grid; it is rounded to T/n
                            (with a warning) so that the grid ends at T.
 - `sim_par`              : parameter values of the true plant, overriding
-                           `soffc.ocp.par` (a NamedTuple, e.g. `(Apert=300.0,)`).
+                           `soffc.data.par` (a NamedTuple, e.g. `(Apert=300.0,)`).
                            The plant (true dynamics, process noise and sensors)
-                           uses them, while the controller keeps `soffc.ocp.par`:
+                           uses them, while the controller keeps `soffc.data.par`:
                            policy, Kalman gain and the internal model of the
                            estimator. Use it to apply a policy optimized for one
                            condition in another (e.g. a null-field policy in a
-                           force field). The cost terms use `soffc.ocp.par`.
+                           force field). The cost terms use `soffc.data.par`.
                            `nothing` (default): plant = model.
 
 # Returns
@@ -91,16 +95,16 @@ function simulate!(traj::Traj, soffc::Soffc;
     ff_control::Bool=false,
     itp_type::Symbol=:cubicspline,
     dt::Union{Nothing,Float64}=nothing,
-    ξ0::Union{Nothing,Vector{Float64},Matrix{Float64}}=nothing,
+    x0=nothing, x0_idx=nothing, ξ0=nothing,
     sim_par::Union{Nothing,NamedTuple}=nothing)
 
-    (; lqg, sol, fun, ocp) = soffc
+    (; lqg, sol, fun, data) = soffc
     lqg === nothing && error("simulate!(traj, soffc): solve! the SOFFC problem first.")
-    (; dim, par, set) = ocp
+    (; dim, par, bounds) = data
     (; f_fun, g_fun, G_fun, H_fun, ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun,
         i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR) = fun
-    (; N, ns, nx, ny, nu, nw, nn) = dim
-    (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
+    (; N, nx, ny, nu, nw, nn) = dim
+    (; u_min, u_max, x_min, x_max) = bounds
     (; P0) = lqg
 
     T = sol.T
@@ -128,19 +132,17 @@ function simulate!(traj::Traj, soffc::Soffc;
         L_at_ts = ff_control ? [zeros(nu, nx) for _ in ts] : map(sol.nlp.L, ts)
     end
 
-    par_array = get_par_array(par)
+    par_array = _at_time(get_par_array(par), T)
     # true plant (dynamics, process noise, sensors): par, or par updated with sim_par;
     # the controller (policy, K, estimator's internal model) always uses par
-    par_plant = isnothing(sim_par) ? par_array : get_par_array(update_par(par; sim_par...))
+    par_plant = isnothing(sim_par) ? par_array : _at_time(get_par_array(update_par(par; sim_par...)), T)
 
-    xr_at_ts = [_xr(fun, ref, x̄_at_ts[k], ts[k], T) for k in 1:Nsim]
-    xr = reduce(hcat, xr_at_ts)
 
     # ---- Bounds -----------------------------------------------------------------
-    xmin = vcat(smin, ξmin)
-    xmax = vcat(smax, ξmax)
+    xmin = x_min
+    xmax = x_max
     clamp_state = _fix_state(fix_bounds)
-    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
+    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, u_min, u_max) : identity
     fix_x = clamp_state ? x -> clamp.(x, xmin, xmax) : identity
 
     # ---- Control policy, drift, and diffusion on grid node k --------------------
@@ -151,10 +153,10 @@ function simulate!(traj::Traj, soffc::Soffc;
         x̂ = @view Z[nx+1:end]
         u = control_policy(x̂, k)
         t = ts[k]
-        xrt = xr_at_ts[k]
-        fx = f_fun(x, u, t, xrt, par_plant)
-        fx̂ = f_fun(x̂, u, t, xrt, par_array) .+
-             K_at_ts[k] * (g_fun(x, t, par_plant) .- g_fun(x̂, t, par_array))
+        x̄t = x̄_at_ts[k]
+        fx = f_fun(x, u, t, x̄t, par_plant)
+        fx̂ = f_fun(x̂, u, t, x̄t, par_array) .+
+             K_at_ts[k] * (g_fun(x, t, x̄t, par_plant) .- g_fun(x̂, t, x̄t, par_array))
         return vcat(fx, fx̂)
     end
 
@@ -163,17 +165,17 @@ function simulate!(traj::Traj, soffc::Soffc;
         x̂ = @view Z[nx+1:end]
         u = control_policy(x̂, k)
         t = ts[k]
-        xrt = xr_at_ts[k]
+        x̄t = x̄_at_ts[k]
         Gmat = zeros(2nx, nw + nn)
-        Gmat[1:nx, 1:nw] .= vec2mat(G_fun(x, u, t, xrt, par_plant), nx, nw, i_nnzG)
-        Gmat[nx+1:end, nw+1:end] .= K_at_ts[k] * vec2mat(H_fun(x, t, par_plant), ny, nn, i_nnzH)
+        Gmat[1:nx, 1:nw] .= vec2mat(G_fun(x, u, t, x̄t, par_plant), nx, nw, i_nnzG)
+        Gmat[nx+1:end, nw+1:end] .= K_at_ts[k] * vec2mat(H_fun(x, t, x̄t, par_plant), ny, nn, i_nnzH)
         return Gmat
     end
 
     # ---- Initial condition distribution -----------------------------------------
     xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
     Σ0 = Symmetric(@view P0[1:nx, 1:nx])
-    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
+    draw = _initial_sampler(dim, xₙ₀, Σ0, traj.n, x0, x0_idx, ξ0)
 
     # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
     method = _sde_method(soffc.discretization, force_discretization)
@@ -197,7 +199,7 @@ function simulate!(traj::Traj, soffc::Soffc;
 
     Threads.@threads for i in 1:traj.n
         rng = Random.Xoshiro(seeds[i])
-        x₀ = _draw_initial(rng, xₙ₀, F0, ξ0, i)
+        x₀ = draw(rng, i)
         z = vcat(fix_x(x₀), xₙ₀)
         z_next = similar(z)
         dW = Vector{Float64}(undef, n_noise)
@@ -242,20 +244,19 @@ function simulate!(traj::Traj, soffc::Soffc;
         if soffc.backend isa ExaBackend && soffc.backend.cross_terms
             N_fun = fun.user_fun.N_fun
             if N_fun !== nothing
-                N_nom = [reshape(N_fun(x̄_at_ts[k], ū_at_ts[k], ts[k], view(xr, :, k), par_array), nx, nu)
+                N_nom = [reshape(N_fun(x̄_at_ts[k], ū_at_ts[k], ts[k], x̄_at_ts[k], par_array), nx, nu)
                          for k in 1:Nsim]
             end
         end
         for k in 1:Nsim
             x̄t = x̄_at_ts[k]
             ūt = ū_at_ts[k]
-            xrt = @view xr[:, k]
-            running_cost_nom[k] = ℓ_fun(x̄t, ūt, ts[k], xrt, par_array)
-            Q_nom[k] = vec2symm(Q_fun(x̄t, ūt, ts[k], xrt, par_array), nx, i_nnzQ)
-            R_nom[k] = vec2symm(R_fun(x̄t, ūt, ts[k], xrt, par_array), nu, i_nnzR)
+            running_cost_nom[k] = ℓ_fun(x̄t, ūt, ts[k], x̄t, par_array)
+            Q_nom[k] = vec2symm(Q_fun(x̄t, ūt, ts[k], x̄t, par_array), nx, i_nnzQ)
+            R_nom[k] = vec2symm(R_fun(x̄t, ūt, ts[k], x̄t, par_array), nu, i_nnzR)
             if k == Nsim
-                final_cost_nom = ϕ_fun(x̄t, ts[k], xrt, par_array)
-                Qf_nom = vec2symm(Qf_fun(x̄t, ts[k], xrt, par_array), nx, i_nnzQf)
+                final_cost_nom = ϕ_fun(x̄t, ts[k], x̄t, par_array)
+                Qf_nom = vec2symm(Qf_fun(x̄t, ts[k], x̄t, par_array), nx, i_nnzQf)
             end
         end
         for k in 1:Nsim-1
@@ -280,17 +281,16 @@ function simulate!(traj::Traj, soffc::Soffc;
         for k in 1:Nsim
             xt = @view traj.xs[:, k, i]
             ut = @view traj.us[:, k, i]
-            xrt = @view xr[:, k]
+            x̄t = x̄_at_ts[k]
 
             rc = if cost_approx
-                x̄t = x̄_at_ts[k]
                 ūt = ū_at_ts[k]
                 dx = xt .- x̄t
                 du = ut .- ūt
                 cross_cost = N_nom === nothing ? 0.0 : 2 * dot(dx, N_nom[k], du)
                 dx' * Q_nom[k] * dx + du' * R_nom[k] * du + cross_cost
             else
-                ℓ_fun(xt, ut, ts[k], xrt, par_array)
+                ℓ_fun(xt, ut, ts[k], x̄t, par_array)
             end
 
             if k > 1
@@ -308,7 +308,7 @@ function simulate!(traj::Traj, soffc::Soffc;
                     dx = xt .- x̄_at_ts[k]
                     cost_i += dx' * Qf_nom * dx
                 else
-                    cost_i += ϕ_fun(xt, ts[k], xrt, par_array)
+                    cost_i += ϕ_fun(xt, ts[k], x̄t, par_array)
                 end
             end
 
@@ -363,10 +363,14 @@ SOOC rollout.
 # Keyword arguments
 - `force_discretization` : match the SDE integrator to `sooc.discretization`, and
                            hold `ū` as that scheme does (see `simulate!(traj, soffc)`).
-- `fix_bounds`           : clamp `x` to `[xmin, xmax]` and `u` to `[umin, umax]`.
+- `fix_bounds`           : clamp `x` to `[xmin, xmax]` and `u` to `[u_min, u_max]`.
 - `adaptive`             : deprecated; ignored (a warning is issued if `true`).
                            Simulation always uses fixed-step integration on `ts`.
 - `itp_type`             : interpolation scheme (`:cubicspline` or `:linear`).
+- `x0` and `x0_idx` override the sampled initial state or selected rows.
+  Use a vector for all trials or a matrix with one column per trial.
+  Other rows retain their marginal distribution. Use `ξ0` alone as
+  shorthand for `x0` with `x0_idx=dim.idx_ξ`.
 - `ξ0`                   : initial `ξ` condition (see `simulate!(traj, soffc)` docs).
 - `dt`                   : simulation step size (defaults to nominal collocation spacing),
                            rounded to T/n so that the grid ends at T.
@@ -385,13 +389,14 @@ function simulate!(traj::Traj, sooc::Sooc;
     adaptive::Bool=false,
     itp_type::Symbol=:cubicspline,
     dt::Union{Nothing,Float64}=nothing,
-    ξ0::Union{Nothing,Vector{Float64},Matrix{Float64}}=nothing)
+    x0=nothing, x0_idx=nothing, ξ0=nothing)
 
-    (; sol, fun, ocp) = sooc
-    (; dim, par, set) = ocp
+    isnan(sooc.cost) && error("simulate!(traj, sooc): solve! the SOOC problem first.")
+    (; sol, fun, data) = sooc
+    (; dim, par, bounds) = data
     (; f_fun, G_fun, ℓ_fun, ϕ_fun, i_nnzG) = fun
-    (; N, ns, nx, nw) = dim
-    (; ref, umin, umax, smin, smax, ξmin, ξmax) = set
+    (; N, nx, nw) = dim
+    (; u_min, u_max, x_min, x_max) = bounds
 
     T = sol.T
     ts, dt_sim = _sim_grid(T, N, dt)
@@ -409,28 +414,24 @@ function simulate!(traj::Traj, sooc::Sooc;
         ū, x̄ = map(sol.nlp.u,ts), map(sol.nlp.x,ts)
     end
 
-    par_array = get_par_array(par)
+    par_array = _at_time(get_par_array(par), T)
 
     # ---- Bounds -----------------------------------------------------------------
-    xmin = vcat(smin, ξmin)
-    xmax = vcat(smax, ξmax)
+    xmin = x_min
+    xmax = x_max
     clamp_state = _fix_state(fix_bounds)
-    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
+    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, u_min, u_max) : identity
     fix_x = clamp_state ? x -> clamp.(x, xmin, xmax) : identity
 
     u_at_ts = map(fix_u,ū)
-    xr_at_ts = [_xr(fun, ref, x̄[k], ts[k], T) for k in 1:Nsim]
-    xr = reduce(hcat, xr_at_ts)
 
     # ---- Drift and diffusion (state x only, no filter) --------------------------
-    drift_fn(Z, k) = f_fun(fix_x(Z), u_at_ts[k], ts[k], xr_at_ts[k], par_array)
-    diff_fn(Z, k) = vec2mat(G_fun(fix_x(Z), u_at_ts[k], ts[k], xr_at_ts[k], par_array), nx, nw, i_nnzG)
+    drift_fn(Z, k) = f_fun(fix_x(Z), u_at_ts[k], ts[k], x̄[k], par_array)
+    diff_fn(Z, k) = vec2mat(G_fun(fix_x(Z), u_at_ts[k], ts[k], x̄[k], par_array), nx, nw, i_nnzG)
 
     # ---- Initial condition distribution -----------------------------------------
     xₙ₀ = Vector{Float64}(@view sol.x[1:nx, 1])
-    cₙ₀ = @view sol.p[:, 1]
-    Σ0 = vech2symm(cₙ₀)
-    F0 = _initial_factor(isnothing(ξ0) ? Σ0 : Σ0[1:ns, 1:ns])
+    draw = _initial_sampler(dim, xₙ₀, bounds.P0, traj.n, x0, x0_idx, ξ0)
 
     # ---- Native fixed-step SDE integration (thread-parallel, deterministic RNG) -
     method = _sde_method(sooc.discretization, force_discretization)
@@ -447,7 +448,7 @@ function simulate!(traj::Traj, sooc::Sooc;
 
     Threads.@threads for i in 1:traj.n
         rng = Random.Xoshiro(seeds[i])
-        x₀ = _draw_initial(rng, xₙ₀, F0, ξ0, i)
+        x₀ = draw(rng, i)
         z = Vector{Float64}(fix_x(x₀))
         z_next = similar(z)
         dW = Vector{Float64}(undef, nw)
@@ -480,8 +481,8 @@ function simulate!(traj::Traj, sooc::Sooc;
 
         for k in 1:Nsim
             xt = @view traj.xs[:, k, i]
-            xrt = @view xr[:, k]
-            rc = ℓ_fun(xt, u_at_ts[k], ts[k], xrt, par_array)
+            x̄t = x̄[k]
+            rc = ℓ_fun(xt, u_at_ts[k], ts[k], x̄t, par_array)
 
             if k > 1
                 if sooc.discretization == :euler
@@ -493,7 +494,7 @@ function simulate!(traj::Traj, sooc::Sooc;
                 end
             end
 
-            k == Nsim && (cost_i += ϕ_fun(xt, ts[k], xrt, par_array))
+            k == Nsim && (cost_i += ϕ_fun(xt, ts[k], x̄t, par_array))
 
             prev_rc = rc
         end
@@ -535,7 +536,7 @@ Results are written into `traj.xs` (nx × Nsim × 1), `traj.x̄` (nx × Nsim),
 cost approaches `deter.cost` up to the discretization error of the NLP.
 
 # Keyword arguments
-- `fix_bounds` : `true` clamps `x` to `[xmin, xmax]` and `u` to `[umin, umax]`
+- `fix_bounds` : `true` clamps `x` to `[xmin, xmax]` and `u` to `[u_min, u_max]`
                  (`:state` / `:control` for one of them).
 - `itp_type`   : control interpolation (`:cubicspline` or `:linear`).
 - `dt`         : output grid step (defaults to `T / (N - 1)`, rounded to T/n so
@@ -548,16 +549,16 @@ function simulate!(traj::Traj, det::Det;
     itp_type::Symbol=:cubicspline,
     dt::Union{Nothing,Float64}=nothing)
 
-    (; sol, fun, ocp) = det
+    (; sol, fun, data) = det
     (; f_fun, ℓ_fun, ϕ_fun) = fun
-    (; N, nx) = ocp.dim
-    (; ref, umin, umax, smin, smax, ξmin, ξmax) = ocp.set
+    (; N, nx) = data.dim
+    (; u_min, u_max, x_min, x_max) = data.bounds
     isnan(det.cost) && error("simulate!(traj, det): solve! the Det problem first.")
 
     T = sol.T
     ts, dt_sim = _sim_grid(T, N, dt)
     Nsim = length(ts)
-    par_array = get_par_array(ocp.par)
+    par_array = _at_time(get_par_array(data.par), T)
 
     ū_itp = if isnothing(sol.nlp)
         itp = create_interp(sol.t, sol.u; type=itp_type)
@@ -565,12 +566,12 @@ function simulate!(traj::Traj, det::Det;
     else
         sol.nlp.u
     end
-    xmin, xmax = vcat(smin, ξmin), vcat(smax, ξmax)
-    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, umin, umax) : identity
+    xmin, xmax = x_min, x_max
+    fix_u = _fix_control(fix_bounds) ? u -> clamp.(u, u_min, u_max) : identity
     fix_x = _fix_state(fix_bounds) ? x -> clamp.(x, xmin, xmax) : identity
     control_policy(t) = fix_u(ū_itp(t))
 
-    drift!(dx, x, _, t) = (dx .= f_fun(fix_x(x), control_policy(t), t, _xr(fun, ref, x, t, T), par_array))
+    drift!(dx, x, _, t) = (dx .= f_fun(fix_x(x), control_policy(t), t, x, par_array))
     ode = SciMLBase.solve(SciMLBase.ODEProblem(drift!, fix_x(sol.x[:, 1]), (0.0, ts[end])), ODER.Rodas5P();
         saveat=ts, reltol=1e-8, abstol=1e-10, _proj_dtmax(_fix_state(fix_bounds), dt_sim)...,
         callback=_fix_state(fix_bounds) ? _clamp_state_cb(1:nx, xmin, xmax) : nothing)
@@ -582,11 +583,11 @@ function simulate!(traj::Traj, det::Det;
 
     # Cost, with the quadrature rule of the NLP discretization
     us = reduce(hcat, [control_policy(t) for t in ts])
-    rc = [ℓ_fun(xs[:, k], us[:, k], ts[k], _xr(fun, ref, xs[:, k], ts[k], T), par_array) for k in 1:Nsim]
+    rc = [ℓ_fun(xs[:, k], us[:, k], ts[k], xs[:, k], par_array) for k in 1:Nsim]
     run = det.discretization == :euler ? dt_sim * sum(rc[1:end-1]) :
           det.discretization == :euler_implicit ? dt_sim * sum(rc[2:end]) :
           0.5dt_sim * sum(rc[1:end-1] .+ rc[2:end])
-    cost = run + ϕ_fun(xs[:, end], ts[end], _xr(fun, ref, xs[:, end], ts[end], T), par_array)
+    cost = run + ϕ_fun(xs[:, end], ts[end], xs[:, end], par_array)
 
     traj.t = ts
     traj.xs = reshape(xs, nx, Nsim, 1)
@@ -735,10 +736,33 @@ function _initial_factor(Σ)
     return E.vectors * Diagonal(sqrt.(max.(E.values, 0)))
 end
 
-function _draw_initial(rng, x0, F0, ξ0, i)
-    n = size(F0, 1)
-    x = F0 * randn(rng, n)
-    x .+= view(x0, 1:n)
-    isnothing(ξ0) && return x
-    return vcat(x, ξ0 isa Matrix ? view(ξ0, :, i) : ξ0)
+# Prescribed rows affect the true initial state only. The remaining rows
+# follow their marginal law, including exactly known (zero-variance) states.
+function _initial_sampler(dim, mean, P, n, values, idx, ξ0)
+    noise(rng, k) = isnothing(rng) ? randn(k) : randn(rng, k)
+    if ξ0 !== nothing
+        isnothing(values) && isnothing(idx) ||
+            throw(ArgumentError("Use either ξ0 or x0 with optional x0_idx"))
+        values, idx = ξ0, dim.idx_ξ
+    end
+    if values === nothing
+        isnothing(idx) || throw(ArgumentError("x0_idx requires x0"))
+        F = _initial_factor(P)
+        return (rng, i) -> mean + F * noise(rng, length(mean))
+    end
+    rows = isnothing(idx) ? eachindex(mean) : collect(idx)
+    !isempty(rows) && allunique(rows) && all(j -> j isa Integer && j in eachindex(mean), rows) ||
+        throw(ArgumentError("Initial state indices must be distinct and in 1:$(dim.nx)"))
+    k = length(rows)
+    _shape("initial samples", values, values isa AbstractVector ? (k,) : (k, n))
+    remaining = setdiff(eachindex(mean), rows)
+    factor = isempty(remaining) ? nothing : _initial_factor(P[remaining, remaining])
+    return function (rng, i)
+        x = copy(mean)
+        x[rows] .= values isa AbstractVector ? values : view(values, :, i)
+        if factor !== nothing
+            x[remaining] .+= factor * noise(rng, length(remaining))
+        end
+        return x
+    end
 end

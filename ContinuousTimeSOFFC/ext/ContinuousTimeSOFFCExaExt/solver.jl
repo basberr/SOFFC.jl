@@ -63,9 +63,9 @@ end
 
 # Iterative solves can update the cached engine without rebuilding a guess.
 function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autoscale=false)
-    prev = opts.iterative && !isnan(cfg.cost) && size(cfg.sol.x,2) == cfg.ocp.dim.N
+    prev = opts.iterative && !isnan(cfg.cost) && size(cfg.sol.x,2) == cfg.data.dim.N
     ini = prev ? cfg.sol : cfg.ini
-    prob = _exa_problem(kind, cfg.ocp, cfg.fun, cfg.problem_name;
+    prob = _exa_problem(kind, cfg.data, cfg.fun, cfg.problem_name;
         x0_fill=ini.x[:,1],
         (kind === :soffc ? (; b.formulation, b.noise_order, b.cross_terms) : (;))...)
     chance = kind === :soffc && _exa_chance(b)

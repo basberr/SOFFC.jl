@@ -3,6 +3,7 @@ using Random  # Autoscale_Invariance: fixed-seed perturbation
 
 using LinearAlgebra
 using DiscreteTimeSOFFC
+import DiscreteTimeSOFFC: ProblemData, build_funcs
 using JuMP
 
 # Keep any saved warm-start files (save_inifile=true) out of test/
@@ -12,9 +13,9 @@ include("test_problem.jl")
 
 const problem_name = "toy_problem_discrete"
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; σ) = ocp.par
-    (; nx, nw) = ocp.dim
+function dynamics(s, u, t, p)
+    (; σ) = p
+    nx, nw = length(s), 1
     f = zeros(typeof(t), nx)
     f[1] = u[1] - u[2] * s[1] + s[1]
     G = zeros(typeof(t), nx, nw)
@@ -22,17 +23,13 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
     return f, G
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = x' * Q * x + u' * R * u
-    ϕ = x' * Qf * x
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    return sum(abs2, x) + sum(abs2, u), sum(abs2, x)
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    (; ny, nn) = ocp.dim
+function outputs(s, t, p)
+    (; η) = p
+    ny = nn = 1
     g = zeros(typeof(t), ny)
     g[1] = s[1]
     H = zeros(typeof(t), ny, nn)
@@ -49,21 +46,21 @@ par = (σ=1.0,
 println("------------- first series of tests -----------------")
 @testset "ToyProblem" begin
 
-    dim = Dimensions(N=501, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
-    set = Settings(dim; umin=[-10, 0], umax=[10, 10], Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)), symb=(:T,)) # Q = diagm(ones(dim.nx))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dynamics, costs, outputs, ocp)
-    sooc = build_sooc(ocp, fun; problem_name=problem_name)
+    dim = Dimensions(N=501, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
+    set = (; u_min=[-10, 0], u_max=[10, 10], symb=(:T,)) #
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(dynamics, costs, outputs, data)
+    sooc = build_sooc(data, fun; problem_name=problem_name)
     @time solve!(sooc; print_iter=false, save_inifile=true)
     last_cost = sooc.cost
 
     # Test with hessian approx
-    sooc = build_sooc(ocp, fun; problem_name=problem_name)
+    sooc = build_sooc(data, fun; problem_name=problem_name)
     solve!(sooc; print_iter=false, hessian_approx=true)
     @test sooc.cost ≈ last_cost atol = 1e-2
 
     # Test with uno
-    sooc = build_sooc(ocp, fun; problem_name=problem_name)
+    sooc = build_sooc(data, fun; problem_name=problem_name)
     solve!(sooc, JuMPBackend(optim=:uno); print_iter=false)
     @test sooc.cost ≈ last_cost atol = 1e-2
 
@@ -73,7 +70,7 @@ println("------------- first series of tests -----------------")
     @test isfinite(lqg.cost)
 
     # Test soffc - with bi-level approx
-    soffc = build_soffc(ocp, fun; problem_name=problem_name)
+    soffc = build_soffc(data, fun; problem_name=problem_name)
     @time solve!(soffc; bilevel_approx=true, print_iter=false, save_inifile=true)
     last_cost = soffc.cost
     @test 0 <= soffc.λ <= 1
@@ -94,7 +91,7 @@ println("------------- first series of tests -----------------")
     @test soffc.cost ≈ last_cost atol = 1e-2
 
     # Rebuild and re-test (verify results are stable across builds)
-    soffc = build_soffc(ocp, fun; problem_name=problem_name)
+    soffc = build_soffc(data, fun; problem_name=problem_name)
     @time solve!(soffc, JuMPBackend(optim=:madnlp); chol=true, print_iter=false)
     @test soffc.cost ≈ last_cost atol = 1e-2
 
@@ -102,7 +99,7 @@ println("------------- first series of tests -----------------")
     @test soffc.cost ≈ last_cost atol = 1e-2
 
     # Recommended guess: LQG completion of the deterministic solution
-    det = build_det(ocp, fun; problem_name=problem_name)
+    det = build_det(data, fun; problem_name=problem_name)
     @time solve!(det; print_iter=false)
     @test det.cost < soffc.cost          # no covariance terms in the deterministic cost
     # noise-free replay of the deterministic plan: the NLP's own step
@@ -111,12 +108,12 @@ println("------------- first series of tests -----------------")
     @test cost_std == 0.0 && traj_det.n == 1
     @test cost_sim ≈ det.cost rtol = 1e-6
     @test traj_det.x̄ ≈ det.sol.x atol = 1e-8
-    soffc = build_soffc(ocp, fun; problem_name=problem_name)
+    soffc = build_soffc(data, fun; problem_name=problem_name)
     build_iniguess(soffc, det.sol)
     @time solve!(soffc; print_iter=false)
     @test soffc.cost ≈ last_cost atol = 1e-2
     # init = a SOFFC solution: x, u and its P⁻, S reloaded (gains from the LQG solve)
-    soffc2 = build_soffc(ocp, fun; problem_name=problem_name)
+    soffc2 = build_soffc(data, fun; problem_name=problem_name)
     build_iniguess(soffc2, soffc.sol)
     @test soffc2.ini.p ≈ soffc.sol.p && soffc2.ini.s ≈ soffc.sol.s
     solve!(soffc2; init=soffc.sol, warm_start=true, print_iter=false)
@@ -129,8 +126,8 @@ println("------------- Cartpole: oracle vs tracing, with/without mass matrix ---
 const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
-function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
+function dyn_cp_explicit(s, u, t, p)
+    (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
     f = [q̇;
@@ -145,8 +142,8 @@ function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
 end
 
 # Mass-matrix cartpole dynamics — M(x)(x_{k+1}−x_k) = f_rhs·dt + G_rhs·√dt·w
-function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
+function dyn_cp_mm(s, u, t, p)
+    (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
     f = [q̇;
@@ -164,59 +161,55 @@ function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     return f, G, M
 end
 
-function costs_cp(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = u' * R * u + (x - xᵣ)' * Q * (x - xᵣ)
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
-    return ℓ, ϕ
+function costs_cp(x, u, t, p)
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
-function outputs_cp(s, t, ξ; ocp)
-    (; η) = ocp.par
+function outputs_cp(s, t, p)
+    (; η) = p
     return s[1:2], η * [1.0 0.0; 0.0 1.0]
 end
 
 @testset "Cartpole_OraclePath" begin
-    dim_cp = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_cp = Settings(dim_cp;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_cp = Ocp(dim_cp, par_cp, set_cp)
+    dim_cp = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_cp = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_cp = ProblemData(dim_cp, par_cp; set_cp...)
 
     # ── With mass matrix first: auto-override to :oracle ─────────────────
-    fun_mm = build_funcs(dyn_cp_mm, costs_cp, outputs_cp, ocp_cp)
+    fun_mm = build_funcs(dyn_cp_mm, costs_cp, outputs_cp, data_cp)
     @test fun_mm.has_massmatrix
 
-    sooc_mm = build_sooc(ocp_cp, fun_mm;
+    sooc_mm = build_sooc(data_cp, fun_mm;
         problem_name="cartpole_dt_mm_test")
     @test sooc_mm.helper_path == :oracle
     solve!(sooc_mm; init=0.0, chol=false, print_iter=false)
     cost_mm = sooc_mm.cost
 
     # Det on the oracle path (mass matrix) vs tracing (explicit dynamics)
-    det_mm = build_det(ocp_cp, fun_mm; problem_name="cartpole_dt_mm_test")
+    det_mm = build_det(data_cp, fun_mm; problem_name="cartpole_dt_mm_test")
     solve!(det_mm; init=0.0, print_iter=false)
 
     # ── Without mass matrix: :tracing vs :oracle ──────────────────────────
-    fun_ex = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_cp)
+    fun_ex = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_cp)
     @test !fun_ex.has_massmatrix
 
-    sooc_tr = build_sooc(ocp_cp, fun_ex; problem_name="cartpole_dt_test")
+    sooc_tr = build_sooc(data_cp, fun_ex; problem_name="cartpole_dt_test")
     @test sooc_tr.helper_path == :tracing
     solve!(sooc_tr; init=0.0, chol=false, print_iter=false)
     cost_explicit_tracing = sooc_tr.cost
 
-    sooc_or = build_sooc(ocp_cp, fun_ex; problem_name="cartpole_dt_test")
+    sooc_or = build_sooc(data_cp, fun_ex; problem_name="cartpole_dt_test")
     solve!(sooc_or, JuMPBackend(helper_path=:oracle); init=0.0, chol=false, print_iter=false)
     @test sooc_or.helper_path == :oracle
     cost_explicit_oracle = sooc_or.cost
     @test cost_explicit_oracle ≈ cost_explicit_tracing atol = 1e-3
 
-    det_tr = build_det(ocp_cp, fun_ex; problem_name="cartpole_dt_test")
+    det_tr = build_det(data_cp, fun_ex; problem_name="cartpole_dt_test")
     solve!(det_tr; init=0.0, print_iter=false)
     # from u = 0 the swing-up direction is arbitrary: compare from the same point
     solve!(det_mm; init=det_tr.sol, print_iter=false)
@@ -224,7 +217,7 @@ end
 
     # Det :oracle carries no A/G helpers; warm-started from the :tracing
     # solution (from u = 0 the swing-up direction is arbitrary)
-    det_or = build_det(ocp_cp, fun_ex, JuMPBackend(helper_path=:oracle); problem_name="cartpole_dt_test")
+    det_or = build_det(data_cp, fun_ex, JuMPBackend(helper_path=:oracle); problem_name="cartpole_dt_test")
     solve!(det_or; init=det_tr.sol, print_iter=false)
     @test !haskey(det_or.mod, :a) && !haskey(det_or.mod, :g)
     @test det_or.cost ≈ det_tr.cost rtol = 1e-6
@@ -234,9 +227,9 @@ end
     # Both oracle paths should find the same optimum (same problem, different NLP encoding)
     @test cost_mm ≈ cost_explicit_oracle atol = 1e-2
 
-    # A later Funcs on the same Ocp (semi-implicit: denser A) must not change the NLP of the
-    # earlier one: the helper sizes come from each Funcs, nothing is stored on the shared Ocp
-    fun_si = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_cp; semi_implicit=true)
+    # A later Funcs on the same ProblemData (semi-implicit: denser A) must not change the NLP of the
+    # earlier one: the helper sizes come from each Funcs, nothing is stored on the shared ProblemData
+    fun_si = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_cp; semi_implicit=true)
     @test length(fun_si.i_nnzA) != length(fun_ex.i_nnzA)
     solve!(sooc_or, JuMPBackend(helper_path=:oracle); init=0.0, chol=false, print_iter=false)
     @test size(sooc_or.mod[:a], 1) == length(fun_ex.i_nnzA)
@@ -246,11 +239,11 @@ end
 println("------------- Second series of tests -----------------")
 @testset "ToyProblem2" begin
 
-    dim = Dimensions(N=101, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
-    set = Settings(dim; umin=[-10, 0], umax=[10, 10], smin=[-10], smax=[10], Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)), symb=(:T,)) # Q = diagm(ones(dim.nx))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dynamics, costs, outputs, ocp)
-    soffc = build_soffc(ocp, fun, JuMPBackend(; chance_bounds=true); problem_name=problem_name)
+    dim = Dimensions(N=101, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
+    set = (; u_min=[-10, 0], u_max=[10, 10], x_min=[-10], x_max=[10], symb=(:T,)) #
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(dynamics, costs, outputs, data)
+    soffc = build_soffc(data, fun, JuMPBackend(; chance_bounds=true); problem_name=problem_name)
     traj = Traj(soffc; n=10)
 
     reset_model!(soffc)
@@ -286,26 +279,24 @@ println("------------- Sensory delays: augmented initial covariance ------------
 
 const par_delay = (σ=0.1, η=0.1, T=0.1, α=0.1)
 
-function dyn_delay(s, u, t, ξ, xᵣ; ocp)
-    (; σ) = ocp.par
-    (; nx, nw) = ocp.dim
+function dyn_delay(s, u, t, p)
+    (; σ) = p
+    nx, nw = length(s), 1
     f = zeros(typeof(t), nx)
-    f[1] = u[1] - u[2] * s[1] + s[1] + (1.0 + ξ[1]) * s[1]
+    f[1] = u[1] - u[2] * s[1] + s[1] + (1.0 + s[2]) * s[1]
     f[2] = 0.0
     G = zeros(typeof(t), nx, nw)
     G[1, 1] = σ
     return f, G
 end
 
-function costs_delay(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    return x' * Q * x + u' * R * u, x' * Qf * x
+function costs_delay(x, u, t, p)
+    return 100x[1]^2 + sum(abs2, u), 100x[1]^2
 end
 
-function outputs_delay(s, t, ξ; ocp)
-    (; η) = ocp.par
-    (; ny, nn) = ocp.dim
+function outputs_delay(s, t, p)
+    (; η) = p
+    ny = nn = 1
     g = zeros(typeof(t), ny)
     g[1] = s[1]
     H = zeros(typeof(t), ny, nn)
@@ -318,14 +309,12 @@ end
 # SOFFC model requires par.δ = 0).
 function build_delay_soffc(δval)
     par = merge(par_delay, (δ=δval,))
-    dim = Dimensions(N=51, ns=1, nξ=1, nu=2, ny=1, nw=1)
-    set = Settings(dim; umin=[-5, 0], umax=[5, 3.0], smin=[0.0], smax=[1.0], s0=[0.5],
-        Q=1e2 * diagm([1.0]), Qf=1e2 * diagm([1.0]), r=1.0,
-        R=diagm(ones(dim.nu)), symb=(:T,),
-        μ=(p) -> [0.0], Σ=(p) -> [p.α;;], P0=1e-3 * diagm([1.0]))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dyn_delay, costs_delay, outputs_delay, ocp)
-    return build_soffc(ocp, fun, JuMPBackend(optim=:madnlp, helper_path=:oracle); problem_name="delay_regression")
+    dim = Dimensions(N=51, nx=2, nξ=1, nu=2, ny=1, nw=1)
+    set = (; u_min=[-5, 0], u_max=[5, 3.0], x_min=[0.0, -Inf], x_max=[1.0, Inf],
+        x0=[0.5, 0.0], symb=(:T,), P0=p -> diagm([1e-3, p.α]))
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(dyn_delay, costs_delay, outputs_delay, data)
+    return build_soffc(data, fun, JuMPBackend(optim=:madnlp, helper_path=:oracle); problem_name="delay_regression")
 end
 
 @testset "DelayAugmentedCovariance" begin
@@ -333,7 +322,7 @@ end
 
     @testset "δ = 0 leaves P̃0 untouched" begin
         s = build_delay_soffc(0.0)
-        u = build_sooc(s.ocp, s.fun, s.backend; problem_name="delay_regression")
+        u = build_sooc(s.data, s.fun, s.backend; problem_name="delay_regression")
         solve!(u; print_iter=false)
         lqg = build_lqg(u)
         @test size(lqg.P0) == (nx, nx)
@@ -342,7 +331,7 @@ end
 
     @testset "δ > 0: P̃0 is fully correlated, every block equal to P0lqg" begin
         s = build_delay_soffc(0.02)          # dt = 0.1/50 = 0.002 → δ = 10 steps
-        u = build_sooc(s.ocp, s.fun, s.backend; problem_name="delay_regression")
+        u = build_sooc(s.data, s.fun, s.backend; problem_name="delay_regression")
         solve!(u; print_iter=false)
         lqg = build_lqg(u)
 
@@ -371,20 +360,20 @@ end
     @testset "δ > 0: C, H linearised at the delayed state x_{i-δ}" begin
         # Nonlinear g and state-dependent H: C̃ multiplies the most-delayed slot, so
         # its Jacobian must be taken there (as simulate! evaluates g, H), not at x_i.
-        function outputs_nl(s, t, ξ; ocp)
-            (; η) = ocp.par
+        function outputs_nl(s, t, p)
+            (; η) = p
             g = [s[1]^2]
             H = fill(η * (1 + s[1]), 1, 1)
             return g, H
         end
         s0 = build_delay_soffc(0.02)
-        fun = build_funcs(dyn_delay, costs_delay, outputs_nl, s0.ocp)
-        N, η = s0.ocp.dim.N, par_delay.η
+        fun = build_funcs(dyn_delay, costs_delay, outputs_nl, s0.data)
+        N, η = s0.data.dim.N, par_delay.η
         t = collect(range(0.0, par_delay.T, length=N))
         x = vcat(collect(range(0.1, 1.0, length=N))', zeros(1, N))
         u = zeros(2, N)
-        lqg = build_lqg(s0.ocp, fun, x, u, t; δ=0.02)    # 10 steps
-        lqg0 = build_lqg(s0.ocp, fun, x, u, t; δ=0.0)    # no delay: at the current state
+        lqg = build_lqg(s0.data, fun, x, u, t; δ=0.02)    # 10 steps
+        lqg0 = build_lqg(s0.data, fun, x, u, t; δ=0.0)    # no delay: at the current state
         δs = 10
         iδ(i) = max(1, i - δs)
         # (C, H carry the discrete-time dt, √dt scalings: compare shapes, not raw values)
@@ -482,20 +471,19 @@ end
 @testset "Autoscale_ModelStructure" begin
     # Reuses the cartpole fixtures (par_cp, dyn_cp_explicit, costs_cp, outputs_cp)
     # from the Cartpole_OraclePath testset above. P0 = 1e-4·I and
-    # Qf = diagm([0.0, 6.0, 0.3, 0.3]) exercise both a non-trivial scale and the
+    # exercise both a non-trivial scale and the
     # degenerate (zero-diagonal) rule on a real problem.
-    dim_as = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_as = Settings(dim_as;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_as = Ocp(dim_as, par_cp, set_as)
-    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_as)
+    dim_as = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_as = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_as = ProblemData(dim_as, par_cp; set_as...)
+    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_as)
 
     # ---- Identity at autoscale=false: bit-identical to no scaling at all ----
-    soffc_off = build_soffc(ocp_as, fun_as; problem_name="autoscale_off")
+    soffc_off = build_soffc(data_as, fun_as; problem_name="autoscale_off")
     build_iniguess(soffc_off, 0.0)
     DiscreteTimeSOFFC.build_jump_model(soffc_off; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=false,
         helper_path=soffc_off.helper_path, autoscale=false)
@@ -507,7 +495,7 @@ end
     # ---- Structure unchanged by autoscale (same variables/constraints) ----
     # Structural only (no solve): `true` scales BOTH blocks, so this is where
     # the exactness / "feature fired" claims are checked for both at once.
-    soffc_true = build_soffc(ocp_as, fun_as; problem_name="autoscale_true")
+    soffc_true = build_soffc(data_as, fun_as; problem_name="autoscale_true")
     build_iniguess(soffc_true, 0.0)
     DiscreteTimeSOFFC.build_jump_model(soffc_true; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=false,
         helper_path=soffc_true.helper_path, autoscale=true)
@@ -530,7 +518,7 @@ end
     # the scale reference now the max of the boundary value and the envelope
     # of the LQG-derived guess (`ini.p`/`ini.s`, see `_envelope_diag`), `true`
     # converges cleanly at a normal iteration budget, same as `false`.
-    soffc_rt = build_soffc(ocp_as, fun_as; problem_name="autoscale_roundtrip")
+    soffc_rt = build_soffc(data_as, fun_as; problem_name="autoscale_roundtrip")
     solve!(soffc_rt, JuMPBackend(optim=:madnlp); init=0.0, chol=false, autoscale=true,
         print_iter=false, max_iter=2000)
     @test JuMP.is_solved_and_feasible(soffc_rt.mod)
@@ -571,18 +559,17 @@ end
 @testset "Autoscale_SelectiveTargets" begin
     # :P and :S in isolation — structural only (no solve, so no dependence on
     # this particular problem's interior-point convergence path).
-    dim_as = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_as = Settings(dim_as;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_as = Ocp(dim_as, par_cp, set_as)
-    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_as)
+    dim_as = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_as = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_as = ProblemData(dim_as, par_cp; set_as...)
+    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_as)
 
     for (asc, p_scaled, s_scaled) in ((:P, true, false), (:S, false, true))
-        soffc = build_soffc(ocp_as, fun_as; problem_name="autoscale_$(asc)")
+        soffc = build_soffc(data_as, fun_as; problem_name="autoscale_$(asc)")
         build_iniguess(soffc, 0.0)
         DiscreteTimeSOFFC.build_jump_model(soffc; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=false,
             helper_path=soffc.helper_path, autoscale=asc)
@@ -671,22 +658,21 @@ end
     # point, the scaled and unscaled models must agree BITWISE on the objective,
     # and on every constraint residual up to an exact power-of-two row factor. No
     # solve — see the note above the `_as_*` helpers for why a solve cannot decide this.
-    dim_as = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_as = Settings(dim_as;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_as = Ocp(dim_as, par_cp, set_as)
-    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_as)
+    dim_as = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_as = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_as = ProblemData(dim_as, par_cp; set_as...)
+    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_as)
 
     for chol in (false, true), amp in (0.0, 0.3)
-        off = build_soffc(ocp_as, fun_as; problem_name="autoscale_inv_off")
+        off = build_soffc(data_as, fun_as; problem_name="autoscale_inv_off")
         build_iniguess(off, 0.0)
         DiscreteTimeSOFFC.build_jump_model(off; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=chol,
             helper_path=off.helper_path, autoscale=false)
-        on = build_soffc(ocp_as, fun_as; problem_name="autoscale_inv_on")
+        on = build_soffc(data_as, fun_as; problem_name="autoscale_inv_on")
         build_iniguess(on, 0.0)
         DiscreteTimeSOFFC.build_jump_model(on; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=chol,
             helper_path=on.helper_path, autoscale=true)
@@ -730,22 +716,21 @@ end
     # the P₀ pin divided by the same (outer) scale, so that each residual is relative to
     # the size of its entry. At one physical point: the objective is bitwise identical,
     # and every constraint residual is identical or divided by an exact power of two.
-    dim_as = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_as = Settings(dim_as;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_as = Ocp(dim_as, par_cp, set_as)
-    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_as)
+    dim_as = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_as = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_as = ProblemData(dim_as, par_cp; set_as...)
+    fun_as = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_as)
 
     for chol in (false, true), amp in (0.0, 0.3)
-        off = build_sooc(ocp_as, fun_as; problem_name="autoscale_sooc_off")
+        off = build_sooc(data_as, fun_as; problem_name="autoscale_sooc_off")
         build_iniguess(off, 0.0)
         DiscreteTimeSOFFC.build_jump_model(off; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=chol,
             helper_path=off.helper_path, autoscale=false)
-        on = build_sooc(ocp_as, fun_as; problem_name="autoscale_sooc_on")
+        on = build_sooc(data_as, fun_as; problem_name="autoscale_sooc_on")
         build_iniguess(on, 0.0)
         DiscreteTimeSOFFC.build_jump_model(on; opts=DiscreteTimeSOFFC.SolveOptions(), backend=JuMPBackend(), chol=chol,
             helper_path=on.helper_path, autoscale=true)
@@ -784,7 +769,7 @@ end
 
     # Round trip on a solve: the extracted solution is the PHYSICAL P, and the pin holds, to
     # the solver tolerance (default 1e-6) in the scaled units of its rows (non-chol: scale_p)
-    us = build_sooc(ocp_as, fun_as; problem_name="autoscale_sooc_rt")
+    us = build_sooc(data_as, fun_as; problem_name="autoscale_sooc_rt")
     solve!(us, JuMPBackend(optim=:madnlp); init=0.0, autoscale=true, print_iter=false, max_iter=2000)
     @test JuMP.is_solved_and_feasible(us.mod)
     for j in axes(us.sol.p, 2)
@@ -807,22 +792,22 @@ println("------------- Semi-implicit (symplectic) Euler step for position states
     # from f_fun exactly. Explicit Euler: det A = 1 - b dt/m + k dt²/m (the stiffness acts as a
     # damping -k dt); semi-implicit: det A = 1 - b dt/m, as the exact flow e^{-b dt/m} to first order.
     par_os = (m=2.0, k=50.0, b=0.4)
-    function dyn_os(s, u, t, ξ, xᵣ; ocp)
-        (; m, k, b) = ocp.par
+    function dyn_os(s, u, t, p)
+        (; m, k, b) = p
         q, v = s[1], s[2]
         return [v; (-k * q - b * v + u[1]) / m], [0.0; 1.0;;]
     end
-    costs_os(s, u, t, ξ, xᵣ; ocp) = (s' * s + u' * u, 0.0)
-    dim_os = Dimensions(N=11, ns=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
-    set_os = Settings(dim_os; umin=[-1.0], umax=[1.0], smin=[-1.0, -1.0], smax=[1.0, 1.0],
-        Q=zeros(2, 2), Qf=zeros(2, 2), R=[1.0;;], s0=zeros(2), P0=1e-4 * diagm(ones(2)),
-        T=1.0, ref=(t, T) -> zeros(2))
-    ocp_os = Ocp(dim_os, par_os, set_os)
-    pa_os = DiscreteTimeSOFFC.get_par_array(ocp_os.par)
+    costs_os(s, u, t, p) = (s' * s + u' * u, 0.0)
+    dim_os = Dimensions(N=11, nx=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    set_os = (; u_min=[-1.0], u_max=[1.0], x_min=[-1.0, -1.0], x_max=[1.0, 1.0],
+        x0=zeros(2), P0=1e-4 * diagm(ones(2)),
+        T=1.0)
+    data_os = ProblemData(dim_os, par_os; set_os...)
+    pa_os = DiscreteTimeSOFFC.get_par_array(data_os.par)
     (; m, k, b) = par_os
     dt = 0.1
     for (semi, detA) in ((false, 1 - b * dt / m + k * dt^2 / m), (true, 1 - b * dt / m))
-        fun = build_funcs(dyn_os, costs_os, ocp_os; semi_implicit=semi)
+        fun = build_funcs(dyn_os, costs_os, data_os; semi_implicit=semi)
         f(xx) = fun.f_fun(xx, [0.0], 0.0, zeros(2), dt, pa_os)
         A = hcat(f([1.0, 0.0]) - f([0.0, 0.0]), f([0.0, 1.0]) - f([0.0, 0.0]))
         @test det(A) ≈ detA rtol = 1e-12
@@ -831,17 +816,16 @@ println("------------- Semi-implicit (symplectic) Euler step for position states
 
     # Cartpole (s = [q, θ, q̇, θ̇]): positions 1, 2 take the stepped velocities 3, 4; the velocity
     # rows are unchanged
-    dim_si = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-    set_si = Settings(dim_si;
-        umin=[-50.0], umax=[50.0],
-        smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-        Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-        s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-        T=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-    ocp_si = Ocp(dim_si, par_cp, set_si)
-    pa_si = DiscreteTimeSOFFC.get_par_array(ocp_si.par)
-    fun_ex = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_si)
-    fun_si = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, ocp_si; semi_implicit=true)
+    dim_si = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+    set_si = (;
+        u_min=[-50.0], u_max=[50.0],
+        x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+        T=3.0)
+    data_si = ProblemData(dim_si, par_cp; set_si...)
+    pa_si = DiscreteTimeSOFFC.get_par_array(data_si.par)
+    fun_ex = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_si)
+    fun_si = build_funcs(dyn_cp_explicit, costs_cp, outputs_cp, data_si; semi_implicit=true)
     xx, uu, dt_si = [0.1, 0.2, 0.3, 0.4], [0.5], 3.0 / 100
     f_ex = fun_ex.f_fun(xx, uu, 0.0, [0.0, π, 0.0, 0.0], dt_si, pa_si)
     f_si = fun_si.f_fun(xx, uu, 0.0, [0.0, π, 0.0, 0.0], dt_si, pa_si)
@@ -857,17 +841,17 @@ println("------------- filter_exact: exact noise gain of the filter rows -------
     # P⁺ = Φ²P + G² is g²γ/2 exactly, for any dt. Euler: Φ = 1 - dt/γ, G = g√dt, so that
     # G²/(1 - Φ²) = (g²γ/2)/(1 - dt/(2γ)).
     par_ou = (γ=0.075, g=0.3)
-    dyn_ou(s, u, t, ξ, xᵣ; ocp) = ([(u[1] - s[1]) / ocp.par.γ], [ocp.par.g;;])
-    costs_ou(s, u, t, ξ, xᵣ; ocp) = (s' * s + u' * u, 0.0)
-    dim_ou = Dimensions(N=11, ns=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
-    set_ou = Settings(dim_ou; umin=[-1.0], umax=[1.0], smin=[-1.0], smax=[1.0],
-        Q=zeros(1, 1), Qf=zeros(1, 1), R=[1.0;;], s0=zeros(1), P0=1e-4 * ones(1, 1),
-        T=0.5, ref=(t, T) -> zeros(1))
-    ocp_ou = Ocp(dim_ou, par_ou, set_ou)
-    pa_ou = DiscreteTimeSOFFC.get_par_array(ocp_ou.par)
+    dyn_ou(s, u, t, p) = ([(u[1] - s[1]) / p.γ], [p.g;;])
+    costs_ou(s, u, t, p) = (s' * s + u' * u, 0.0)
+    dim_ou = Dimensions(N=11, nx=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    set_ou = (; u_min=[-1.0], u_max=[1.0], x_min=[-1.0], x_max=[1.0],
+        x0=zeros(1), P0=1e-4 * ones(1, 1),
+        T=0.5)
+    data_ou = ProblemData(dim_ou, par_ou; set_ou...)
+    pa_ou = DiscreteTimeSOFFC.get_par_array(data_ou.par)
     (; γ, g) = par_ou
-    fun_fe = build_funcs(dyn_ou, costs_ou, ocp_ou; filter_exact=true)
-    fun_eu = build_funcs(dyn_ou, costs_ou, ocp_ou)
+    fun_fe = build_funcs(dyn_ou, costs_ou, data_ou; filter_exact=true)
+    fun_eu = build_funcs(dyn_ou, costs_ou, data_ou)
     step(fun, x, dt) = fun.f_fun([x], [0.0], 0.0, zeros(1), dt, pa_ou)[1]
     gain(fun, dt) = fun.G_fun([0.0], [0.0], 0.0, zeros(1), dt, pa_ou)[1]
     for dt in (0.005, 0.05)
@@ -882,16 +866,16 @@ println("------------- filter_exact: exact noise gain of the filter rows -------
 end
 
 @testset "FilterExactLiveRate" begin
-    dim = Dimensions(N=5, ns=1, nu=1, nw=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([ocp.par.rate*s[1] + u[1]], [0.2;;])
-    cost(s, u, t, ξ, xr; ocp) = (u[1]^2, s[1]^2)
-    ocp = Ocp(dim, (T=1.0, rate=0.0), Settings(dim; s0=[1.0]))
-    fun = build_funcs(dyn, cost, ocp; filter_exact=true)
-    det = build_det(ocp, fun)
+    dim = Dimensions(N=5, nx=1, nu=1, nw=1)
+    dyn(s, u, t, p) = ([p.rate*s[1] + u[1]], [0.2;;])
+    cost(s, u, t, p) = (u[1]^2, s[1]^2)
+    data = ProblemData(dim, (T=1.0, rate=0.0); x0=[1.0])
+    fun = build_funcs(dyn, cost, data; filter_exact=true)
+    det = build_det(data, fun)
     dt = 0.25
     for rate in (-1.0, -1e-12, 0.0, 1e-12)
         set_par!(det; rate)
-        p = DiscreteTimeSOFFC.get_par_array(ocp.par)
+        p = DiscreteTimeSOFFC.get_par_array(data.par)
         exprel(z) = iszero(z) ? 1.0 : expm1(z)/z
         @test only(fun.f_fun([1.0], [2.0], 0.0, [0.0], dt, p)) ≈ 1 + (rate + 2)*dt*exprel(rate*dt)
         @test only(fun.G_fun([1.0], [2.0], 0.0, [0.0], dt, p)) ≈ 0.2sqrt(dt*exprel(2rate*dt))
@@ -901,16 +885,22 @@ end
     @test is_solved(det)
 end
 
-@testset "SimulationHorizonGuard" begin
-    dim = Dimensions(N=5, ns=1, nu=1, nw=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
-    cost(s, u, t, ξ, xr; ocp) = (u[1]^2, s[1]^2)
-    ocp = Ocp(dim, (T=1.0,), Settings(dim; s0=[1.0]))
-    det = build_det(ocp, build_funcs(dyn, cost, ocp))
+@testset "Saved solution horizon" begin
+    dim = Dimensions(N=5, nx=1, nu=1, nw=1)
+    dyn(s, u, t, p) = ([u[1]], [0.2;;])
+    cost(s, u, t, p) = (u[1]^2, s[1]^2)
+    data = ProblemData(dim, (T=1.0,); x0=[1.0])
+    det = build_det(data, build_funcs(dyn, cost, data))
     solve!(det; init=0.0, print_iter=false)
     @test is_solved(det)
+    previous = det.cost
     set_par!(det; T=2.0)
-    @test_throws ArgumentError simulate!(Traj(det), det)
+    traj = Traj(det)
+    simulate!(traj, det)
+    @test traj.t[end] == 1.0
+    @test traj.xs[:, :, 1] ≈ det.sol.x atol=1e-6
+    compute_cost!(det)
+    @test det.cost ≈ previous
     solve!(det; init=0.0, print_iter=false)
     traj = Traj(det)
     simulate!(traj, det)
@@ -923,19 +913,19 @@ end
     # rate, but the drift of the position row q̇ = v) and a filter ė = (u - e)/γ. Only the
     # filter row gets the exponential step and noise gain; the velocity keeps the Euler step.
     par_fv = (m=2.0, k=50.0, b=0.4, γ=0.075, σv=0.2, σe=0.3)
-    function dyn_fv(s, u, t, ξ, xᵣ; ocp)
-        (; m, k, b, γ, σv, σe) = ocp.par
+    function dyn_fv(s, u, t, p)
+        (; m, k, b, γ, σv, σe) = p
         q, v, e = s[1], s[2], s[3]
         f = [v; (e - k * q - b * v) / m; (u[1] - e) / γ]
         G = [0.0 0.0; σv 0.0; 0.0 σe]
         return f, G
     end
-    costs_fv(s, u, t, ξ, xᵣ; ocp) = (s' * s + u' * u, 0.0)
-    dim_fv = Dimensions(N=11, ns=3, nξ=0, nu=1, nw=2)
-    ocp_fv = Ocp(dim_fv, par_fv, Settings(dim_fv; s0=zeros(3), T=1.0))
-    pa_fv = DiscreteTimeSOFFC.get_par_array(ocp_fv.par)
-    fun_fe = build_funcs(dyn_fv, costs_fv, ocp_fv; filter_exact=true)
-    fun_eu = build_funcs(dyn_fv, costs_fv, ocp_fv)
+    costs_fv(s, u, t, p) = (s' * s + u' * u, 0.0)
+    dim_fv = Dimensions(N=11, nx=3, nξ=0, nu=1, nw=2)
+    data_fv = ProblemData(dim_fv, par_fv; x0=zeros(3), T=1.0)
+    pa_fv = DiscreteTimeSOFFC.get_par_array(data_fv.par)
+    fun_fe = build_funcs(dyn_fv, costs_fv, data_fv; filter_exact=true)
+    fun_eu = build_funcs(dyn_fv, costs_fv, data_fv)
     (; γ, σv, σe) = par_fv
     xx, uu, dt = [0.1, 0.2, 0.3], [0.5], 0.05
     f_fe = fun_fe.f_fun(xx, uu, 0.0, zeros(3), dt, pa_fv)

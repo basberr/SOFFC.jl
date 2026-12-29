@@ -17,7 +17,7 @@ function create_params()
 
         # Duration and timestep
         T=1.0,
-        Tr=1.5, # duration of the reference movement (asymmetric minimum jerk a = 2.5, b = 9, see settings.jl)
+        Tr=1.5, # duration of the reference movement (asymmetric minimum jerk a = 2.5, b = 9, see wrist_target in dynamics.jl)
         thold=0.68, # centre of the smooth end-accuracy ramp on θ − θᵣ
         hsmooth=0.01, # width of that ramp (tanh time constant)
 

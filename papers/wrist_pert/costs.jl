@@ -1,24 +1,20 @@
-#############################################
-###         Cost functions                ###
-#############################################
+# Track the same wrist movement that sets the muscle equilibrium in dynamics.
+function costs(x, u, t, p)
+    (; thold, hsmooth) = p
+    θᵣ, θ̇ᵣ = wrist_target(t, p)
+    xᵣ = [θᵣ, θ̇ᵣ]
+    Δx = x[1:2] - xᵣ
 
-function costs(s, u, t, ξ, xᵣ; ocp)
+    Q = Diagonal([250.0, 10.0])
+    Qhold = Diagonal([10000.0, 0.0])
+    R = I
 
-    (; set, par) = ocp
-    (; Q, Qf, R) = set
+    # Increase accuracy smoothly around thold. The angle reference continues
+    # to move during the hold, so the wrist can follow the tail of the reach.
+    whold = 0.5 * (1 + tanh((t - thold) / hsmooth))
 
-    x = vcat(s, ξ)
-
-    whold = 0.5 * (1 + tanh((t - par.thold) / par.hsmooth)) # smooth ramp of the end-accuracy weight, centred at thold
-
-    # end-accuracy ramp on the distance to the reference (not to θf): the plan follows the smooth reference tail into the
-    # target (θf - θᵣ = 4° at thold, 0.1° at T) instead of braking hard at thold; gains still rise at thold
-    ℓ = (x - xᵣ)' * Q * (x - xᵣ) + u' * R * u + whold * (x - xᵣ)' * Qf * (x - xᵣ)
-
-    # terminal cost 
+    ℓ = Δx' * Q * Δx + u' * R * u + whold * (Δx' * Qhold * Δx)
     ϕ = 0.0
 
     return ℓ, ϕ
 end
-
-

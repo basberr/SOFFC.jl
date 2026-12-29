@@ -14,9 +14,9 @@ par = (mp=0.01,
     σ=0.01,
     η=0.01)
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    q, θ, q̇, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
 
     # Implicit right-hand side (no denominators)
@@ -36,35 +36,30 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
     return f, G, M
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = u' * R * u + (x - xᵣ)' * Q * (x - xᵣ)
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
+function outputs(x, t, p)
+    (; η) = p
+    g = x[1:2]
     H = η * eye(2)
     return g, H
 end
 
-# Note: using nξ=0, so nx = ns = 4
-dim = Dimensions(N=301, ns=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=40, Nnodes=10)
-set = Settings(dim; umin=[-50.0], umax=[50.0],
-    smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-    Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-    s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-    T=3.0, Tmin=3.0, Tmax=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-ocp = Ocp(dim, par, set)
-
-fun = build_funcs(dynamics, costs, outputs, ocp)
+dim = Dimensions(N=301, nx=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=40, Nnodes=10)
+prob = build_problem(;
+    problem_name, dim, par, dynamics, costs, outputs,
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+    x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+    T=3.0,
+)
 
 
 # build SOFFC with mass matrix
-deter = build_det(ocp, fun, backend; problem_name)
+deter = build_det(prob, backend)
 solve!(deter; init=0.0)
 
 
@@ -73,10 +68,10 @@ solve_opts = (; save_inifile=false,
              warm_start=true,
              nlp_scaling=true,
              autoscale=true,
-             max_iter=200, 
-             chol=false, 
+             max_iter=200,
+             chol=false,
              iterative=false
 )
 
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 @time solve!(soffc; init=deter.sol,  solve_opts...)

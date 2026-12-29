@@ -40,7 +40,7 @@ generic options passed to `solve!`.
 
 | Keyword | Default | Description |
 |---------|---------|-------------|
-| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
+| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `u_min`/`u_max` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
 | `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-4` for Float32. For Float64 it uses `1e-8` for reduced KKT and chance solves, and `1e-6` for other full KKT solves. |
 | `max_iter` | `500` | Maximum iterations per solve, or per inner solve with Exa chance constraints. |
 | `print_iter` | `true` | Print solver iterations |
@@ -75,7 +75,7 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
     soffc.chance = nothing
-    soffc.chance_bounds = _chance_bounds(backend)
+    soffc.chance_bounds = _covariance_mode(soffc.matrix_bounds, _chance_bounds(backend))
     _prepare!(soffc, backend, init, opts)
     @info "Solving Continuous Time Soffc Problem ($(nameof(typeof(backend))))"
     _solve_soffc!(soffc, backend, opts; chol, autoscale)
@@ -85,40 +85,47 @@ end
 # problem if the backend solves on another discretization, then apply `init`
 # (unless `iterative` restarts from an existing solution). A problem without a
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
-function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
-    prob.solved = false   # until this solve! converges (see is_solved)
-    prob.exa_stats = nothing
+function _prepare!(formulation, backend::AbstractBackend, init, opts::SolveOptions)
+    # Exa checks the current data with can_resolve before reusing its engine.
+    if backend isa ExaBackend && !(formulation isa Det) && !isempty(formulation.matrix_bounds)
+        throw(ArgumentError("Matrix bounds require JuMPBackend"))
+    end
+    if backend isa JuMPBackend && get(formulation.mod.ext, :revision, 0) != formulation.data.revision
+        reset_model!(formulation)
+    end
+    formulation.solved = false   # until this solve! converges (see is_solved)
+    formulation.exa_stats = nothing
     # Even on the same grid, only the last backend holds the current iterate.
-    typeof(prob.backend) === typeof(backend) || reset_model!(prob)
-    prob.backend = backend
-    _regrid!(prob, _discretization(backend))
-    if opts.iterative && !isnan(prob.cost)
+    typeof(formulation.backend) === typeof(backend) || reset_model!(formulation)
+    formulation.backend = backend
+    _regrid!(formulation, _discretization(backend))
+    if opts.iterative && !isnan(formulation.cost)
         init === nothing ||
             @info "iterative = true: starting from the previous solution (init = $(init isa Symbol ? repr(init) : nameof(typeof(init))) ignored)."
     elseif init === :file
-        update_iniguess(prob)
+        update_iniguess(formulation)
     elseif init isa Symbol
         error("solve!: unknown init = $(repr(init)) (expected nothing, :file, a solution or a control guess).")
     elseif init !== nothing
-        build_iniguess(prob, init)
+        build_iniguess(formulation, init)
     end
-    _has_iniguess(prob) || build_iniguess(prob, _default_uguess(prob.ocp))
+    _has_iniguess(formulation) || build_iniguess(formulation, _default_uguess(formulation.data))
     return nothing
 end
 
 # `iterative = true` restarts from the previous solution. When the model has to be
 # rebuilt (a structural option changed), that solution — not
-# the older `prob.ini` — is the guess the new model is built from.
-function _guess_from_solution!(prob, opts::SolveOptions)
-    opts.iterative && !isnan(prob.cost) && build_iniguess(prob, prob.sol)
+# the older `formulation.ini` — is the guess the new model is built from.
+function _guess_from_solution!(formulation, opts::SolveOptions)
+    opts.iterative && !isnan(formulation.cost) && build_iniguess(formulation, formulation.sol)
     return nothing
 end
 
 # Record whether the solve converged (see `is_solved`). With print_iter = false the
 # solver prints nothing: also report an unsuccessful solve.
-function _record_status!(prob, model::JuMP.Model, opts::SolveOptions, name::AbstractString)
-    prob.solved = JuMP.is_solved_and_feasible(model)
-    opts.print_iter || prob.solved ||
+function _record_status!(formulation, model::JuMP.Model, opts::SolveOptions, name::AbstractString)
+    formulation.solved = JuMP.is_solved_and_feasible(model)
+    opts.print_iter || formulation.solved ||
         @warn "$name: the solver stopped with $(JuMP.termination_status(model)) " *
               "(primal status $(JuMP.primal_status(model))); the stored solution is its last iterate."
     return nothing
@@ -142,10 +149,10 @@ solve!(soffc; init=deter.sol)
 is_solved(soffc) || error("SOFFC did not converge")
 ```
 """
-is_solved(prob::Union{Det,Sooc,Soffc}) = prob.solved
+is_solved(formulation::Union{Det,Sooc,Soffc}) = formulation.solved
 
-# Whether `prob` has an initial guess (none from build_* until the first solve!)
-_has_iniguess(prob) = prob.ini !== nothing
+# Whether `formulation` has an initial guess (none from build_* until the first solve!)
+_has_iniguess(formulation) = formulation.ini !== nothing
 
 # Warm start from the previous solution of the model (all variables but the parameters)
 function _start_from_previous!(model)
@@ -157,33 +164,33 @@ function _start_from_previous!(model)
 end
 
 """
-    _regrid!(prob, discretization) -> Bool
+    _regrid!(formulation, discretization) -> Bool
 
-Move `prob` onto the grid of `discretization` if it was built on another one:
+Move `formulation` onto the grid of `discretization` if it was built on another one:
 new collocation data and containers, the current solution (or else the current
 guess) interpolated onto the new grid as the guess, and the NLP model dropped so
 that the next solve rebuilds it. Returns whether it re-gridded.
 """
-function _regrid!(prob, disc::Symbol)
-    prob.discretization == disc && return false
-    old_sol = isnan(prob.cost) ? nothing : prob.sol
-    old_ini = prob.ini
+function _regrid!(formulation, disc::Symbol)
+    formulation.discretization == disc && return false
+    old_sol = isnan(formulation.cost) ? nothing : formulation.sol
+    old_ini = formulation.ini
     # silent on a first solve (nothing to carry over), e.g. build_soffc + solve!(soffc, backend)
     (old_sol !== nothing || old_ini !== nothing) &&
-        @info "Discretization :$(prob.discretization) → :$disc: re-gridding the problem."
-    colloc, sol = _grid_containers(prob.ocp, disc, typeof(prob.sol).name.wrapper)
-    prob.discretization, prob.colloc, prob.ini, prob.sol = disc, colloc, nothing, sol
-    prob.cost = NaN
-    JuMP.empty!(prob.mod)
-    prob.engine = nothing
+        @info "Discretization :$(formulation.discretization) → :$disc: re-gridding the problem."
+    colloc, sol = _grid_containers(formulation.data, disc, typeof(formulation.sol).name.wrapper)
+    formulation.discretization, formulation.colloc, formulation.ini, formulation.sol = disc, colloc, nothing, sol
+    formulation.cost = NaN
+    JuMP.empty!(formulation.mod)
+    formulation.engine = nothing
     # the solution (with its covariances) if there is one, else the current guess
     # (none yet: left to _prepare!)
     if old_sol !== nothing
-        build_iniguess(prob, old_sol)
-    elseif prob isa Sooc && old_ini !== nothing
-        build_iniguess(prob, old_ini.x, old_ini.u, old_ini.t; popt=old_ini.p)
+        build_iniguess(formulation, old_sol)
+    elseif formulation isa Sooc && old_ini !== nothing
+        build_iniguess(formulation, old_ini.x, old_ini.u, old_ini.t; popt=old_ini.p)
     elseif old_ini !== nothing
-        build_iniguess(prob, old_ini.x, old_ini.u, old_ini.t)
+        build_iniguess(formulation, old_ini.x, old_ini.u, old_ini.t)
     end
     return true
 end
@@ -197,19 +204,19 @@ _solve_soffc!(soffc, backend::AbstractBackend, opts; kwargs...) = _backend_not_l
 # Node values of the model's x, u, t on the solver grid. For Gauss-Legendre the mesh
 # ends are not collocation points: u there is pinned and unused, so it is replaced by
 # the interpolation of u at the collocation points.
-function _extract_xut_nodes(prob, model)
+function _extract_xut_nodes(formulation, model)
     xopt = Array(JuMP.value.(model[:x]))
     uopt = Array(JuMP.value.(model[:u]))
     tsopt = Array(JuMP.value.(model[:t]))
-    if prob.discretization == :gausslegendre
-        (; Nnodes, Nmeshes) = prob.colloc
+    if formulation.discretization == :gausslegendre
+        (; Nnodes, Nmeshes) = formulation.colloc
         prune(v) = prune_colloc_array(v, k -> (k - 1) * (Nnodes + 1) + 1, Nmeshes)   # drop the mesh ends
         uopt = interp(prune(tsopt), prune(uopt), tsopt)
     end
     return xopt, uopt, tsopt
 end
 
-_solved_T(prob, model) = free_time(prob.ocp) ? JuMP.value(model[:T_var]) : prob.ocp.T
+_solved_T(formulation, model) = free_time(formulation.data) ? JuMP.value(model[:T_var]) : formulation.data.T
 
 #--------------------------------------------
 #---------------- DET -----------------------
@@ -249,32 +256,30 @@ function _update_det_model!(det::Det, opts::SolveOptions)
     else
         JuMP.set_start_value.(model[:x], det.ini.x)
         JuMP.set_start_value.(model[:u], det.ini.u)
-        det.helper_path == :oracle && _set_oracle_start!(det)
+        free_time(det.data) && JuMP.set_start_value(model[:T_var], det.ini.t[end])
     end
-    JuMP.set_parameter_value.(model[:params], get_par_array(det.ocp.par))
-    free_time(det.ocp) && JuMP.set_start_value(model[:T_var], isnan(det.cost) ? det.ocp.T : det.sol.T)
+    JuMP.set_parameter_value.(model[:params], get_par_array(det.data.par))
+    !opts.iterative && det.helper_path == :oracle && _set_oracle_start!(det)
     return nothing
 end
 
 # The node table interpolates controls and omits interior moment samples.
 # Recompute the objective from the native midpoint trajectory in physical time.
-function _midpoint_cost!(cfg::Union{Det,Sooc})
-    (; ocp, sol, fun) = cfg
+function _midpoint_cost!(formulation::Union{Det,Sooc})
+    (; data, sol, fun) = formulation
     (; x, T, nlp) = sol
     isnothing(nlp) && throw(ArgumentError("Midpoint cost requires the native trajectory in sol.nlp"))
-    (; ref) = ocp.set
-    nx = ocp.dim.nx
-    par = get_par_array(ocp.par)
+    nx = data.dim.nx
+    par = _at_time(get_par_array(data.par), T)
     h = T / length(nlp.u.t)
     cost = 0.0
     for (i, t) in enumerate(nlp.u.t)
         xm = (x[:, i] + x[:, i+1]) / 2
         u = nlp.u.values[:, i]
-        xr = _xr(fun, ref, xm, t, T)
-        cost += h * fun.ℓ_fun(xm, u, t, xr, par)
-        if cfg isa Sooc
+        cost += h * fun.ℓ_fun(xm, u, t, xm, par)
+        if formulation isa Sooc
             # Q is frozen for the interval. Integrate P on its finer grid.
-            Q = vec2symm(fun.Q_fun(xm, u, t, xr, par), nx, fun.i_nnzQ)
+            Q = vec2symm(fun.Q_fun(xm, u, t, xm, par), nx, fun.i_nnzQ)
             lo, hi = nlp.nodes[i], nlp.nodes[i+1]
             dt = h / (hi - lo)
             P = nlp.P.values
@@ -285,13 +290,12 @@ function _midpoint_cost!(cfg::Union{Det,Sooc})
         end
     end
     xf = x[:, end]
-    xr = _xr(fun, ref, xf, T, T)
-    cost += fun.ϕ_fun(xf, T, xr, par)
-    if cfg isa Sooc
-        Qf = vec2symm(fun.Qf_fun(xf, T, xr, par), nx, fun.i_nnzQf)
+    cost += fun.ϕ_fun(xf, T, xf, par)
+    if formulation isa Sooc
+        Qf = vec2symm(fun.Qf_fun(xf, T, xf, par), nx, fun.i_nnzQf)
         cost += dot(Qf, vech2symm(nlp.P.values[:, end]))
     end
-    cfg.cost = cost
+    formulation.cost = cost
     return nothing
 end
 
@@ -302,15 +306,13 @@ end
 """
 function compute_cost!(det::Det)
     det.discretization === :implicit_midpoint && return _midpoint_cost!(det)
-    (; ocp, sol, fun) = det
-    (; ref) = ocp.set
+    (; data, sol, fun) = det
     (; ℓ_fun, ϕ_fun) = fun
     x, u, ts, T = sol.x, sol.u, sol.t, sol.T
-    xᵣ = _xr_traj(fun, ref, x, ts, T)
-    par = get_par_array(ocp.par)
-    ℓ_vec = [ℓ_fun(x[:, i], u[:, i], ts[i], xᵣ[:, i], par) for i in eachindex(ts)]
+    par = _at_time(get_par_array(data.par), T)
+    ℓ_vec = [ℓ_fun(x[:, i], u[:, i], ts[i], x[:, i], par) for i in eachindex(ts)]
     det.cost = integrate_cost(ℓ_vec, ts, det.discretization, det.colloc) +
-               ϕ_fun(x[:, end], ts[end], xᵣ[:, end], par)
+               ϕ_fun(x[:, end], ts[end], x[:, end], par)
     return nothing
 end
 
@@ -364,16 +366,13 @@ function _update_sooc_model!(sooc, opts::SolveOptions; chol)
         _start_from_previous!(mod)
     else
         JuMP.set_start_value.(mod[:x], ini.x)
-        JuMP.set_start_value.(mod[:p], (chol ? psd_to_chol(ini.p, sooc.ocp.par.ϵmin) : ini.p) ./ sooc.scale_p)
+        JuMP.set_start_value.(mod[:p], (chol ? psd_to_chol(ini.p, sooc.data.par.ϵmin) : ini.p) ./ sooc.scale_p)
         JuMP.set_start_value.(mod[:u], ini.u)
         _set_helper_start!(mod, fun, ini, sooc.helper_path == :tracing)
-        sooc.helper_path == :oracle && _set_oracle_start!(sooc)
+        free_time(sooc.data) && JuMP.set_start_value(mod[:T_var], ini.t[end])
     end
-    JuMP.set_parameter_value.(mod[:params], get_par_array(sooc.ocp.par))
-    if free_time(sooc.ocp)
-        T_prev = isnan(sooc.cost) ? sooc.ocp.T : sooc.sol.T
-        JuMP.set_start_value(mod[:T_var], T_prev)
-    end
+    JuMP.set_parameter_value.(mod[:params], get_par_array(sooc.data.par))
+    !opts.iterative && sooc.helper_path == :oracle && _set_oracle_start!(sooc)
     return nothing
 end
 
@@ -385,23 +384,21 @@ matching the discretization).
 """
 function compute_cost!(sooc::Sooc)
     sooc.discretization === :implicit_midpoint && return _midpoint_cost!(sooc)
-    (; ocp, sol, fun) = sooc
-    (; ref) = ocp.set
-    (; nx) = ocp.dim
+    (; data, sol, fun) = sooc
+    (; nx) = data.dim
     (; ℓ_fun, ϕ_fun, Q_fun, Qf_fun, i_nnzQ, i_nnzQf) = fun
 
     x, u, pc, ts, T = sol.x, sol.u, sol.p, sol.t, sol.T
-    xᵣ = _xr_traj(fun, ref, x, ts, T)
-    par = get_par_array(ocp.par)
+    par = _at_time(get_par_array(data.par), T)
 
-    integrand = [ℓ_fun(x[:, i], u[:, i], ts[i], xᵣ[:, i], par) +
-                 tr(vec2symm(Q_fun(x[:, i], u[:, i], ts[i], xᵣ[:, i], par), nx, i_nnzQ) *
+    integrand = [ℓ_fun(x[:, i], u[:, i], ts[i], x[:, i], par) +
+                 tr(vec2symm(Q_fun(x[:, i], u[:, i], ts[i], x[:, i], par), nx, i_nnzQ) *
                     vech2symm(pc[:, i])) for i in eachindex(ts)]
     running = integrate_cost(integrand, ts, sooc.discretization, sooc.colloc)
 
     Pf = vech2symm(pc[:, end])
-    Qf = vec2symm(Qf_fun(x[:, end], ts[end], xᵣ[:, end], par), nx, i_nnzQf)
-    ϕ = ϕ_fun(x[:, end], ts[end], xᵣ[:, end], par)
+    Qf = vec2symm(Qf_fun(x[:, end], ts[end], x[:, end], par), nx, i_nnzQf)
+    ϕ = ϕ_fun(x[:, end], ts[end], x[:, end], par)
 
     sooc.cost = running + ϕ + tr(Qf * Pf)
     return nothing
@@ -580,9 +577,9 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
 end
 
 function _update_soffc_model!(soffc, opts::SolveOptions; chol)
-    (; mod, ini, fun, ocp) = soffc
-    ϵmin = ocp.par.ϵmin
-    par_array = get_par_array(ocp.par)
+    (; mod, ini, fun, data) = soffc
+    ϵmin = data.par.ϵmin
+    par_array = get_par_array(data.par)
     if opts.iterative
         _start_from_previous!(mod)
     else
@@ -597,14 +594,11 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         JuMP.set_start_value.(mod[:s], to_var(ini.s) ./ soffc.scale_s)
         JuMP.set_start_value.(mod[:p], to_var(ini.p) ./ soffc.scale_p)
         _chance_any(soffc.chance_bounds) && !isnothing(ini.σ) && JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
-        _set_lifted_inverse_start!(mod, fun, ini, ocp.T, ocp.set.ref, par_array, ocp.dim)
-        soffc.helper_path == :oracle && _set_oracle_start!(soffc)
+        _set_lifted_inverse_start!(mod, fun, ini, ini.t[end], par_array, data.dim)
+        free_time(soffc.data) && JuMP.set_start_value(mod[:T_var], ini.t[end])
     end
     JuMP.set_parameter_value.(mod[:params], par_array)
-    if free_time(soffc.ocp)
-        T_prev = isnan(soffc.cost) ? soffc.ocp.T : soffc.sol.T
-        JuMP.set_start_value(mod[:T_var], T_prev)
-    end
+    !opts.iterative && soffc.helper_path == :oracle && _set_oracle_start!(soffc)
     return nothing
 end
 
@@ -628,7 +622,7 @@ function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
         nothing
     end
 
-    T_val = free_time(soffc.ocp) ? JuMP.value(model[:T_var]) : soffc.ocp.T
+    T_val = free_time(soffc.data) ? JuMP.value(model[:T_var]) : soffc.data.T
     _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
         save=JuMP.is_solved_and_feasible(model) && opts.save_inifile)
 
@@ -648,10 +642,10 @@ when the backend has no estimate covariance to store.
 """
 function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt; save::Bool,
     gains=nothing, nlp=nothing)
-    (; ocp, fun) = soffc
+    (; data, fun) = soffc
     Lopt, Kopt = gains !== nothing ? gains :
-                 _soffc_gains(fun, xopt, uopt, tsopt, T_val, sopt, popt, get_par_array(ocp.par),
-                     ocp.dim, ocp.set.ref)
+                 _soffc_gains(fun, xopt, uopt, tsopt, T_val, sopt, popt, _at_time(get_par_array(data.par), T_val),
+                     data.dim)
     if save
         check_psd(sopt) || (sopt = fix_psd_cols(sopt))
         check_psd(popt) || (popt = fix_psd_cols(popt))
@@ -666,7 +660,7 @@ function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σo
     # the current parameters: simulate! samples the initial state from lqg.P0),
     # then store the solved Riccati quantities and gains in it.
     n = length(tsopt)
-    lqg = build_lqg(soffc.ocp, soffc.fun, xopt, uopt, tsopt, T_val, soffc.discretization)
+    lqg = build_lqg(soffc.data, soffc.fun, xopt, uopt, tsopt, T_val, soffc.discretization)
     lqg.L = [Matrix(Lopt[j]) for j in 1:n]
     lqg.K = [Matrix(Kopt[j]) for j in 1:n]
     lqg.S = [Matrix(vech2symm(sopt[:, j])) for j in 1:n]
@@ -677,22 +671,22 @@ function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σo
 end
 
 """
-    _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim, ref) -> (L, K)
+    _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim) -> (L, K)
 
 Feedback gains recovered numerically from the solved Riccati variables, without
 forming any inverse: `L = R \\ (B'S)` and `K = (P C') / (H Hᵀ)` at every node, with
 `B`, `R` at the stored control `u`. Used to store every SOFFC solution, whatever the
 backend (`_store_soffc_solution!`).
 """
-function _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim, ref)
+function _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim)
     (; nx, nu) = dim
     n = length(t)
     L = Vector{Matrix{Float64}}(undef, n)
     K = Vector{Matrix{Float64}}(undef, n)
     for j in 1:n
-        xr = _xr(fun, ref, x[:, j], t[j], T)
-        B = vec2mat(fun.B_fun(x[:, j], u[:, j], t[j], xr, par_arr), nx, nu, fun.i_nnzB)
-        R = vec2symm(fun.R_fun(x[:, j], u[:, j], t[j], xr, par_arr), nu, fun.i_nnzR)
+        x̄ = x[:, j]
+        B = vec2mat(fun.B_fun(x[:, j], u[:, j], t[j], x̄, par_arr), nx, nu, fun.i_nnzB)
+        R = vec2symm(fun.R_fun(x[:, j], u[:, j], t[j], x̄, par_arr), nu, fun.i_nnzR)
         S = vech2symm(sopt[:, j])
         L[j] = Matrix(R) \ (B' * S)
         K[j] = _kalman_gain(fun, x[:, j], t[j], popt[:, j], par_arr, dim)
@@ -702,7 +696,7 @@ end
 
 function _kalman_gain(fun, x, t, p, par_arr, dim)
     (; nx, ny, nn) = dim
-    C = vec2mat(fun.C_fun(x, t, par_arr), ny, nx, fun.i_nnzC)
-    H = vec2mat(fun.H_fun(x, t, par_arr), ny, nn, fun.i_nnzH)
+    C = vec2mat(fun.C_fun(x, t, x, par_arr), ny, nx, fun.i_nnzC)
+    H = vec2mat(fun.H_fun(x, t, x, par_arr), ny, nn, fun.i_nnzH)
     return (vech2symm(p) * C') / (H * H')
 end

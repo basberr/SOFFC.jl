@@ -54,19 +54,17 @@ include("figures.jl")
 
 #----- Define main structures -----#
 
-dim = Dimensions(N=2501, ns=4, nu=2, ny=2, nw=3)
+dim = Dimensions(N=2501, nx=4, nu=2, ny=2, nw=3)
 par = build_params()
-set = build_settings(dim, par)
-ocp = Ocp(dim, par, set)
-fun = build_funcs(dynamics, costs, outputs, ocp)
+prob = build_problem(; problem_name, dim, par, dynamics, costs, outputs,
+    build_settings(dim, par)...)
 
 # SOOC solution as initial guess
-sooc = build_sooc(ocp, fun, backend; problem_name) # build sooc problem
+sooc = build_sooc(prob, backend) # build sooc problem
 @time solve!(sooc; init=0.25) # solve sooc problem
 is_solved(sooc) || error("Inverted forearm: the SOOC solve did not converge.")
 
-soffc = build_soffc(ocp, fun, backend;
-    problem_name=problem_name)
+soffc = build_soffc(prob, backend)
 
 options = (;
     save_inifile=false,
@@ -144,13 +142,13 @@ reset_model!(soffc)
 
 #----- Limits of the sweep (dashed lines): SOOC (δ → 0) and full information (δ → ∞) -----#
 
-lim, soffc_full = compute_limits(ocp, sooc, backend, options; ηf=1e-6,   # ηf: P ≈ 0.2% of Σ (1e-3 is not converged)
+lim, soffc_full = compute_limits(prob, sooc, backend, options; ηf=1e-6,   # ηf: P ≈ 0.2% of Σ (1e-3 is not converged)
     filename=path * "/results_limits.jld2")
 @show lim
 
 #----- Same δ sweep with full observation (light grey curves): the delayed channels plus undelayed θ, θ̇ (noise ηp/√δ, ηv/√δ) -----#
 
-res_fullobs = sweep_fullobs(ocp, sooc, backend, options, list_δ;
+res_fullobs = sweep_fullobs(prob, sooc, backend, options, list_δ;
     filename=path * "/results_δ_fullobs.jld2")
 
 plot_evolution(; gain=:full, show_limits=lim !== nothing, show_fullobs=any(res_fullobs.list_solved))

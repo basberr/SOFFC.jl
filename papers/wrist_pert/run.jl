@@ -34,24 +34,18 @@ isfile(joinpath(@__DIR__, "export_data.jl")) && include("export_data.jl") # CSV 
 # Define the dimensions of the optimal control problem SOFFC
 # s = [θ, θ̇, a₁, a₂, e₁, e₂, θ_prop, θ_vis, θ̇_prop] (position sensed by proprioception and vision, velocity by proprioception only, same delays)
 # nξ = 1: ξ = 1 pushed, ξ = 0 unpushed
-dim = Dimensions(N=501, ns=9, nξ=1, nu=2, ny=3, nw=7);
+dim = Dimensions(N=501, nx=10, nξ=1, nu=2, ny=3, nw=7);
 
 # Parameters (disturbance of the simulated condition)
 par = create_params()
-
-# Define the settings
-set = build_settings(dim, par);
 
 # push onsets (s) from t=0
 # Start-target exit of the reference and BL mean (137 ms) + the measured onset times 144/276/452 ms
 # from the start-target exit (see paper's Table)
 tpert = Dict(0.0 => 0.0, 0.3 => 0.28, 0.6 => 0.41, 0.9 => 0.59)
 
-# General struct for optimal control problem
-ocp = Ocp(dim, par, set);
-
-# Build compiled user-defined functions
-fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=false, semi_implicit=false);
+prob = build_problem(; problem_name, dim, par, dynamics, costs, outputs,
+    build_settings(dim, par)...)
 
 #---- Solve ----#
 options = (;
@@ -65,17 +59,17 @@ options = (;
     print_iter=true)
 
 # Deterministic solve
-det = build_det(ocp, fun, backend; problem_name)
-solve!(det; init=0.0)
-is_solved(det) || error("Wrist perturbation: the deterministic solve did not converge.")
+deter = build_det(prob, backend)
+solve!(deter; init=0.0)
+is_solved(deter) || error("Wrist perturbation: the deterministic solve did not converge.")
 
 # Sooc solve
-sooc = build_sooc(ocp, fun, backend; problem_name=problem_name)
-solve!(sooc; init=det.sol, options...)
+sooc = build_sooc(prob, backend)
+solve!(sooc; init=deter.sol, options...)
 is_solved(sooc) || error("Wrist perturbation: the SOOC solve did not converge.")
 
 # Build initial instance of Soffc struct
-soffc = build_soffc(ocp, fun, backend; problem_name=problem_name);
+soffc = build_soffc(prob, backend);
 
 #------ Effect of timing (compare with exp data) ------#
 listdpert = [0.0, 0.3, 0.6, 0.9]
@@ -95,12 +89,12 @@ for (k, dpert) in enumerate(listdpert)
     else
         set_par!(soffc; Apert=0.4, tpert=tpert[dpert])
     end
-    # initial guess: the saved solution (:file), then the previous condition's solution, then det.sol, then the open-loop (SOOC) solution
-    inis = k == 1 ? (:file, det.sol, sooc.sol) : (:file, prevsol, det.sol, sooc.sol)
+    # initial guess: the saved solution (:file), then the previous condition's solution, then deter.sol, then the open-loop (SOOC) solution
+    inis = k == 1 ? (:file, deter.sol, sooc.sol) : (:file, prevsol, deter.sol, sooc.sol)
     for ini in inis
         solve!(soffc; init=ini, options...)
         is_solved(soffc) && break
-        @warn "dpert = $dpert: no convergence from $(ini isa Symbol ? ini : ini === sooc.sol ? "sooc.sol" : ini === det.sol ? "det.sol" : "the previous condition")"
+        @warn "dpert = $dpert: no convergence from $(ini isa Symbol ? ini : ini === sooc.sol ? "sooc.sol" : ini === deter.sol ? "deter.sol" : "the previous condition")"
     end
     is_solved(soffc) || error("Wrist perturbation: SOFFC did not converge for dpert = $dpert after all initial guesses.")
     global prevsol = deepcopy(soffc.sol)
@@ -119,14 +113,14 @@ for (k, dpert) in enumerate(listdpert)
     # noise-free twins (one unpushed, one pushed): the response to the push without Monte-Carlo noise
     trnf = Traj(soffc; n=2)
     simulate!(trnf, soffc; ff_control=false, ξ0=[0.0 1.0], fix_bounds=true, sim_par=(σₐ=0.0, σₘ=0.0, ω=0.0, η1=0.0, η2=0.0, η3=0.0))
-    push!(condres, (traj=traj, par=soffc.ocp.par, L=deepcopy(soffc.lqg.L), ubar=copy(soffc.sol.u), xbar=copy(soffc.sol.x), tsol=copy(soffc.sol.t), trnf=trnf))
+    push!(condres, (traj=traj, par=prob.par, L=deepcopy(soffc.lqg.L), ubar=copy(soffc.sol.u), xbar=copy(soffc.sol.x), tsol=copy(soffc.sol.t), trnf=trnf))
     # counterfactual: the BL plan (no anticipatory co-contraction) hit by the push of each condition at the same onset
     # (plant only, through sim_par; the controller keeps the BL plan): same push, less co-contraction
     if COUNTERFACTUAL && dpert == 0.0
         for d in (0.3, 0.6, 0.9)
             trcf = Traj(soffc; n=traj.n)
             simulate!(trcf, soffc; ff_control=false, ξ0=ξ0, fix_bounds=true, sim_par=(Apert=0.4, tpert=tpert[d]))
-            cfres[d] = (traj=trcf, par=DiscreteTimeSOFFC.update_par(soffc.ocp.par; Apert=0.4, tpert=tpert[d]))
+            cfres[d] = (traj=trcf, par=DiscreteTimeSOFFC.update_par(prob.par; Apert=0.4, tpert=tpert[d]))
         end
     end
     # Co-contraction of the simulated trials (with feedback corrections): mean over the movement window and trials, and

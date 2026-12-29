@@ -2,84 +2,52 @@
 
 ## Parameter-dependent settings
 
-If bounds depend on parameters, define a helper and call it before
-[`build_problem`](@ref). For the [cartpole](getting_started.md), you can
-derive the force limits from `par.u_max`.
+Pass arrays or functions of `p` for `x0`, `xf`, `P0` and state, endpoint
+or control bounds. For example, the cartpole can have a tunable force limit.
 
 ```julia
-par = merge(par, (u_max=50.0,))
-
-function build_settings(dim, par)
-    umax = fill(par.u_max, dim.nu)
-    return Settings(
-        umin = -umax, umax = umax,
-        smin = [-10.0, -2π, -50.0, -50.0],
-        smax = [ 10.0,  2π,  50.0,  50.0],
-        Q    = diagm([0.0, 6.0, 0.3, 0.3]),
-        Qf   = diagm([0.0, 6.0, 0.3, 0.3]),
-        R    = [0.5;;],
-        s0   = zeros(dim.ns),
-        P0   = 1e-4 * eye(dim.ns),
-        T    = 1.0,
-        ref  = (t, tf) -> [0.0, π, 0.0, 0.0],  # upright pole at rest
-    )
-end
-
-set = build_settings(dim, par)
-prob = build_problem(; dim, par, set, dynamics, costs, outputs)
+prob = build_problem(; dim, dynamics, costs, outputs,
+    par=merge(par, (u_max=50.0,)), T=1.0, x0=zeros(dim.nx),
+    u_min=p -> fill(-p.u_max, dim.nu), u_max=p -> fill(p.u_max, dim.nu))
+set_par!(prob; u_max=40.0)
 ```
 
-These bounds are fixed at construction. To change them, update `par`,
-call the helper again and rebuild the problem. [`set_par!`](@ref) updates
-parameters used directly in callbacks.
+`set_par!` validates and recomputes these arrays for every formulation sharing
+`prob`. JuMP rebuilds the model at the next solve if the resolved bounds,
+endpoints, `P0`, `κ` or `ϵmin` change. The Cholesky floor `ϵmin` must be
+positive and the margin factor `κ` nonnegative. Both must be finite.
+For free time, supply a strictly positive `T_min`.
+Arrays such as `prob.u_max` and `prob.P0` are read-only. Use `copy(prob.u_max)`
+for an editable copy. To vary a limit between solves, use a function of `p` as above.
 
 ## Callback signatures
 
-Choose each callback independently. For tracking, append the reference
-state `xᵣ` after `p` in dynamics, costs or both.
+| Callback | Return value |
+|---|---|
+| `dynamics(x,u,t,p)` | Drift `f` alone for `nw=0`, otherwise `(f,G)` or `(f,G,M)` |
+| `costs(x,u,t,p)` | Running and terminal costs `(ℓ,ϕ)` |
+| `outputs(x,t,p)` | Observation and noise matrix `(g,H)` for SOFFC |
 
-| Basic | Basic with reference | General |
-| --- | --- | --- |
-| `dynamics(x, u, t, p)` | `dynamics(x, u, t, p, xᵣ)` | `dynamics(s, u, t, ξ, xᵣ; ocp)` |
-| `costs(x, u, t, p)` | `costs(x, u, t, p, xᵣ)` | `costs(s, u, t, ξ, xᵣ; ocp)` |
-| `outputs(x, t, p)` | — | `outputs(s, t, ξ; ocp)` |
+Use `p.T` for the horizon. Define a desired trajectory locally, for example
+`target = t / p.T`. A callback can optionally take a final argument `x̄`,
+the nominal mean state. When both forms exist, the longer signature takes
+precedence. The following example penalises variance around the mean and
+tracks a terminal target of 1.
 
-In the basic form, `p` is the current `ocp.par`. The augmented state
-`x = [s; ξ]` contains the physical state followed by any uncertain parameters.
-Use the general form to access `ocp.set` or receive `s` and `ξ` separately.
-See [`build_funcs`](@ref) for the return values.
+```julia
+function costs(x, u, t, p, x̄)
+    return (x[1] - x̄[1])^2 + u[1]^2, (x[1] - 1)^2
+end
+```
 
 ## Cost function modes
 
-`Q`, `Qf`, `R` are always computed automatically as second derivatives of
-$\ell$ and $\phi$ when `build_problem` compiles the cost function.
-
-For a literal quadratic cost written directly in terms of `Q`, `Qf`, `R` from
-`Settings` (the common case — see [Getting started](getting_started.md)), this reproduces
-those matrices exactly, since the Hessian of a quadratic form is constant.
-Degenerate cost matrices are supported: `Qf = 0` (no terminal state penalty)
-and `Q = 0` (running cost driven only by `R`/nonlinear terms) both build and
-solve normally.
-
-For cost terms whose local curvature is a poor stand-in for the true
-covariance sensitivity (barriers, saturating/robust penalties, obstacle
-avoidance), have `costs` return a 4-tuple `(ℓ, ϕ, ℓ_mean, ϕ_mean)` instead of
-a 2-tuple: `ℓ_mean`/`ϕ_mean` are added to the running/terminal cost evaluated
-along the mean trajectory, exactly like `ℓ`/`ϕ`, but are excluded from the
-`Q`/`Qf`/`R` derivation above — they shape the mean trajectory but never
-enter the Riccati/feedback-gain machinery (with either backend, JuMP or Exa):
-
-```julia
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = s
-    ℓ = u' * R * u + (x - xᵣ)' * Q  * (x - xᵣ)
-    ϕ =              (x - xᵣ)' * Qf * (x - xᵣ)
-    ℓ_mean = 10.0 * max(0.0, x[1] - 1.5)^4   # e.g. a soft barrier, mean-only
-    ϕ_mean = 0.0
-    return ℓ, ϕ, ℓ_mean, ϕ_mean
-end
-```
+Local derivatives hold `x̄` fixed. Thus `(x[1] - x̄[1])^2` evaluates to zero
+at the mean and still contributes a unit weight to the variance.
+To add terms evaluated only at the mean, return `(ℓ, ϕ, ℓ_mean, ϕ_mean)`.
+The last two terms are excluded from the local cost Hessians. Terminal
+terms must be independent of `u`. Use `cost_scale` in `build_problem` to
+multiply the whole objective by a positive constant (default 1).
 
 ## Backend, solver and options
 
@@ -120,7 +88,7 @@ solve!(soffc; opts..., iterative=true)
 Integer parameter values are stored as `Float64` (`Bool` flags are kept), so a
 parameter first given as `k = 15` can later be set to `15.5`.
 
-JuMP updates the model in place. For Exa, see [Using ExaBackend](@ref).
+JuMP can update ordinary parameters in place. Changes to embedded bounds or initial data trigger a rebuild. For Exa, see [Using ExaBackend](@ref).
 
 ## Using ExaBackend
 
@@ -148,9 +116,8 @@ to return to JuMP.
 
 `ExaBackend()` defaults to full KKT. A new backend with chance constraints
 defaults to reduced KKT. Both methods support fixed or free final time.
-Supply a fixed initial state. Exa pins free `s0` components to the guess
-and rejects initial boxes. It ignores `cmin` and `cmax` and does not
-support `chol=true` or `xref_mean=true`.
+Supply a fixed `x0`. Exa pins unspecified initial components to the guess.
+Initial boxes, matrix bounds, `chol=true` and callbacks taking `x̄` are unsupported.
 
 Use `solve!(soffc; iterative=true)` after a parameter update to reuse a
 compatible solver. See [`ExaBackend`](@ref) for the interface and the
@@ -195,14 +162,14 @@ M(x)\,dx = f_{\text{rhs}}(x, u, t)\,dt + G_{\text{rhs}}(x, u, t)\,dw
 ```
 
 This is the natural form for mechanical systems with an inertia matrix.
-`build_funcs` detects the 3-tuple form automatically and sets
+`build_problem` detects the 3-tuple form automatically and sets
 `prob.fun.has_massmatrix = true`; no extra flag is needed. The JuMP mass-matrix path
 uses `helper_path = :oracle` automatically. Cartpole example:
 
 ```julia
-function dynamics(s, u, _, _, _; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    q, θ, q̇, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
     f = [q̇; θ̇; mp*sin(θ)*(l*θ̇^2 + g*cos(θ)) + u[1];
               -mp*l*θ̇^2*cos(θ)*sin(θ) - (mc + mp)*g*sin(θ) - u[1]*cos(θ)]
@@ -216,7 +183,7 @@ end
 entries with identical expressions — the natural form for an inertia matrix;
 an asymmetric `M` errors at build time), with a **symmetric positive-definite
 mass sub-block** at every reachable `x`, and may depend on `x` and parameters
-only (not `u`, `t`, or `xᵣ`). Use `blkdiag` to assemble a block-diagonal mass
+only (not `u`, `t`, or `x̄`). Use `blkdiag` to assemble a block-diagonal mass
 matrix when only part of the state carries inertia. The oracle path evaluates
 $M(x)^{-1}\bigl(f_{\text{rhs}}, G_{\text{rhs}}\bigr)$ and the linearised
 system matrices with a single `M` evaluation + Cholesky factorisation of the
@@ -232,15 +199,15 @@ speed-up on this path; no code change is required.
 ## Free time horizon
 
 ```julia
-set = Settings(T=2.0, Tmin=1.0, Tmax=5.0)
+prob = build_problem(; dim, par, dynamics, costs, outputs, T=2.0, T_min=1.0, T_max=5.0)
 ```
 
 ## Choosing chance bounds
 
 | Backend | Disabled | Enabled | Bounds covered |
 |---|---|---|---|
-| Exa | `nothing` | Probability in `(0.5, 1)` for each state at each node | Physical states and uncertain parameters `ξ` |
-| JuMP | `false` | `:state`, `:control` or `true` for both, with margin factor `ocp.par.κ` | Physical states and controls |
+| Exa | `nothing` | Probability in `(0.5, 1)` for each state at each node | All states `x` |
+| JuMP | `false` | `:state`, `:control` or `true` for both, with margin factor `prob.par.κ` | States and controls |
 
 ## State chance constraints with Exa
 
@@ -257,7 +224,7 @@ soffc.chance.violation
 ```
 
 The probability applies pointwise under a Gaussian approximation. Terminal
-`sfmin` and `sfmax` still constrain the mean. For path inequalities or a
+`xf_min` and `xf_max` still constrain the mean. For path inequalities or a
 joint terminal target, see [state chance constraints](https://github.com/basberr/SOFFC.jl/blob/main/ContinuousTimeSOFFCExa/docs/src/chance.md).
 Chance solves rebuild the events on each call, including iterative solves.
 
@@ -271,16 +238,20 @@ state or control.
 solve!(soffc, JuMPBackend(chance_bounds=true))   # or :state, :control
 ```
 
-JuMP reads `κ` when it builds the model. After `set_par!(soffc; κ=3.0)`, call
-`reset_model!(soffc)` before the next `solve!` to apply the new margin.
+Changing `κ` with `set_par!` takes effect at the next solve.
 
 ## Initial and terminal state constraints
 
-```julia
-set = Settings(s0=zeros(4))                            # fixed initial state
-set = Settings(s0min=fill(-0.1, 4), s0max=fill(0.1, 4)) # initial bounds
-set = Settings(sf=[0.0, π, 0.0, 0.0])                  # fixed terminal state
-```
+Pass `x0=zeros(dim.nx)` to fix the initial mean or use `x0_min` and
+`x0_max` for a box. The corresponding terminal keywords are `xf`, `xf_min`
+and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
+
+For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
+`P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,
+`S_max`, `Σ_min` and `Σ_max`. These are entrywise bounds in physical units.
+A finite bound on `Σ` activates propagation of the estimate covariance.
+Upper bounds on diagonal entries must be nonnegative. With `chol=true`,
+the limits still apply to the reconstructed matrices in physical units.
 
 ## JuMP solver selection
 

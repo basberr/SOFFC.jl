@@ -38,24 +38,19 @@ include("settings.jl") # Define the overall settings
 include("figures.jl") # Define functions to plot the results
 
 # Define the dimensions of the optimal control problem SOFFC
-dim = Dimensions(N=376, ns=18, nu=6, ny=2, nw=8)
+dim = Dimensions(N=376, nx=18, nu=6, ny=2, nw=8)
 
 # Create the parameters
 par = build_params()
 
-# Define the settings 
-set = build_settings(dim, par)
-
-# general struct for optimal control problem
-ocp = Ocp(dim, par, set)
-
-fun = build_funcs(dynamics, costs, outputs, ocp)
+prob = build_problem(; problem_name, dim, par, dynamics, costs, outputs,
+    build_settings(dim, par)...)
 
 # Deterministic solution + LQG completion as initial guess
-#det = build_det(ocp, fun, backend; problem_name) # build deterministic problem
-#@time solve!(det; init=0.0) # solve deterministic problem with u=0.0 as initial guess
+#deter = build_det(prob, backend) # build deterministic problem
+#@time solve!(deter; init=0.0) # solve deterministic problem with u=0.0 as initial guess
 
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 
 soffc_opts = (;   # solve! options (see solve!)
     save_inifile=false,
@@ -70,7 +65,7 @@ results = []
 list_Apert = [0.0, 300.0] # NF or DF magnitude
 list_eta = [deg2rad(0.05), deg2rad(5.0)] # Observation noise magnitude
 
-init = :file # det.sol
+init = :file # deter.sol
 
 for eta in list_eta
 
@@ -85,7 +80,7 @@ for eta in list_eta
 
     set_par!(soffc; η=eta)
     path = @__DIR__
-    η = shorten(soffc.ocp.par.η)
+    η = shorten(prob.par.η)
 
     for Apert in list_Apert
 
@@ -99,10 +94,10 @@ for eta in list_eta
         @time solve!(soffc; soffc_opts..., init=init)
         is_solved(soffc) || error("Planar arm: SOFFC did not converge for Apert = $Apert, η = $eta.")
 
-        (; ns, nx, nc, nu, nw, nξ, N) = soffc.ocp.dim
+        (; ns, nx, nc, nu, nw, nξ, N) = prob.dim
 
         (; k0, k, b0, b, r1, r2, r3, r4, r5, r6, a1, a2, a3, a4, a5, a6, a7, a8,
-            lml01, lml02, lml03, lml04, lml05, lml06) = soffc.ocp.par
+            lml01, lml02, lml03, lml04, lml05, lml06) = prob.par
 
         # s = q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, e₁, e₂, e₃, e₄, e₅, e₆, zq₁, zq₂
         aopt = soffc.sol.x[5:10, :]
@@ -115,7 +110,7 @@ for eta in list_eta
         Bu = [b0 * ones(nu) + diagm(b * ones(nu)) * aopt[:, j] for j = 1:(N-1)]
         jointstiffness = [A' * diagm(Ku[j]) * A for j = 1:(N-1)]
 
-        (; l₁, l₂) = soffc.ocp.par
+        (; l₁, l₂) = prob.par
         J(q₁, q₂) = [-l₂*sin(q₁ + q₂)-l₁*sin(q₁) -l₂*sin(q₁ + q₂); l₂*cos(q₁ + q₂)+l₁*cos(q₁) l₂*cos(q₁ + q₂)]
 
         q₁opt, q₂opt = soffc.sol.x[1, :], soffc.sol.x[2, :]

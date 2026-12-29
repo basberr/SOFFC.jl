@@ -19,7 +19,7 @@ y_t = g_t(x_t)\,dt + H_t(x_t)\sqrt{dt}\,\eta_t, \qquad t = 1, 2, \dots, N
 where $\omega_t \sim \mathcal{N}(0,I)$ and $\eta_t \sim \mathcal{N}(0,I)$ are
 independent process and observation noise. **$f_t$, $G_t$, $\ell_t$, $g_t$, $H_t$ are the
 continuous-time rates you implement in `dynamics`/`costs`/`outputs`** — the `dt`/`√dt`
-scaling above is applied internally (see [`build_funcs`](@ref)), not by the user.
+scaling above is applied internally (see [`build_problem`](@ref)), not by the user.
 
 ## Augmented state
 
@@ -36,17 +36,17 @@ x_t = \begin{pmatrix} s_t \\ \xi \end{pmatrix}
   quantities such as muscle stiffness or limb inertia. They are sampled once
   per trial and remain constant, so $\xi_{t+1} = \xi_t$.
 
-The initial physical state $s_0$ is Gaussian with mean $\bar{s}_0$ (set via
-`s0` in `Settings`) and covariance $P_0$ (set via `P0` in `Settings`).
-The prior distribution of $\xi$ is specified via `Settings(μ=..., Σ=...)`.
-When $n_\xi = 0$ the augmented state reduces to the physical state, $x_t = s_t$.
+Use `x0` and `P0` for the mean and covariance of the full initial state.
+With `nξ > 0`, the last `nξ` entries represent uncertain parameters. Their
+initial cross-covariance with the physical state must be zero. Give constant
+parameters zero drift and diffusion in `dynamics`.
 
 ## Cost formulation
 
 The running cost rate $\ell_t$ and terminal cost $\phi_N$ are provided as arbitrary
 functions $\ell_t(x,u)$ and $\phi_N(x)$ in the user-supplied `costs` function.
-Internally, `build_funcs` scales the per-step cost by $r\,dt$ and the terminal cost by
-$r$ (where $r$ is `Settings.r`, default `1.0`). The matrices $Q_t$, $Q_f$, $R_t$
+Internally, `build_problem` scales the per-step cost by $r\,dt$ and the terminal cost by
+$r$ (where $r$ is `cost_scale`, default `1.0`). The matrices $Q_t$, $Q_f$, $R_t$
 used in the discrete Riccati recursion are always computed automatically as second-order
 Hessians of these discretised costs:
 
@@ -65,10 +65,9 @@ case is a literal quadratic form
 \phi_N(x)   = (x - x_r(T))^\top Q_f (x - x_r(T))
 ```
 
-with $Q$, $Q_f$, $R$ supplied directly via `Settings` and $x_r(t)$ a reference
-trajectory (the `ref` keyword in `Settings`, a function `(t, T) -> Vector` of length
-$n_x$; defaults to zero) — the Hessian of a quadratic form is constant, so this
-yields $Q_t = r\,Q\,dt$, $R_t = r\,R\,dt$, and $Q_f = r\,Q_f$ exactly.
+where the user defines the weights and target $x_r(t)$ inside `costs`.
+The optional callback argument `x̄` represents the nominal mean. The local
+derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
@@ -80,7 +79,7 @@ trajectory.
 **Mixed state–control curvature is ignored.** A cross term such as
 $x^\top N u$ affects the mean trajectory. Its mixed derivative falls outside
 $Q_t$ and $R_t$, so it does not enter the Riccati equations or covariance
-cost directly. `build_funcs` warns when it detects such a term.
+cost directly. `build_problem` warns when it detects such a term.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 
@@ -96,7 +95,7 @@ Riccati/feedback-gain machinery.
 ## Control structure
 
 In this section and the next, to keep notation compact, $f_t, G_t, g_t, H_t, \ell_t, \phi_N$
-denote the **discretised** per-step maps produced by `build_funcs` (by default
+denote the **discretised** per-step maps produced by `build_problem` (by default
 $f_t(x,u) = x + f_{\text{cont}}(x,u)\,dt$, $G_t = G_{\text{cont}}\sqrt{dt}$,
 $g_t = g_{\text{cont}}\,dt$, $H_t = H_{\text{cont}}\sqrt{dt}$,
 $\ell_t = r\,\ell_{\text{cont}}\,dt$, $\phi_N = r\,\phi_{\text{cont}}$), so that
@@ -174,19 +173,21 @@ L_t = \bigl(B_t^\top S_{t+1} B_t + R_t\bigr)^{-1} B_t^\top S_{t+1} A_t
 
 ## Probabilistic constraints
 
-Box constraints can be enforced probabilistically at confidence level $\kappa$
-(e.g. $\kappa = 1.645$ for 90 %).  With
-$\operatorname{cov}(u_t) \approx L_t \Sigma_t L_t^\top$ and
-$\operatorname{cov}(x_t) \approx \Sigma_t + P_t$ (state chance bounds apply
-to the physical state $s_t$, $i = 1, \dots, n_s$, while $\xi$ keeps
-deterministic bounds):
+JuMP tightens each finite bound by $\kappa$ marginal standard deviations.
+For a Gaussian marginal, $\kappa = 1.645$ gives approximately 95% coverage
+on one side or 90% in a central interval. State chance bounds apply to all
+finite entries of `x_min` and `x_max`, including uncertain parameters.
+To restrict them to the physical state, set limits only on `dim.idx_s`
+and leave the remaining entries at `-Inf` and `Inf`.
+
+The control and state bounds use the following marginal approximations.
 
 ```math
 \bar{u}_{t,i} \pm \kappa\sqrt{(L_t \Sigma_t L_t^\top)_{ii}} \in [u_{\min,i},\, u_{\max,i}]
 ```
 
 ```math
-\bar{s}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [s_{\min,i},\, s_{\max,i}], \qquad i = 1, \dots, n_s
+\bar{x}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [x_{\min,i},\, x_{\max,i}], \qquad i = 1, \dots, n_x
 ```
 
 where $\Sigma_t$ approximates $\operatorname{cov}(\hat{x}_t)$ and evolves as:
@@ -209,7 +210,7 @@ the `helper_path` field of the backend, `JuMPBackend(; helper_path)`, given to `
   by per-node equalities to their compiled expressions; constant and parameter-only
   entries are folded in. All derivatives are produced by JuMP/MOI.
 - **`:oracle`** — all residuals of a step are one compiled function (built by
-  `build_funcs` with common-subexpression elimination, one per problem kind),
+  `build_problem` with common-subexpression elimination, one per problem kind),
   bundled into an `MOI.VectorNonlinearOracle`: a block-diagonal Jacobian whose
   Jacobian and Hessian are exact, by sparse forward-mode AD of that function. The
   nodes are evaluated in parallel.

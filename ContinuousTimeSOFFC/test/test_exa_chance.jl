@@ -1,12 +1,13 @@
 module ExaChanceTests
 
 using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFC: ProblemData, build_funcs
 const ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
 
 # Only position is observed. Both process and observation noise depend on the plan.
-dynamics(s,u,t,ξ,xr;ocp) = ([s[2], u[1] - 0.2s[2]], reshape([0., 0.05 + 0.01u[1]],2,1))
-costs(s,u,t,ξ,xr;ocp) = (0.1s[1]^2 + 0.1s[2]^2 + 0.5u[1]^2, 20(s[1]-1)^2 + s[2]^2)
-sensor(s,t,ξ;ocp) = ([s[1]], fill(ocp.par.η + 0.01s[1],1,1))
+dynamics(s,u,t, p) = ([s[2], u[1] - 0.2s[2]], reshape([0., 0.05 + 0.01u[1]],2,1))
+costs(s,u,t, p) = (0.1s[1]^2 + 0.1s[2]^2 + 0.5u[1]^2, 20(s[1]-1)^2 + s[2]^2)
+sensor(s,t, p) = ([s[1]], fill(p.η + 0.01s[1],1,1))
 position(x,t) = x[1]
 path(x,t,p) = x[2]^2 - 4 - t*p.η
 
@@ -33,10 +34,10 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
     @test JuMPBackend(chance_bounds=:state).chance_bounds === :state
 
-    d = Dimensions(N=11,ns=2,nu=1,nw=1,ny=1,nn=1)
-    settings = Settings(d; T=1.5, s0=zeros(2), P0=[.001 0.; 0. .001],
-                        smax=[.9, Inf], umin=[-5.], umax=[5.])
-    o = Ocp(d,(η=0.2,),settings)
+    d = Dimensions(N=11,nx=2,nu=1,nw=1,ny=1,nn=1)
+    settings = (; T=1.5, x0=zeros(2), P0=[.001 0.; 0. .001],
+                        x_max=[.9, Inf], u_min=[-5.], u_max=[5.])
+    o = ProblemData(d, (η=0.2,); settings...)
     f = build_funcs(dynamics,costs,sensor,o)
     target = InRegion(position,Interval(0.5,1.1))
     b = ExaBackend(b; noise_order=1, chance_terminal=target, terminal_probability=0.9)
@@ -128,14 +129,14 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 end
 
 # A constant random drift ξ is inferred from noisy position measurements.
-drift_ξ(s,u,t,ξ,xr;ocp) = ([u[1]+ξ[1],0.],reshape([.05+.01u[1],0.],2,1))
-cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
+drift_ξ(s,u,t, p) = ([u[1]+s[2],0.],reshape([.05+.01u[1],0.],2,1))
+cost_ξ(s,u,t, p) = (1+.5u[1]^2,20(s[1]-1)^2)
 
 @testset "Free duration and partial observations with uncertain drift" begin
-    d = Dimensions(N=11,ns=1,nξ=1,nu=1,nw=1,ny=1,nn=1)
-    settings = Settings(d;T=1.5,Tmin=.4,Tmax=2.,s0=[0.],P0=fill(.001,1,1),
-                        Σ=fill(.01,1,1),ξmax=[.5],umin=[-5.],umax=[5.])
-    o = Ocp(d,(η=.2,),settings)
+    d = Dimensions(N=11,nx=2, nξ=1,nu=1,nw=1,ny=1,nn=1)
+    settings = (;T=1.5,T_min=.4,T_max=2.,x0=zeros(2),P0=[.001 0.; 0. .01],
+                        x_max=[Inf,.5],u_min=[-5.],u_max=[5.])
+    o = ProblemData(d, (η=.2,); settings...)
     f = build_funcs(drift_ξ,cost_ξ,sensor,o)
     b = ExaBackend(method=:full_kkt,noise_order=1,chance_bounds=.95)
     s = build_soffc(o,f,b)

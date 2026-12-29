@@ -220,9 +220,9 @@ end
 MMResidual{F,A,B,G,C,H,L}(rhs, m) where {F,A,B,G,C,H,L} =
     MMResidual{F,A,B,G,C,H,L,typeof(rhs),typeof(m)}(rhs, m)
 
-function (k::MMResidual{F,A,B,G,C,H,L})(x, u, t, xr, p) where {F,A,B,G,C,H,L}
+function (k::MMResidual{F,A,B,G,C,H,L})(x, u, t, x̄, p) where {F,A,B,G,C,H,L}
     m = k.m
-    v = k.rhs(x, u, t, xr, p)
+    v = k.rhs(x, u, t, x̄, p)
     TM = eltype(v)
     Fm = _mm_factorize(reshape(v[m.rM], m.nm, m.nm))
     xdot = (F || A) ? _mm_solve_xdot(Fm, view(v, m.rf), m.identity_rows, m.mass_rows, m.nx, TM) : nothing
@@ -238,7 +238,7 @@ end
 
 """
     _mm_build(M_expr, f_rhs_expr, G_rhs_expr, C_nz, H_nz, ℓ_expr,
-              x, u, t, xᵣ, par_array, nx, nu, nw; cse)
+              x, u, t, x̄, par_array, nx, nu, nw; cse)
       -> (f_fun, A_fun, B_fun, G_fun, oracle_fun, i_nnzA, i_nnzB, i_nnzG)
 
 Full mass-matrix preprocessing pipeline. Called from `build_funcs` when the
@@ -260,7 +260,7 @@ where ẋ = M⁻¹f_rhs. The ∂M/∂x correction is accumulated as a sparse loo
 over `i_nnz_dMdx` (from ∂vech(M)/∂x, half the entries of ∂vec(M)/∂x by symmetry).
 """
 function _mm_build(M_expr, f_rhs_expr, G_rhs_expr, C_nz, H_nz, ℓ_expr,
-    x, u, t, xᵣ, par_array, nx, nu, nw; cse::Bool=true)
+    x, u, t, x̄, par_array, nx, nu, nw; cse::Bool=true)
 
     @info "Mass-matrix dynamics: computing inversion-free symbolic Jacobians..."
 
@@ -322,7 +322,7 @@ function _mm_build(M_expr, f_rhs_expr, G_rhs_expr, C_nz, H_nz, ℓ_expr,
         nm, nx, nu, nw, nA, nB, nG)
 
     # One MMResidual per block selection: its inversion-free pieces are compiled
-    # as ONE cse'd function of (x, u, t, xᵣ, p). Only the nm×nm mass sub-block is
+    # as ONE cse'd function of (x, u, t, x̄, p). Only the nm×nm mass sub-block is
     # compiled (M is never inverted symbolically nor materialised in full).
     M_sub_expr = vec(M_expr[mass_rows, mass_rows])
     function mm_map(; f=false, A=false, B=false, G=false, C=false, H=false, ℓ=false)
@@ -336,7 +336,7 @@ function _mm_build(M_expr, f_rhs_expr, G_rhs_expr, C_nz, H_nz, ℓ_expr,
         ℓ && push!(pieces, :rℓ => [ℓ_expr])
         ends = cumsum([length(last(pc)) for pc in pieces])
         ranges = NamedTuple(first(pc) => (e - length(last(pc)) + 1):e for (pc, e) in zip(pieces, ends))
-        rhs = _build_rgf(reduce(vcat, last.(pieces)), x, u, t, xᵣ, par_array; cse)
+        rhs = _build_rgf(reduce(vcat, last.(pieces)), x, u, t, x̄, par_array; cse)
         return MMResidual{f,A,B,G,C,H,ℓ}(rhs, merge(maps, ranges))
     end
 

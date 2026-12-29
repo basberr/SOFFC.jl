@@ -2,15 +2,14 @@
 ###         Dynamics functions            ###
 #############################################
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
+function dynamics(x, u, t, par)
 
-    (; dim, par) = ocp
     (; visc, stiff, grav, lc, ma, m5pound, le, J, σₐ, umin, umax, ρ1, ρ2, ω1, ω2, kn, ks, kv) = par
-    (; nx, nw, nξ) = dim
+    nx, nw = length(x), 3
 
     k = (ma * grav * lc + m5pound * grav * le)
 
-    θ, θ̇, zθ_prop, zθ_vis = s[1], s[2], s[3], s[4]
+    θ, θ̇, zθ_prop, zθ_vis = x[1], x[2], x[3], x[4]
 
     ũ = sat.(u; umin=umin, umax=umax)
     u₁, u₂ = ũ[1], ũ[2]
@@ -21,7 +20,6 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
         (kn * (u₁ - u₂) - ks * (u₁ + u₂) * θ - kv * (u₁ + u₂) * θ̇ - visc * θ̇ - stiff * θ + k * sin(θ)) / J,
         (θ - zθ_prop) / ρ1, # observed variables
         (θ - zθ_vis) / ρ2, # observed variables
-        zeros(nξ) # external randomness parameter
     )
 
     # Diffusion term

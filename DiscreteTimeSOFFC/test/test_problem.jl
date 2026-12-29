@@ -1,147 +1,206 @@
-using Test, DiscreteTimeSOFFC
+import Random, JuMP
+using Test, LinearAlgebra, DiscreteTimeSOFFC
 
-@testset "Compiled problem" begin
-    dims() = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
-    dynamics(s, u, t, ξ, xr; ocp) = ([u[1] - s[1]], [ocp.par.σ;;])
-    costs(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
-    outputs(s, t, ξ; ocp) = (copy(s), [0.1;;])
-    par = Parameters(σ=1, T=2)
-    opts = (; s0=[0.0], Q=[2.0;;])
-    dim = dims()
-    set = Settings(; opts...)
-    prob = build_problem(; dim, par, set, dynamics, costs, outputs, problem_name="toy", cse=false)
-    @test_throws UndefKeywordError build_problem(; dim, par, dynamics, costs)
+@testset "Public problem API" begin
+    dim = Dimensions(N=11, nx=2, nξ=1, nu=1, nw=1, ny=1)
+    dynamics(x,u,t,p) = ([u[1] + x[2], 0.0], [p.σ; 0.0;;])
+    costs(x,u,t,p) = error("The mean-aware signature should take precedence")
+    costs(x,u,t,p,x̄) = ((x[1] - x̄[1])^2 + u[1]^2, (x[1] - t/p.T)^2)
+    outputs(x,t,p,x̄) = ([x[1] - x̄[1]], [1.0;;])
+    args = (; dim, dynamics, costs, outputs, T=1.0, par=Parameters(σ=1))
+    initial = zeros(2)
+    prob = build_problem(; args..., problem_name="toy", x0=initial,
+        P0=p -> diagm([p.σ, 0.0]), u_min=[0.0], u_max=p -> [p.σ])
+    @test prob isa Problem
+    @test occursin("toy", repr(prob)) && length(repr(prob)) < 300
+    @test prob.par.σ === 1.0
+    @test prob.T == prob.par.T == 1.0
+    @test prob.cost_scale == 1.0
+    @test prob.dim.idx_s == 1:1 && prob.dim.idx_ξ == 2:2
+    @test prob.x_min == fill(-Inf, 2)
+    @test prob.x0_min == prob.x0_max == zeros(2)
+    @test prob.u_max == [1.0]
+    @test hasproperty(prob, :P0)
+    @test prob.fun.uses_mean
+    @test prob.xf === nothing
+    @test_throws ArgumentError prob.u_min[1] = -1.0
+    @test_throws ArgumentError prob.x0 .= 1.0
+    @test_throws ArgumentError prob.P0[1, 1] = 0.0
+    @test copy(prob.P0) == diagm([1.0, 0.0])
+    initial[1] = 2.0
+    # The deviation vanishes at the nominal state but its curvature survives.
+    x = [2.0, 0.0]
+    inputs = (x, [0.0], 0.0, x, 1.0, DiscreteTimeSOFFC.get_par_array(prob.par))
+    @test iszero(prob.fun.ℓ_fun(inputs...))
+    @test only(prob.fun.Q_fun(inputs...)) ≈ 1.0
+    sensor_inputs = (x, 0.0, x, 1.0, inputs[end])
+    @test iszero(only(prob.fun.g_fun(sensor_inputs...)))
+    @test only(prob.fun.C_fun(sensor_inputs...)) ≈ 1.0
+    deter, sooc, soffc = build_det(prob), build_sooc(prob), build_soffc(prob)
+    @test deter.data === sooc.data === soffc.data === prob.data
+    @test deter.fun === sooc.fun === soffc.fun === prob.fun
+    @test_throws ArgumentError set_par!(deter; σ=-1.0)
+    @test prob.par.σ === 1.0 && prob.u_max == [1.0]
+    @test_throws ArgumentError set_par!(prob; bad=0.0)
+    set_par!(prob; σ=0.25, T=2.0)
+    @test prob.T == 2.0 && prob.u_max == [0.25]
+    @test prob.x0 == zeros(2) && prob.u_min == [0.0]
+    @test sooc.data.bounds.P0 == diagm([0.25, 0.0])
+    @test soffc.data.par.σ == 0.25
+    @test_throws DimensionMismatch build_problem(; args..., x0=[1.0])
+    @test_throws ArgumentError build_problem(; args..., P0=[1.0 0.1; 0.1 1.0])
+    @test_throws ArgumentError build_problem(; args..., P0=diagm([1.0, -0.1]))
+    @test_throws ArgumentError build_problem(; args..., dynamics=identity)
+    @test_throws ArgumentError build_problem(; args..., costs=identity)
+    @test_throws ArgumentError build_problem(; args..., outputs=identity)
+    @test_throws ArgumentError build_problem(; args..., costs=(x,u,t,p) -> (0.0, u[1]^2))
+    @test_throws DimensionMismatch build_problem(; args..., outputs=(x,t,p)->(x,[1.0;;]))
+    @test_throws ArgumentError build_problem(; args..., cost_scale=0.0)
+    @test_throws ArgumentError build_problem(; args..., par=(T=2.0, σ=1.0))
+    broken(x,u,t,p) = error("error inside dynamics")
+    @test_throws "error inside dynamics" build_problem(; args..., dynamics=broken)
+    @test_throws DimensionMismatch build_sooc(prob; P_min=zeros(1,1))
+    @test_throws ArgumentError build_soffc(prob; S_min=ones(2,2), S_max=zeros(2,2))
+    draw(values, idx, ξ0) = DiscreteTimeSOFFC._initial_sampler(dim, x, zeros(2,2), 2, values, idx, ξ0)
+    @test draw(nothing, nothing, [0.1 0.2])(nothing, 2) == [2.0, 0.2]
+    @test draw([3.0], [1], nothing)(nothing, 1) == [3.0, 0.0]
+    @test_throws ArgumentError draw([1.0], [1], [1.0])
+    @test_throws ArgumentError draw([1.0,2.0], [1,1], nothing)
+    @test_throws DimensionMismatch draw([1.0], nothing, nothing)
+end
 
-    @testset "Interactive summaries" begin
-        for text in (repr(prob), repr(MIME"text/plain"(), prob))
-            @test all(occursin(label, text) for label in
-                ("toy", "N=5", "ns=1", "nu=1", "outputs=true", "σ"))
-            @test length(text) < 200
-            @test !occursin("RuntimeGeneratedFunction", text)
-        end
-        @test repr(Settings()) == "Settings()"
-        @test repr(Settings(T=1.0, s0=[0.0])) == "Settings(T=1.0, s0=[0.0])"
-        @test length(repr(MIME"text/plain"(), Settings(P0=zeros(100, 100)))) < 100
+@testset "Parameter-free deterministic model" begin
+    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1), T=1.0,
+        dynamics=(x,u,t,p) -> [u[1]], costs=(x,u,t,p) -> (u[1]^2, 0.0),
+        x0=[0.0], xf=[1.0])
+    @test !prob.fun.uses_mean
+    deter = build_det(prob)
+    solve!(deter; init=0.0, print_iter=false)
+    @test is_solved(deter)
+    @test deter.sol.x[1,end] ≈ 1.0
+end
+
+@testset "Parameter updates and matrix bounds" begin
+    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, nw=1, ny=1), T=1.0,
+        par=Parameters(a=1.0), x0=p -> [p.a], P0=[0.01;;],
+        dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]),
+        costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
+        outputs=(x,t,p) -> (x, [1.0;;]))
+    sooc = build_sooc(prob; P_max=[0.1;;])
+    soffc = build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    for limits in ((; P_max=[0.1;;]), (; S_min=[0.0;;]), (; Σ_max=[1.0;;]))
+        constrained = build_soffc(prob; limits...)
+        @test_throws ArgumentError solve!(constrained; λ=0.5)
+        @test_throws ArgumentError solve!(constrained; bilevel_approx=true)
     end
-
-    @testset "Deferred settings" begin
-        spec = Settings(T=1.0, s0=[0.0])
-        @test spec.T == 1.0
-        @test spec.s0 == [0.0]
-        @test propertynames(spec) == (:T, :s0)
-        @test !hasproperty(spec, :P0)
-        @test_throws ArgumentError spec.P0
-        resolved = Ocp(dim, Parameters(), spec)
-        @test resolved.T == spec.T
-        @test resolved.set.s0min == spec.s0
-        @test resolved.set.P0 == Settings(dim).P0
-        @test_throws "Q must" Ocp(dim, par, Settings(Q=zeros(2, 2)))
+    for q in (sooc, soffc)
+        solve!(q; init=0.0, print_iter=false)
+        @test is_solved(q)
+        @test q.sol.x[1,1] ≈ 1.0
     end
+    @test soffc.sol.σ !== nothing
+    solve!(sooc; init=0.0, chol=true, print_iter=false)
+    @test is_solved(sooc) && maximum(sooc.sol.p) <= 0.1
+    solve!(soffc; init=0.0, chol=true, print_iter=false)
+    @test is_solved(soffc) && maximum(soffc.sol.σ) <= 1.0
+    set_par!(prob; a=0.5)
+    solve!(sooc; init=0.0, print_iter=false)
+    @test is_solved(sooc)
+    @test sooc.sol.x[1,1] ≈ 0.5
+end
 
-    # The lower-level API remains the reference for defaults and compilation.
-    old = Ocp(dims(), (σ=1, T=2), Settings(dims(); opts...))
-    fun = build_funcs(dynamics, costs, outputs, old)
-    @test prob isa CompiledProblem
-    @test prob.ocp.par == old.par
-    @test prob.ocp.par.σ === 1.0
-    @test prob.ocp.set.Q == old.set.Q
-    @test prob.ocp.set.P0 == old.set.P0
-    @test prob.ocp.set.umax == old.set.umax
-    args = ([0.1], [0.2], 0.0, [0.0], 0.5, DiscreteTimeSOFFC.get_par_array(old.par))
-    @test prob.fun.f_fun(args...) ≈ fun.f_fun(args...)
-    @test prob.fun.G_fun(args...) ≈ fun.G_fun(args...)
-
-    backend = JuMPBackend(optim=:madnlp)
-    for build in (build_det, build_sooc, build_soffc)
-        cfg = build(prob, backend)
-        @test cfg isa typeof(build(old, fun, backend))
-        @test cfg.problem_name == "toy"
-        @test cfg.backend === backend
-        @test cfg.ocp === prob.ocp
-        @test cfg.fun === prob.fun
+@testset "Parameter validation and structural updates" begin
+    args = (; dim=Dimensions(N=6, nx=1, nu=1, ny=1), T=1.0,
+        dynamics=(x,u,t,p) -> [u[1]], costs=(x,u,t,p) -> (u[1]^2, x[1]^2),
+        outputs=(x,t,p) -> (x, [1.0;;]), x0=p -> [p.a > 0 ? 1.0 : NaN])
+    prob = build_problem(; args..., par=(a=1.0,))
+    for invalid in ((ϵmin=0.0,), (κ=-1.0,), (κ=Inf,), (δ=-0.1,),)
+        @test_throws ArgumentError build_problem(; args..., par=merge((a=1.0,), invalid))
+        @test_throws ArgumentError set_par!(prob; a=0.0, invalid...)
+        @test prob.par.a == 1 && prob.x0 == [1.0]
     end
-    deter = build_det(prob; problem_name="other")
-    @test deter.problem_name == "other"
-    @test set_par!(prob; σ=0.25) === prob
-    @test deter.ocp.par.σ == 0.25
-    set_par!(deter; σ=0.5)
-    @test prob.ocp.par.σ == 0.5
-    @test_throws ErrorException set_par!(prob; unknown=1)
-
-    @testset "Basic and mixed callbacks" begin
-        dyn(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
-        loss(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
-        obs(x, t, p) = (copy(x), [0.1;;])
-        basic = build_problem(; dim, par, set, dynamics=dyn, costs=loss, outputs=obs)
-        sensor_args = ([0.1], 0.0, 0.5, args[end])
-        for field in (:f_fun, :G_fun, :A_fun, :ℓ_fun, :Q_fun)
-            @test getproperty(basic.fun, field)(args...) ≈ getproperty(fun, field)(args...)
-        end
-        for field in (:g_fun, :H_fun, :C_fun)
-            @test getproperty(basic.fun, field)(sensor_args...) ≈ getproperty(fun, field)(sensor_args...)
-        end
-        set_par!(basic; σ=0.25)
-        updated = DiscreteTimeSOFFC.get_par_array(basic.ocp.par)
-        @test basic.fun.G_fun(args[1:end-1]..., updated) ≈ 0.25 .* fun.G_fun(args...)
-
-        # Uncertain parameters are part of x, distinct from the tunable p.
-        aug = Dimensions(N=5, ns=1, nξ=1, nu=1, nw=1, ny=1)
-        aug_dyn(x, u, t, p) = ([x[2] * u[1], zero(t)], [p.σ; zero(t);;])
-        aug_obs(x, t, p; kw...) = ([x[1] + x[2]], [p.σ;;])
-        mixed = build_problem(; dim=aug, par, set, dynamics=aug_dyn, costs, outputs=aug_obs)
-        @test mixed.fun.user_fun.costs === costs
-        x = [0.1, 0.4]
-        @test mixed.fun.f_fun(x, [0.5], 0.0, zeros(2), 0.5, args[end]) ≈ [0.2, 0.4]
-        @test mixed.fun.g_fun(x, 0.0, 0.5, args[end]) ≈ [0.25]
-        @test prob.fun.user_fun.outputs === outputs
-
-        # A reference takes precedence over four arguments. A keyword splat alone
-        # must not turn a basic callback into a general one.
-        track_dyn(x, u, t, p) = error("missing reference")
-        track_dyn(x, u, t, p, xᵣ; kw...) = ([u[1] + x[2] + p.σ * (xᵣ[1] - x[1]), zero(t)], [p.σ; zero(t);;])
-        track_cost(x, u, t, p, xᵣ) = ((x[1] - xᵣ[1])^2 + u[1]^2, p.σ * (x[1] - xᵣ[1])^2)
-        tracking = build_problem(; dim=aug, par, set, dynamics=track_dyn, costs=track_cost, outputs=aug_obs)
-        xᵣ = [0.3, 0.0]
-        inputs = (x, [0.5], 0.0, xᵣ, 0.5, args[end])
-        @test tracking.fun.f_fun(inputs...) ≈ [0.65, 0.4]
-        @test tracking.fun.ℓ_fun(inputs...) ≈ 0.5 * 0.29
-        @test tracking.fun.ϕ_fun(x, 0.0, xᵣ, updated) ≈ 0.25 * 0.04
-
-        # Stored callbacks also read the current parameters after an update.
-        set_par!(tracking; σ=0.25)
-        maps = tracking.fun.user_fun
-        @test maps.dynamics([0.1], [0.5], 0.0, [0.4], xᵣ; ocp=tracking.ocp)[2][1, 1] == 0.25
-        @test maps.outputs([0.1], 0.0, [0.4]; ocp=tracking.ocp)[2] == [0.25;;]
-
-        # Prefer the general form and propagate errors from its body.
-        broken(x, u, t, p) = dyn(x, u, t, p)
-        broken(s, u, t, ξ, xr; ocp, kw...) = error("inside dynamics")
-        @test_throws "inside dynamics" build_problem(; dim, par, set, dynamics=broken, costs)
-        @test_throws ArgumentError build_problem(; dim, par, set, dynamics=identity, costs)
-        @test_throws ArgumentError build_problem(; dim, par, set, dynamics, costs=identity)
-        @test_throws ArgumentError build_problem(; dim, par, set, dynamics, costs, outputs=identity)
+    @test_throws ArgumentError build_sooc(prob; P_max=[-1.0;;])
+    @test_throws ArgumentError build_soffc(prob; S_max=[-1.0;;])
+    @test_throws ArgumentError build_soffc(prob; Σ_max=[-1.0;;])
+    @test build_soffc(prob; Σ_max=[1.0;;]).chance_bounds == :covariance
+    @test build_soffc(prob; Σ_max=[Inf;;]).chance_bounds == false
+    q = build_det(prob)
+    solve!(q; init=0.0, print_iter=false)
+    for a in (0.0, 1.0)
+        x = q.mod[:x]
+        set_par!(prob; a)
+        solve!(q; init=0.0, print_iter=false)
+        @test is_solved(q) && q.mod[:x] !== x
+        @test q.sol.x[1, 1] ≈ a atol=1e-5
     end
+end
 
-    initial_state(dim, p) = Settings(s0=fill(p.σ, dim.ns))
-    data = Parameters(σ=0.2, T=2.0)
-    @test_throws ArgumentError build_problem(; dim, par=data, set=initial_state, dynamics, costs)
-    open = build_problem(; dim, par=data, set=initial_state(dim, data), dynamics, costs, xref_mean=true)
-    @test open.fun.xref_mean
-    @test build_det(open) isa Det
-    @test build_sooc(open) isa Sooc
-    @test_throws "outputs" build_soffc(open)
-    set_par!(open; σ=0.4)
-    @test open.ocp.set.s0min == [0.2]
+@testset "Active physical covariance limit" begin
+    # P(T) = 0.01 + ∫u² dt. The unconstrained u = 1 exceeds the cap.
+    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, nw=1),
+        T=1.0, x0=[0.0], P0=[0.01;;], dynamics=(x,u,t,p) -> ([u[1]], [u[1];;]),
+        costs=(x,u,t,p) -> ((u[1]-1)^2, 0.0))
+    q = build_sooc(prob; P_max=[0.26;;])
+    for chol in (false, true)
+        solve!(q; init=0.4, autoscale=true, chol, print_iter=false)
+        @test is_solved(q)
+        @test q.sol.p[1, end] ≈ 0.26 atol=1e-5
+    end
+end
 
-    # No model parameters are needed for a fixed noise amplitude.
-    fixed_noise(s, u, t, ξ, xr; ocp) = ([u[1] - s[1]], [0.1;;])
-    ready = Settings(dims(); T=1.0)
-    exact = build_problem(; dim=dims(), set=ready, dynamics=fixed_noise, costs,
-        filter_exact=true, semi_implicit=true)
-    @test exact.ocp.set === ready
-    @test exact.ocp.par == Ocp(dim, Parameters(), ready).par
-    @test occursin("outputs=false", repr(exact))
-    @test build_det(exact) isa Det
-    @test exact.fun.user_fun.filter_exact && exact.fun.user_fun.semi_implicit
-    @test_throws "Q must" build_problem(; dim=dims(), par, set=Settings(Q=zeros(2, 2)), dynamics, costs)
+@testset "Mean-dependent dynamics and singular initial covariance" begin
+    args = (; dim=Dimensions(N=7, nx=2, nξ=1, nu=1, nw=1), T=1.0,
+        x0=[1.0, 0.0], P0=diagm([0.0, 0.01]),
+        costs=(x,u,t,p,x̄) -> ((x[1]-x̄[1])^2 + u[1]^2, x[1]^2))
+    dyn(x,u,t,p,x̄) = ([u[1] + x̄[1] - x[1], 0.0], [0.1; 0.0;;])
+    mass(x,u,t,p,x̄) = (dyn(x,u,t,p,x̄)..., [2.0 0.0; 0.0 1.0])
+    for (dynamics, helper_path) in ((dyn, :tracing), (dyn, :oracle), (mass, :oracle))
+        prob = build_problem(; args..., dynamics)
+        q = build_sooc(prob, JuMPBackend(; helper_path))
+        traj = Traj(q; n=4)
+        @test_throws ErrorException simulate!(traj, q)
+        solve!(q; init=0.0, chol=true, print_iter=false)
+        @test is_solved(q)
+        samples = [0.1 0.2 0.3 0.4]
+        Random.seed!(21)
+        simulate!(traj, q; x0=samples, x0_idx=[2])
+        @test traj.xs[1, 1, :] == fill(q.sol.x[1, 1], 4)
+        @test traj.xs[2, 1, :] == vec(samples)
+        first_run = copy(traj.xs)
+        Random.seed!(21)
+        simulate!(traj, q; ξ0=samples)
+        @test traj.xs == first_run
+    end
+end
+
+@testset "Bi-level model revision and delayed mean" begin
+    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, ny=1, nw=1),
+        T=1.0, par=(δ=0.25, a=1.0), x0=p -> [p.a], P0=[0.01;;],
+        dynamics=(x,u,t,p) -> ([p.T*u[1]], [0.1;;]),
+        costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
+        outputs=(x,t,p,x̄) -> (x - x̄, [1.0;;]))
+    q = build_soffc(prob)
+    opts = (; λ=0.5, init=0.0, print_iter=false)
+    solve!(q; opts...)
+    first_x = q.sooc.mod[:x]
+    set_par!(prob; T=2.0, a=0.5)
+    solve!(q; opts...)
+    @test is_solved(q)
+    @test q.sooc.data.revision == prob.data.revision
+    @test q.sooc.data.T_min == q.sooc.data.T_max == 2.0
+    @test q.sol.x[1,1] ≈ 0.5
+    second_x = q.sooc.mod[:x]
+    @test second_x !== first_x
+    solve!(q; opts...)
+    @test q.sooc.mod[:x] === second_x
+    @test size(q.lqg.A[1]) == (2,2)
+    traj = Traj(q; n=6)
+    Random.seed!(22)
+    simulate!(traj, q)
+    first_run = copy(traj.xs)
+    set_par!(prob; T=1.0)
+    @test build_lqg(q).B == q.lqg.B
+    Random.seed!(22)
+    simulate!(traj, q)
+    @test traj.xs == first_run
 end
