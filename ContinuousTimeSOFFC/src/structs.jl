@@ -215,7 +215,7 @@ problem's `ini` is `nothing` until then, or until its first `solve!`).
 
 Constructors
 ------------
-- `Iniguess(x, u, t, a, b, c, g, h; K, L, s, p, σ, ẋ, u_mid)` —
+- `Iniguess(x, u, t, a, b, c, g, h; K, L, s, p, σ, ẋ, u_mid, L_mid)` —
   from arrays; covariance, LQG and `ẋ` fields are keyword-optional (default `nothing`).
 - `Iniguess(x, u, t, a, b, c, g, h, K, L, s, p, σ; ẋ)` — fully specified.
 
@@ -250,8 +250,9 @@ struct Iniguess{TY<:Real}
     # Oracle path needs it
     ẋ::Union{Nothing, Matrix{TY}}   # nx × N
 
-    # Exact control samples on transfer between reduced midpoint problems.
+    # Exact control and held gain samples on transfer between reduced midpoint problems.
     u_mid::Union{Nothing, Matrix{TY}}
+    L_mid::Union{Nothing, Array{TY,3}}
 
     # ---- General array constructor (covariance, LQG and ẋ fields are optional keywords) ----
     function Iniguess(x::Matrix{TY}, u::Matrix{TY}, t::Vector{TY},
@@ -263,9 +264,10 @@ struct Iniguess{TY<:Real}
                       p::Union{Nothing,Matrix{TY}}  = nothing,
                       σ::Union{Nothing,Matrix{TY}}  = nothing,
                       ẋ::Union{Nothing,Matrix{TY}}  = nothing,
-                      u_mid::Union{Nothing,Matrix{TY}} = nothing) where {TY<:Real}
+                      u_mid::Union{Nothing,Matrix{TY}} = nothing,
+                      L_mid::Union{Nothing,Array{TY,3}} = nothing) where {TY<:Real}
         return new{TY}(x, u, t, a, b, c, g, h,
-                       K, L, s, p, σ, ẋ, u_mid)
+                       K, L, s, p, σ, ẋ, u_mid, L_mid)
     end
 
     # ---- Fully-specified constructor (all LQG fields required, ẋ optional) ----
@@ -276,7 +278,7 @@ struct Iniguess{TY<:Real}
                       s::Matrix{TY},  p::Matrix{TY},  σ::Matrix{TY};
                       ẋ::Union{Nothing,Matrix{TY}}  = nothing) where {TY<:Real}
         return new{TY}(x, u, t, a, b, c, g, h,
-                       K, L, s, p, σ, ẋ, nothing)
+                       K, L, s, p, σ, ẋ, nothing, nothing)
     end
 end
 
@@ -713,7 +715,7 @@ structure or the solver options changed, in which case it is rebuilt.
 """
 Base.@kwdef struct SolveOptions
     tol::Union{Nothing,Float64} = nothing
-    max_iter::Int = 5000
+    max_iter::Int = 500
     print_iter::Bool = true
     warm_start::Bool = false
     mu_adaptive::Bool = false
@@ -731,9 +733,9 @@ end
     Det{TY}
 
 Container for the deterministic optimal control problem (noise ignored): the mean
-trajectory minimising `∫ℓ + ϕ`. Built by `build_det`; results in `det.sol.x`,
-`det.sol.u` and `det.cost`. Its solution is the recommended starting point of a
-SOFFC initial guess (`build_iniguess(soffc, det.sol)`).
+trajectory minimising `∫ℓ + ϕ`. Built by `build_det`; results in `deter.sol.x`,
+`deter.sol.u` and `deter.cost`. Its solution is the recommended starting point of a
+SOFFC initial guess (`build_iniguess(soffc, deter.sol)`).
 """
 mutable struct Det{TY<:Real}
     problem_name::String
@@ -742,6 +744,7 @@ mutable struct Det{TY<:Real}
     fun::Funcs
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
+    exa_stats::Union{Nothing,NamedTuple}  # last Exa solve, independent of engine reuse
     ini::Union{Nothing,Iniguess}   # nothing until the first solve! (or build_iniguess)
     sol::DetSolution
 
@@ -774,6 +777,7 @@ mutable struct Sooc{TY<:Real}
     fun::Funcs
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
+    exa_stats::Union{Nothing,NamedTuple}  # last Exa solve, independent of engine reuse
     ini::Union{Nothing,Iniguess}   # nothing until the first solve! (or build_iniguess)
     sol::SoocSolution
 
@@ -875,6 +879,7 @@ mutable struct Soffc{TY<:Real}
     lqg::Union{Nothing,Lqg}
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
+    exa_stats::Union{Nothing,NamedTuple}  # last Exa solve, independent of engine reuse
     ini::Union{Nothing,Iniguess}   # nothing until the first solve! (or build_iniguess)
     sol::SoffcSolution
 
@@ -903,7 +908,7 @@ end
 """
     Traj(soffc; n=100)
     Traj(sooc; n=100)
-    Traj(det)
+    Traj(deter)
 
 Pre-allocated container for `n` Monte-Carlo closed-loop (soffc) or open-loop
 (sooc) trajectories, or for the single noise-free trajectory of a `Det`.

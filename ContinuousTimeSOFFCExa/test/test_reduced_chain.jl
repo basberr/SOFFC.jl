@@ -100,7 +100,7 @@ end
     flows = [mp.MomentFlow(1,1) for _ in 1:2]
     flows[1].B[1] = 1.
     flows[2].C[1] = 2.
-    nk = mp.NewtonKrylov(blocks,[1],[1,2],flows,mp.FeedbackStep[],zeros(1,0),
+    nk = mp.NewtonKrylov(blocks,[1],[1,2],flows,mp.FeedbackStep{Float64}[],zeros(1,0),
         ntuple(_->zeros(1,1),5),ntuple(_->zeros(4),6),true,false,false,0,0)
     B = mp.Solver(base,4,2)
     B.newton = nk

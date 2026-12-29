@@ -3,7 +3,7 @@
 #--------------------------------------------
 
 """
-    solve!(det::Det, backend=det.backend; kwargs...)
+    solve!(deter::Det, backend=deter.backend; kwargs...)
     solve!(sooc::Sooc, backend=sooc.backend; kwargs...)
     solve!(soffc::Soffc, backend=soffc.backend; kwargs...)
 
@@ -12,7 +12,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 
 | Problem | Solution | Cost |
 |---------|----------|------|
-| `Det`   | `det.sol.x`, `det.sol.u` | `Σℓ + ϕ` |
+| `Det`   | `deter.sol.x`, `deter.sol.u` | `Σℓ + ϕ` |
 | `Sooc` | `sooc.sol.x`, `sooc.sol.u`, `sooc.sol.p` (open-loop covariance, vech) | `Σ(ℓ + tr(QP)) + ϕ + tr(Qf P_N)` |
 | `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance bounds); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
 
@@ -49,9 +49,9 @@ optimizer without rebuilding the model; a change of `helper_path` or
 
 | Keyword | Default | Description |
 |---------|---------|-------------|
-| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
+| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
 | `tol` | `1e-6` | Solver convergence tolerance |
-| `max_iter` | `5000` | Maximum number of solver iterations |
+| `max_iter` | `500` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
 | `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |
@@ -157,7 +157,7 @@ function _record_status!(prob, model::JuMP.Model, opts::SolveOptions, name::Abst
 end
 
 """
-    is_solved(det | sooc | soffc) -> Bool
+    is_solved(deter | sooc | soffc) -> Bool
 
 Whether the last `solve!` of the problem converged to a locally optimal, feasible
 point. `false` before the first `solve!` and after a solve that stopped early
@@ -171,7 +171,7 @@ inner SOOC solve (the one at the returned `λ`).
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia
-solve!(soffc; init=det.sol)
+solve!(soffc; init=deter.sol)
 is_solved(soffc) || error("SOFFC did not converge")
 ```
 """
@@ -246,9 +246,9 @@ function _update_det_model!(det::Det, opts::SolveOptions)
 end
 
 """
-    compute_cost!(det)
+    compute_cost!(deter)
 
-`det.cost = Σℓ + ϕ` along `det.sol`.
+`deter.cost = Σℓ + ϕ` along `deter.sol`.
 """
 function compute_cost!(det::Det)
     det.cost = _mean_cost(det.ocp, det.fun, det.sol.x, det.sol.u, det.sol.t)

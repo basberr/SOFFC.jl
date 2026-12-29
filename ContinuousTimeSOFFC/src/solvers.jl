@@ -3,7 +3,7 @@
 #--------------------------------------------
 
 """
-    solve!(det::Det, backend=det.backend; kwargs...)
+    solve!(deter::Det, backend=deter.backend; kwargs...)
     solve!(sooc::Sooc, backend=sooc.backend; kwargs...)
     solve!(soffc::Soffc, backend=soffc.backend; kwargs...)
 
@@ -12,7 +12,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 
 | Problem | Solution | Cost |
 |---------|----------|------|
-| `Det`   | `det.sol.x`, `det.sol.u` | `∫ℓ + ϕ` |
+| `Det`   | `deter.sol.x`, `deter.sol.u` | `∫ℓ + ϕ` |
 | `Sooc` | `sooc.sol.x`, `sooc.sol.u`, `sooc.sol.p` (open-loop covariance, vech) | `∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N)` |
 | `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance bounds or Exa’s covariance formulation); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
 
@@ -23,38 +23,26 @@ structural option changed. Exa chance solves rebuild the event constraints on ea
 Every keyword has a fixed default: nothing is remembered from a previous call.
 Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
 
-# Where each option lives
-
-| Home | Options |
-|------|---------|
-| `build_det`/`build_sooc`/`build_soffc` (the problem) | `problem_name` |
-| backend (how it is modelled/solved) | `JuMPBackend(; optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)`, `ExaBackend(; method, gain_policy, linear_solver, device, eval_on, eltype, formulation, noise_order, cross_terms, chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability, kwargs)` |
-| `solve!` keywords (this call) | everything below |
-
-The `solve!` options are generic: each backend translates them for its solver
-(e.g. `mu_adaptive = true` is Ipopt's `mu_strategy = "adaptive"` and MadNLP's
-`QualityFunctionUpdate` barrier). Solver-specific settings that have no generic
-option go, verbatim, in the backend's `kwargs` (applied last, so they win).
-
 # Backend
 
-The optional positional `backend` defaults to `x.backend`, i.e. the backend given
-to `build_*(ocp, fun, backend)` (default `JuMPBackend()`); passing one
-replaces `x.backend`, e.g. `solve!(soffc, JuMPBackend(soffc.backend; optim=:madnlp))`.
-A change of `optim`/`linear_solver`/`kwargs` (or of the options below)
-re-attaches the optimizer without rebuilding the model; a change of
-`helper_path` or `chance_bounds` rebuilds it; a change of `discretization`
-(including a switch to `ExaBackend`, which also supports reduced KKT on `:implicit_midpoint`)
-re-grids the problem: the current solution, or else the current guess, is
-interpolated onto the new grid.
+The problem stores the backend chosen at construction. The default is
+[`JuMPBackend`](@ref). Pass a new backend to replace it, for example
+`solve!(soffc, ExaBackend(method=:reduced_kkt))`. Changing discretization
+interpolates the current solution or guess onto the new grid.
+
+JuMP can replace the optimizer without rebuilding the model. Changing
+`helper_path` or `chance_bounds` rebuilds it. With [`ExaBackend`](@ref),
+`iterative=true` reuses a compatible solver for ordinary solves.
+Solver-specific options in the backend's `kwargs` take precedence over
+generic options passed to `solve!`.
 
 # Keyword arguments (all problems and backends)
 
 | Keyword | Default | Description |
 |---------|---------|-------------|
-| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`det.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
-| `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-8` for reduced KKT and all chance solves. Other full KKT solves use `1e-6` for Float64 and `1e-4` for Float32. |
-| `max_iter` | `5000` | Maximum number of solver iterations |
+| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
+| `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-4` for Float32. For Float64 it uses `1e-8` for reduced KKT and chance solves, and `1e-6` for other full KKT solves. |
+| `max_iter` | `500` | Maximum iterations per solve, or per inner solve with Exa chance constraints. |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
 | `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |
@@ -63,20 +51,10 @@ interpolated onto the new grid.
 | `iterative` | `false` | Start from the previous solution of this object (when it has one; otherwise from `init`) |
 | `save_inifile` | `false` | Save the solution as a warm-start file |
 
-For `Sooc` and `Soffc` also `chol = false` (parameterise covariances via their
-Cholesky factor, JuMP only) and `autoscale = false`: rescale the covariance
-decision variables to O(1), and divide their flow rows and boundary pins by the
-same scales, so that each residual is relative to the size of its entry (a pure
-reparametrisation, exact with power-of-two scales, as in `ExaBackend`); `false`
-or `true` for `Sooc`, `false`, `true`, `:P`, `:S` for `Soffc`.
-
-`ExaBackend` defaults to `autoscale=:auto` and implicit Euler. For all three models,
-`ExaBackend(method=:reduced_kkt)` uses implicit midpoint and computes the
-moments inside the oracle. Both methods need a fixed initial state and
-exclude `chol`. SOFFC supports state chance constraints with fixed or free final time.
-For the same unconstrained cost-to-go problem, the full KKT backward Riccati
-equation evaluates the flow one node later than the JuMP scheme. Expect O(dt)
-differences in the SOFFC results.
+For `Sooc` and `Soffc`, `chol=true` selects a Cholesky parameterisation
+in JuMP. JuMP defaults to `autoscale=false`. Use `true` to rescale covariance
+variables and their constraints together, or `:P` or `:S` for one SOFFC block.
+[`ExaBackend`](@ref) defaults to `autoscale=:auto`.
 """
 function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kwargs...)
     opts = SolveOptions(; kwargs...)
@@ -109,6 +87,9 @@ end
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
 function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
     prob.solved = false   # until this solve! converges (see is_solved)
+    prob.exa_stats = nothing
+    # Even on the same grid, only the last backend holds the current iterate.
+    typeof(prob.backend) === typeof(backend) || reset_model!(prob)
     prob.backend = backend
     _regrid!(prob, _discretization(backend))
     if opts.iterative && !isnan(prob.cost)
@@ -144,7 +125,7 @@ function _record_status!(prob, model::JuMP.Model, opts::SolveOptions, name::Abst
 end
 
 """
-    is_solved(det | sooc | soffc) -> Bool
+    is_solved(deter | sooc | soffc) -> Bool
 
 Whether the last `solve!` of the problem converged to a locally optimal, feasible
 point. `false` before the first `solve!` and after a solve that stopped early
@@ -157,7 +138,7 @@ With Exa chance constraints the overall solve must converge, including any outer
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia
-solve!(soffc; init=det.sol)
+solve!(soffc; init=deter.sol)
 is_solved(soffc) || error("SOFFC did not converge")
 ```
 """
@@ -315,9 +296,9 @@ function _midpoint_cost!(cfg::Union{Det,Sooc})
 end
 
 """
-    compute_cost!(det)
+    compute_cost!(deter)
 
-`det.cost = ∫ℓ + ϕ` along `det.sol` (quadrature matching the discretization).
+`deter.cost = ∫ℓ + ϕ` along `deter.sol` (quadrature matching the discretization).
 """
 function compute_cost!(det::Det)
     det.discretization === :implicit_midpoint && return _midpoint_cost!(det)
@@ -441,7 +422,7 @@ covariance `Σ`.
 # Keyword arguments
 - `lqg_method`: LQG sub-problem solver:
   - `:ode_exact` (default): Solves scheme-exact discrete Riccati and Lyapunov equations matching the NLP discretization scheme (`:euler`, `:trapz`, `:euler_implicit`, or orthogonal collocation) using the Newton-Sylvester solver.
-  - `:ode`: Solves continuous differential Riccati equations using DifferentialEquations.jl (`Rodas5P`).
+  - `:ode`: Solves continuous differential Riccati equations using `Rodas5P` from OrdinaryDiffEqRosenbrock.jl.
 - `chance_bounds`: When `true` or `:state`/`:control`, propagates the closed-loop covariance `Σ` of the state estimate; otherwise `Σ` is `NaN` (not computed).
 - `colloc`: Optional `OrthogonalCollocation` configuration for collocation discretizations.
 """

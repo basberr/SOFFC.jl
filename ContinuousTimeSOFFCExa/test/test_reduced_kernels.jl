@@ -1,3 +1,37 @@
+@testset "Reject nonfinite Padé trials and reuse the workspace" begin
+    mp = ContinuousTimeSOFFCExa.Midpoint
+    for T in (Float32,Float64)
+        w = (;chunk=[mp.flow_storage(1,T)],failed=[false])
+        function trial(a)
+            mp.moment_chunks!(w) do _,flow
+                mp.refresh_flow!(flow,one(T),fill(a,1,1),zeros(T,1,1),ones(T,1,1))
+            end
+        end
+        @test !trial(floatmax(T))
+        @test trial(one(T))
+        @test all(isfinite,only(w.chunk).E)
+    end
+end
+
+@testset "Padé adjoint precision and allocations" begin
+    function adjoint_sample(T)
+        rng = MersenneTwister(31)
+        n = 18
+        work = (;Z=zeros(T,2n,n),delta=zeros(T,2n,n),tmp=zeros(T,n,n))
+        flow = (;T=T.(randn(rng,2n,2n)), E=T.(randn(rng,2n,2n)))
+        X,Ω = T.(randn(rng,n,n)),T.(randn(rng,n,n))
+        A,D,W = ntuple(_->zeros(T,n,n),3)
+        step!() = ContinuousTimeSOFFCExa.Midpoint.graph_add!(work,A,D,W,flow,X,Ω,T(0.01))
+        step!()
+        bytes = @allocated step!()
+        (;bytes,weights=[A D W])
+    end
+    single = adjoint_sample(Float32)
+    @test single.weights ≈ adjoint_sample(Float64).weights rtol=2e-6
+    # Mixed-precision mul! coefficients cause allocations in every substep.
+    @test single.bytes == 0
+end
+
 @testset "Reduced mass solves and pullbacks" begin
     mp = ContinuousTimeSOFFCExa.Midpoint
     rng = MersenneTwister(17)

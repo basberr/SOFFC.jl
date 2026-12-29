@@ -13,11 +13,11 @@ par = (mp=0.01,
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
 
     # Implicit right-hand side (no denominators)
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
         -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]
@@ -61,9 +61,9 @@ backend = JuMPBackend(optim=:madnlp)
 fun = build_funcs(dynamics, costs, outputs, ocp; filter_exact=false, semi_implicit=false)
 
 # Deterministic solution, used as initial guess (completed by an LQG solve)
-det = build_det(ocp, fun, backend; problem_name=problem_name)
-@time solve!(det; init=0.0)
+deter = build_det(ocp, fun, backend; problem_name=problem_name)
+@time solve!(deter; init=0.0)
 
 # Test SOFFC with mass matrix
 soffc = build_soffc(ocp, fun, backend; problem_name=problem_name)
-@time solve!(soffc; init=det.sol, autoscale=false, nlp_scaling=false, tol=1e-8)
+@time solve!(soffc; init=deter.sol, autoscale=false, nlp_scaling=false, tol=1e-8)

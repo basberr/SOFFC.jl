@@ -11,7 +11,7 @@ package `SOFFC` that installs them all.
 
 | Package | Folder | What it does |
 |---|---|---|
-| `ContinuousTimeSOFFC` | [`ContinuousTimeSOFFC/`](ContinuousTimeSOFFC) | Continuous-time problems; the user API (`Ocp`, `build_soffc`, `solve!`, …), modelled with JuMP |
+| `ContinuousTimeSOFFC` | [`ContinuousTimeSOFFC/`](ContinuousTimeSOFFC) | Continuous-time problems; the user API (`build_problem`, `build_soffc`, `solve!`, …), modelled with JuMP |
 | `ContinuousTimeSOFFCExa` | [`ContinuousTimeSOFFCExa/`](ContinuousTimeSOFFCExa) | Structured solver route for continuous-time problems (ExaModels + MadNLP); used by `ContinuousTimeSOFFC` as `ExaBackend` |
 | `DiscreteTimeSOFFC` | [`DiscreteTimeSOFFC/`](DiscreteTimeSOFFC) | Discrete-time problems |
 
@@ -53,6 +53,37 @@ pkg> add https://github.com/basberr/SOFFC.jl:DiscreteTimeSOFFC
 ```julia
 using DiscreteTimeSOFFC
 ```
+
+## Define a problem once
+
+The [continuous](ContinuousTimeSOFFC/README.md#getting-started) and
+[discrete](DiscreteTimeSOFFC/README.md#getting-started) packages use the same
+construction API. For example, after loading either package, this scalar model
+can be solved with three different formulations.
+
+```julia
+dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
+costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+outputs(x, t, p) = (copy(x), [p.η;;])
+
+prob = build_problem(;
+    problem_name = "scalar",
+    dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
+    par = Parameters(σ=0.1, η=0.05),
+    set = Settings(T=1.0, s0=[1.0]),
+    dynamics, costs, outputs,
+)
+
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic open-loop control
+soffc = build_soffc(prob)  # stochastic feedforward and feedback control
+solve!(soffc)
+```
+
+Each builder prepares a problem and reserves space for its solution.
+Here `solve!` optimises only `soffc`. The three problems share the
+parameters and compiled functions. Use
+`set_par!(prob; σ=0.2)` to update all three before their next solves.
 
 ## Paper scripts
 

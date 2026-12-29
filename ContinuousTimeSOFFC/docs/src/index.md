@@ -18,34 +18,33 @@ dy_t = g(t,x_t)\,dt + H(t,x_t)\,dv_t, \qquad y_0 = 0
 
 ## Augmented state
 
-The state vector ``x_t \in \mathbb{R}^{n_x}`` is an augmented quantity built from
-two components:
+The augmented state $x_t \in \mathbb{R}^{n_x}$ combines the physical state
+and uncertain parameters.
 
 ```math
 x_t = \begin{pmatrix} s_t \\ \xi \end{pmatrix}
 ```
 
-- ``s_t \in \mathbb{R}^{n_s}`` is the **physical state** of the system (positions,
-  velocities, filter states, …).  It evolves according to the dynamics ``f``.
-- ``\xi \in \mathbb{R}^{n_\xi}`` is a vector of **external uncertainties** — random
-  parameters that are drawn once at the beginning of each trial and remain constant
-  throughout (e.g. muscle stiffness, limb inertia, model mismatch).  The solver
-  treats them as additional state variables with trivial dynamics ``\dot\xi = 0``.
+- The **physical state** $s_t \in \mathbb{R}^{n_s}$ contains positions,
+  velocities and any filter states. It evolves according to $f$.
+- The **uncertain parameters** $\xi \in \mathbb{R}^{n_\xi}$ can represent
+  quantities such as muscle stiffness or limb inertia. They are sampled once
+  per trial and remain constant, so $\dot{\xi} = 0$.
 
-The initial physical state ``s_0`` is Gaussian with mean ``\bar{s}_0`` (set via
-`s0` in `Settings`) and covariance ``P_0`` (set via `P0` in `Settings`).
-The prior distribution of ``\xi`` is specified via `Settings(dim; μ=..., Σ=...)`,
-where ``\mu`` and ``\Sigma`` are either fixed values or functions
+The initial physical state $s_0$ is Gaussian with mean $\bar{s}_0$ (set via
+`s0` in `Settings`) and covariance $P_0$ (set via `P0` in `Settings`).
+The prior distribution of $\xi$ is specified via `Settings(μ=..., Σ=...)`,
+where $\mu$ and $\Sigma$ are either fixed values or functions
 `(par) -> value` of the tunable parameters (function-valued fields re-evaluate
 automatically after `set_par!`, without rebuilding the model).  When
-``n_\xi = 0`` the augmented state reduces to the physical state, ``x_t = s_t``.
+$n_\xi = 0$ the augmented state reduces to the physical state, $x_t = s_t$.
 
 ## Cost formulation
 
-The running cost ``\ell`` and terminal cost ``\phi`` are provided as arbitrary
-functions ``\ell(t,x,u)`` and ``\phi(x)`` in the user-supplied `costs`
-function. The matrices ``Q``, ``Q_\phi``, ``R`` used in the Riccati equations
-are always computed automatically as second-order Hessians of ``\ell``/``\phi``:
+The running cost $\ell$ and terminal cost $\phi$ are provided as arbitrary
+functions $\ell(t,x,u)$ and $\phi(x)$ in the user-supplied `costs`
+function. The matrices $Q$, $Q_\phi$, $R$ used in the Riccati equations
+are always computed automatically as second-order Hessians of $\ell$/$\phi$:
 
 ```math
 R(t) = \tfrac{1}{2}\frac{\partial^2 \ell}{\partial u^2}, \qquad
@@ -53,10 +52,10 @@ Q(t) = \tfrac{1}{2}\frac{\partial^2 \ell}{\partial x^2}, \qquad
 Q_\phi = \tfrac{1}{2}\frac{\partial^2 \phi}{\partial x^2}
 ```
 
-Symbolics.jl differentiates through however ``\ell``/``\phi`` are built via the
+Symbolics.jl differentiates through however $\ell$/$\phi$ are built via the
 chain rule — including a cost expressed in a transformed (e.g. task) space,
-such as ``\ell = \bigl(g(x) - x_r(t)\bigr)^\top Q\,\bigl(g(x) - x_r(t)\bigr)``
-for a nonlinear map ``g`` (forward kinematics, say). The common case is a
+such as $\ell = \bigl(g(x) - x_r(t)\bigr)^\top Q\,\bigl(g(x) - x_r(t)\bigr)$
+for a nonlinear map $g$ (forward kinematics, say). The common case is a
 literal quadratic form
 
 ```math
@@ -64,24 +63,24 @@ literal quadratic form
 \phi(x)     = (x - x_r(T))^\top Q_f (x - x_r(T))
 ```
 
-with ``Q``, ``Q_f``, ``R`` supplied directly via `Settings` and ``x_r(t)`` a
+with $Q$, $Q_f$, $R$ supplied directly via `Settings` and $x_r(t)$ a
 reference trajectory (the `ref` keyword in `Settings`, a function
-`(t, T) -> Vector` of length ``n_x``; defaults to zero) — the Hessian of a
-quadratic form is constant, so this reproduces the supplied ``Q``, ``Q_f``,
-``R`` exactly.
+`(t, T) -> Vector` of length $n_x$; defaults to zero) — the Hessian of a
+quadratic form is constant, so this reproduces the supplied $Q$, $Q_f$,
+$R$ exactly.
 
 ### Scope of the stochastic approximation
 
-The full cost ``\ell``/``\phi`` is evaluated along the mean trajectory, but
+The full cost $\ell$/$\phi$ is evaluated along the mean trajectory, but
 the stochastic part (the LQ gains and the covariance terms of the expected cost)
 uses the three blocks above by default, evaluated along the mean trajectory.
 
 - **Mixed state–control curvature is off by default.** A cross term such as
-  ``x^\top N u`` contributes ``\partial^2\ell/\partial x\,\partial u \neq 0``,
-  which lies outside the ``Q`` and ``R`` blocks. The full cost evaluated along
+  $x^\top N u$ contributes $\partial^2\ell/\partial x\,\partial u \neq 0$,
+  which lies outside the $Q$ and $R$ blocks. The full cost evaluated along
   the mean includes the term.
   The underlying theory assumes a separable quadratic cost
-  ``x^\top Q x + u^\top R u``. Set `ExaBackend(cross_terms=true)` to use the
+  $x^\top Q x + u^\top R u$. Set `ExaBackend(cross_terms=true)` to use the
   mixed block in the SOFFC solve and in quadratic rollout scoring.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
@@ -93,7 +92,7 @@ approximates `E[cost]` under dispersion, or that loses positive
 semi-definiteness away from the target. For those, `costs` may return a
 4-tuple `(ℓ, ϕ, ℓ_mean, ϕ_mean)`: the `_mean` terms are added to the
 running/terminal cost evaluated along the mean trajectory only — exactly
-like ``\ell``/``\phi`` themselves — but are excluded from the ``Q``/``Q_f``/``R``
+like $\ell$/$\phi$ themselves — but are excluded from the $Q$/$Q_f$/$R$
 derivation above, so they shape the mean trajectory without ever entering
 the Riccati/feedback-gain machinery.
 
@@ -105,8 +104,8 @@ The controller is restricted to the affine feedback form
 u_t = \bar{u}(t) - L(t)\bigl(\hat{x}_t - \bar{x}(t)\bigr)
 ```
 
-where ``\bar{u}(t)`` is an open-loop (feedforward) signal and
-``\hat{x}_t`` is the output of a linearised Kalman filter:
+where $\bar{u}(t)$ is an open-loop (feedforward) signal and
+$\hat{x}_t$ is the output of a linearised Kalman filter:
 
 ```math
 d\hat{x}_t = f(t,\hat{x}_t,u_t)\,dt + K(t)\bigl(dy_t - g(t,\hat{x}_t)\,dt\bigr),
@@ -116,7 +115,7 @@ d\hat{x}_t = f(t,\hat{x}_t,u_t)\,dt + K(t)\bigl(dy_t - g(t,\hat{x}_t)\,dt\bigr),
 ## Approximation strategy
 
 Through statistical linearisation, the original stochastic problem is
-reduced to a deterministic NLP.  Find ``\bar{u}(\cdot)`` minimising
+reduced to a deterministic NLP.  Find $\bar{u}(\cdot)$ minimising
 
 ```math
 \mathcal{J} = \phi(\bar{x}(T)) + \operatorname{tr}(Q_\phi P(T))
@@ -169,25 +168,25 @@ the `helper_path` field of the backend, `JuMPBackend(helper_path=…)`, given to
   `build_funcs` with common-subexpression elimination, one per problem kind),
   bundled into an `MOI.VectorNonlinearOracle`: a block-diagonal Jacobian (arrowhead
   with the extra `T`-column in free-time mode) whose Jacobian and Hessian are exact,
-  by sparse forward-mode AD of that function. The nodes are evaluated in parallel. Required for **mass-matrix** dynamics ``M(x)\,dx =
-  f_{\text{rhs}}\,dt + G_{\text{rhs}}\,dw`` — this path is used automatically
+  by sparse forward-mode AD of that function. The nodes are evaluated in parallel. Required for **mass-matrix** dynamics $M(x)\,dx = f_{\text{rhs}}\,dt + G_{\text{rhs}}\,dw$ — this path is used automatically
   whenever the user `dynamics` function returns a 3-tuple
-  ``(f_{\text{rhs}}, G_{\text{rhs}}, M)``.
+  $(f_{\text{rhs}}, G_{\text{rhs}}, M)$.
 
-An alternative backend, `ExaBackend()` (package `ContinuousTimeSOFFCExa`), models
-the same problem with ExaModels and solves it with MadNLP; see [`ExaBackend`](@ref).
+To solve the same problem with ExaModels and MadNLP, see [Using ExaBackend](@ref).
 
 ## Installation
 
-From its folder of the [SOFFC.jl](https://github.com/basberr/SOFFC.jl) repository:
+To install the continuous-time package alone, run
 
 ```julia
 pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFC
 ```
 
-or the whole toolbox, `pkg> add https://github.com/basberr/SOFFC.jl` (Julia 1.13 or later), loaded as
-`using SOFFC.ContinuousTime`. For `ExaBackend`, also add
-`ContinuousTimeSOFFCExa` (`pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa`); `using SOFFC` loads it.
+For `ExaBackend`, also run `pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa`.
+
+The whole toolbox includes both packages. On Julia 1.13 or later, install it
+with `pkg> add https://github.com/basberr/SOFFC.jl` and load it with
+`using SOFFC.ContinuousTime`.
 
 ### HSL linear solvers
 
@@ -200,6 +199,5 @@ The default linear solver is **Mumps**.  To switch to HSL:
 ```julia
 import HSL_jll, MadNLPHSL
 backend = JuMPBackend(optim=:ipopt, linear_solver=:ma97)   # or optim=:madnlp; :ma27, :ma57, :ma86
-fun = build_funcs(dynamics, costs, outputs, ocp)
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 ```

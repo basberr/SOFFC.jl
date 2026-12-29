@@ -9,7 +9,7 @@ backend = ExaBackend(linear_solver=:sweeps, device=nothing, eval_on=:host)
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp=0.01,   # pole mass [kg]
+par = Parameters(mp=0.01,   # pole mass [kg]
     mc=1.0,    # cart mass [kg]
     l=0.5,    # pole half-length [m]
     g=9.81,   # gravity [m/s²]
@@ -18,18 +18,17 @@ par = (mp=0.01,   # pole mass [kg]
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
-# State:   s = [x, θ, ẋ, θ̇]   (ns = 4)
+# State:   s = [q, θ, q̇, θ̇]   (ns = 4)
 # Control: u = [F]            (nu = 1)
-# Output:  y = [x, θ]         (ny = 2)
+# Output:  y = [q, θ]         (ny = 2)
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
-        θ̇;
-        (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
-        (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
+    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
+    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
+    f = [q̇, θ̇, q̈, θ̈]
     G = [0 0; 0 0; σ*u[1]/D 0; 0 -σ*u[1]*cos(θ)/(l*D)]
     return f, G
 end
@@ -42,17 +41,12 @@ function costs(s, u, t, ξ, xᵣ; ocp)
     return ℓ, ϕ
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    g = s[1:2]
-    H = η * eye(2)
-    return g, H
-end
+outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
 dim = Dimensions(N=301, ns=4, nξ=0, nu=1, ny=2, nw=2)
 
-set = Settings(dim;
+set = Settings(
     umin=[-50.0], umax=[50.0],
     smin=[-10.0, -2π, -50.0, -50.0],
     smax=[10.0, 2π, 50.0, 50.0],
@@ -63,15 +57,14 @@ set = Settings(dim;
     T=3.0, Tmin=3.0, Tmax=3.0,
     ref=(t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
 
-ocp = Ocp(dim, par, set)
-fun = build_funcs(dynamics, costs, outputs, ocp)
+prob = build_problem(; problem_name, dim, par, set, dynamics, costs, outputs)
 
 # Recommended initial guess: the deterministic solution, completed by an LQG solve
-det = build_det(ocp, fun, backend; problem_name)
+deter = build_det(prob, backend)
 
-solve!(det)
+solve!(deter)
 
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 
 solve_opts = (;
     max_iter=200,
@@ -85,4 +78,4 @@ solve_opts = (;
     iterative=false
 )
 
-solve!(soffc; init=det.sol, solve_opts...)
+solve!(soffc; init=deter.sol, solve_opts...)

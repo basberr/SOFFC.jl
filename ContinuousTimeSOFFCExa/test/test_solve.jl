@@ -29,6 +29,120 @@
 
     r = psd_report(sol_soffc)
     @test r.ok
+    cte = ContinuousTimeSOFFCExa
+    @test cte.is_solved(sol_soffc)
+    @test cte.solver_stats(sol_soffc).iter == sol_soffc.iter
+    @test cte.feedback_gains(sol_soffc) ≈ feedback_gain_cov(sol_soffc).L
+    K = cte.kalman_gains(sol_soffc)
+    @test size(K) == (2, 1, N)
+    @test K[:,1,end] ≈ psdstates_cov(sol_soffc, N)[:,1] / 0.3^2
+    @test_throws ArgumentError cte.kalman_gains(sol_sooc)
+end
+
+@testset "solve and build_solver share KKT defaults and overrides" begin
+    prob = build_det(11)
+    for (method, tolerance) in ((:full_kkt, 1e-6), (:reduced_kkt, 1e-8))
+        engine = Engine(prob; method)
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, prob.data)
+        for options in ((;), (; max_iter=75, tol=1e-7))
+            direct = build_solver(prob; method, engine, options...)
+            sol = solve(prob; method, engine, options...)
+            @test sol.status == :SOLVE_SUCCEEDED
+            @test sol.engine === engine
+            actual = engine.cache[].solver
+            @test actual.opt.max_iter == direct.opt.max_iter == get(options, :max_iter, 500)
+            @test actual.opt.tol == direct.opt.tol == get(options, :tol, tolerance)
+        end
+        # Reject in-place edits even if the caller passes the original data object.
+        d = prob.data
+        @test ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        d.u_ub[1] = 0.1
+        @test !ContinuousTimeSOFFCExa.can_resolve(engine, d)
+        @test_throws ArgumentError resolve!(engine, d)
+        @test_throws ArgumentError resolve!(engine)
+        d.u_ub[1] = 50.
+        changed = plant_data(11; x0=[0.99, 0.0])
+        next = resolve!(engine, changed)
+        @test ContinuousTimeSOFFCExa.is_solved(next)
+        @test states(next)[:,1] ≈ changed.x0
+        @test_throws ArgumentError solve(prob; method, init=next, guess=next)
+        @test_throws ArgumentError build_solver(prob; method, init=next, guess=next)
+    end
+end
+
+@testset "Control initialization uses the solver grid" begin
+    cte = ContinuousTimeSOFFCExa
+    d = ProblemData(; nx=1, nu=2, nw=1, N=5, T=1., Tmin=0.5, Tmax=3.,
+        x0=[0.2], P0=ones(1,1), u_lb=[-1.,-2.], u_ub=[1.,2.])
+    f(x,u,t,p) = [u[1] + u[2] + t/p.tf - x[1]]
+    p = DetProblem(d, f, (x,u,t,p)->sum(abs2,u), (x,t,p)->x[1]^2)
+    @test times(d) == range(0., d.T; length=d.N)
+    @test times(d; tf_guess=0f0) == range(0., d.Tmin; length=d.N)
+    for method in (:full_kkt, :reduced_kkt)
+        start(init) = cte.build_iniguess(p, init; method, tf_guess=2.)
+        @test start(0.25).u == fill(0.25,2,4)
+        @test start([3.,-4.]).u == repeat([1.,-2.],1,4)
+        @test start((0.,1.)).u == start(([0.,0.],[1.,1.])).u
+        nodes = [-2. -1. 0. 1. 2.; 0. 0.5 1. 1.5 2.]
+        g = start(([-2.,0.],[2.,2.]))
+        @test g.u == start(nodes).u
+        @test g.u == start(g.u).u
+        @test g.tf == 2.
+        @test_throws ArgumentError cte.build_iniguess(p, g; method, tf_guess=Inf)
+        @test cte.build_iniguess(p, 0.; method, tf_guess=4f0).tf === d.Tmax
+        for tf_guess in (-Inf, Inf, NaN)
+            @test_throws ArgumentError cte.build_iniguess(p, 0.; method, tf_guess)
+        end
+        @test_throws ArgumentError build_solver(p; method, tf_guess=Inf)
+        # Node clipping precedes interpolation. Check the implicit residual at
+        # the same state and physical time as each solver.
+        θ = method === :full_kkt ? 1. : 0.5
+        bounded = clamp.(nodes,d.u_lb,d.u_ub)
+        for i in 1:4
+            @test g.u[:,i] ≈ (1-θ)*bounded[:,i] + θ*bounded[:,i+1]
+            x = (1-θ)*g.x[:,i] + θ*g.x[:,i+1]
+            @test g.x[:,i+1] - g.x[:,i] ≈ 0.5 * f(x,g.u[:,i],(i-1+θ)*0.5,(;g.tf))
+        end
+        @test_throws DimensionMismatch start([0.])
+        @test_throws DimensionMismatch start(zeros(2,6))
+        @test_throws ArgumentError start(:unknown)
+        det = build_det(11)
+        @test build_solver(det; method, init=(0.,1.)).opt.max_iter == 500
+        @test cte.is_solved(solve(det; method, init=[0.]))
+    end
+end
+
+@testset "Full KKT options are checked before reduced engine reuse" begin
+    prob = build_det(11)
+    method = :reduced_kkt
+    engine = Engine(prob; method)
+    moved = [1.5, 0.0]
+    update_boundary!(engine; x0=moved)
+    overrides = (; structural_restoration=false,
+                 structural_order=false, gain_start=:guess, sweep_dual_init=:madnlp, _chance=(;))
+    for entry in (solve, build_solver), (name, value) in pairs(overrides)
+        @test_throws ArgumentError entry(prob; method, engine, name => value)
+    end
+    @test engine.nominal.x0c == moved
+    @test engine.cache[] === nothing
+    defaults = (; structural_restoration=nothing,
+                structural_order=true, gain_start=:auto, sweep_dual_init=:auto, _chance=nothing)
+    sol = solve(prob; method, engine, autoscale=true, defaults...)
+    @test sol.status == :SOLVE_SUCCEEDED
+end
+
+@testset "Only solve restores a saved warm state" begin
+    prob = build_det(11)
+    for method in (:full_kkt, :reduced_kkt)
+        sol = solve(prob; method)
+        engine = sol.engine
+        previous = engine.cache[].solver
+        ws = warm_state(sol)
+        @test_throws ArgumentError build_solver(prob; method, engine, warm=ws)
+        @test engine.cache[].solver === previous
+        @test solve(prob; method, warm=ws).objective ≈ sol.objective rtol=1e-6
+        @test build_solver(prob; method, warm=nothing, warm_start=true) isa MadNLP.MadNLPSolver
+    end
 end
 
 @testset "resolve!: same engine, moved boundary" begin

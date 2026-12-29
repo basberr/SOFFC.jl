@@ -41,6 +41,14 @@ Order zero evaluates noise along the nominal plan. In SOFFC, `P` measures
 estimation error and `Σ` measures the spread of the estimate. The state
 covariance is `P + Σ`. In SOOC, `P` alone is the state covariance.
 
+At order one, the solver expands both noise maps to first order. The
+filter gain uses the expected observation noise covariance,
+$K = P C^\top \bigl(\mathbb{E}[H H^\top]\bigr)^{-1}$, where $C$ is the
+observation Jacobian. Both formulations have the same
+continuous-time optimum for unconstrained feedback at order zero without
+chance constraints. Holding gains constant on each midpoint interval can
+change the discrete optimum.
+
 ## Costs, bounds and duration
 
 - The solver derives uncertainty weights from `l` and `phi`. Set `cross_terms=true`

@@ -4,18 +4,36 @@
 
 ```@docs
 Dimensions
+Parameters
 Settings
+build_problem
+CompiledProblem
 Ocp
 AbstractParams
 ```
 
-## Building the solver
+## Compiling model functions
 
 ```@docs
 build_funcs
+```
+
+## Choosing a formulation
+
+[`build_det`](@ref), [`build_sooc`](@ref) and [`build_soffc`](@ref) reuse the
+parameters and compiled functions of the same [`CompiledProblem`](@ref).
+Each stores the selected backend and allocates its own solution arrays.
+The first [`solve!`](@ref) assembles the optimisation model and runs the solver.
+
+```@docs
 build_det
-build_soffc
 build_sooc
+build_soffc
+```
+
+## Linearising around a trajectory
+
+```@docs
 build_lqg
 ```
 

@@ -16,11 +16,11 @@ par = (mp=0.01,
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ_cart, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
 
     # Implicit right-hand side (no denominators)
-    f = [ẋ_cart;
+    f = [q̇;
         θ̇;
         mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
         -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]
@@ -64,8 +64,8 @@ fun = build_funcs(dynamics, costs, outputs, ocp)
 
 
 # build SOFFC with mass matrix
-det = build_det(ocp, fun, backend; problem_name)
-solve!(det; init=0.0)
+deter = build_det(ocp, fun, backend; problem_name)
+solve!(deter; init=0.0)
 
 
 solve_opts = (; save_inifile=false,
@@ -79,4 +79,4 @@ solve_opts = (; save_inifile=false,
 )
 
 soffc = build_soffc(ocp, fun, backend; problem_name)
-@time solve!(soffc; init=det.sol,  solve_opts...)
+@time solve!(soffc; init=deter.sol,  solve_opts...)

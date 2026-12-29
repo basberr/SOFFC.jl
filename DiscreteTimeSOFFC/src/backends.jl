@@ -6,6 +6,12 @@
 # linear solver, formulation. WHAT is solved lives in `build_det`/`build_sooc`/`build_soffc`,
 # and the solver-agnostic options (tol, max_iter, …) are `solve!` keywords.
 
+"""
+    AbstractBackend
+
+Supertype of solver backends such as [`JuMPBackend`](@ref), passed to the
+problem builders or to [`solve!`](@ref).
+"""
 abstract type AbstractBackend end
 
 """

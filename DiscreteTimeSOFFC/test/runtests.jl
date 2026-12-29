@@ -8,6 +8,8 @@ using JuMP
 # Keep any saved warm-start files (save_inifile=true) out of test/
 set_directories(mktempdir())
 
+include("test_problem.jl")
+
 const problem_name = "toy_problem_discrete"
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
@@ -129,9 +131,9 @@ const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
 function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
         (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
@@ -145,9 +147,9 @@ end
 # Mass-matrix cartpole dynamics — M(x)(x_{k+1}−x_k) = f_rhs·dt + G_rhs·√dt·w
 function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
         θ̇;
         mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
         -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]
@@ -827,7 +829,7 @@ println("------------- Semi-implicit (symplectic) Euler step for position states
         @test fun.user_fun.semi_implicit == semi
     end
 
-    # Cartpole (s = [x, θ, ẋ, θ̇]): positions 1, 2 take the stepped velocities 3, 4; the velocity
+    # Cartpole (s = [q, θ, q̇, θ̇]): positions 1, 2 take the stepped velocities 3, 4; the velocity
     # rows are unchanged
     dim_si = Dimensions(N=101, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
     set_si = Settings(dim_si;
@@ -956,7 +958,7 @@ end
     @testset "test_readme.jl" begin
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
     end
     @testset "test_readme_sooc.jl" begin
         m = Module(:ReadmeSooc)
@@ -966,13 +968,13 @@ end
     @testset "test_readme_soffc.jl" begin
         m = Module(:ReadmeSoffc)
         Base.include(m, joinpath(@__DIR__, "test_readme_soffc.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     @testset "test_readme_massmatrix.jl" begin
         m = Module(:ReadmeMassMatrix)
         Base.include(m, joinpath(@__DIR__, "test_readme_massmatrix.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
 end

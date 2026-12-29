@@ -174,10 +174,10 @@ end
     end
 end
 
-@testset "Reduced CPU callback types and allocations" begin
+@testset "Reduced CPU callback types and allocations ($T)" for T in (Float32,Float64)
     # Exercise the outer function barrier separately from the threaded
     # moment kernels. Each callback must own its value and view slots.
-    wrap = ContinuousTimeSOFFCExa.Midpoint.Callback
+    wrap(f) = ContinuousTimeSOFFCExa.Midpoint.Callback(T,f)
     firstval = wrap(x -> x[1])
     lastval = wrap(x -> x[end])
     copyval = wrap((o,x) -> copyto!(o,x))
@@ -185,8 +185,8 @@ end
     @test typeof(firstval.f) !== typeof(lastval.f)
     @test typeof(firstval) === typeof(lastval) === typeof(copyval) === typeof(addval)
     for views in (false,true)
-        buf(v) = views ? view(vcat(0.0,v),2:length(v)+1) : v
-        x,y,o = buf([3.,5.]),buf([2.,4.]),buf(zeros(2))
+        buf(v) = views ? view(vcat(zero(T),v),2:length(v)+1) : v
+        x,y,o = buf(T[3,5]),buf(T[2,4]),buf(zeros(T,2))
         @test firstval(x) == 3.
         @test lastval(y) == 4.
         @test firstval(y) == 2.
@@ -194,6 +194,80 @@ end
         @test addval(o,x,y) == x+y
         for (f,args) in ((firstval,(x,)),(copyval,(o,x)),(addval,(o,x,y)))
             @test callback_bytes(f,args) == 0
+        end
+    end
+end
+
+@testset "Reduced KKT keeps evaluation on the host" begin
+    method = :reduced_kkt
+    backend = KernelAbstractions.CPU()
+    for p in (build_det(7), build_sooc(7), build_soffc(7))
+        @test_throws "eval_on=:host or :auto" Engine(p;method,backend,eval_on=:device)
+    end
+    target = InRegion(ChanceProblems.terminal,Interval(-Inf,0.))
+    @test_throws "eval_on=:host or :auto" solve_chance(ChanceProblems.integrator(7);
+        method,backend,eval_on=:device,chance_terminal=target)
+end
+
+@testset "Device covariance domain" begin
+    ct = ContinuousTimeSOFFCExa
+    rng = Random.MersenneTwister(11)
+    for n in (1,2,5,9), j in 1:15
+        A = randn(rng,n,n)+I
+        @test ct._positive_stable!(copy(A),similar(A),similar(A)) ==
+              (minimum(real,eigvals(A)) > 0)
+    end
+    for A in ([0. -1.; 1. 0.], [1. 2.; 2. 4.])
+        @test !ct._positive_stable!(copy(A),similar(A),similar(A))
+    end
+    for T in (Float32,Float64)
+        A = T[81 45; 45 25]  # [9,5] * [9,5]'
+        @test ct._device_psd!(copy(A),ct._psd_shift(T,tr(A)))
+        A[2,2] -= T(0.01)
+        @test !ct._device_psd!(A,ct._psd_shift(T,tr(A)))
+    end
+    @test ct._device_psd!([1. 1.; 1. 1.],0.)
+    @test !ct._device_psd!([0. 1.; 1. 1.],0.)
+end
+
+@testset "Float32 generated angular reference" begin
+    ct = ContinuousTimeSOFFCExa
+    # Symbolics can emit -1 * π before adding the state.
+    f = ct._compile_expr(:(x -> x + (-1)*$π),:eval,Float32)
+    @test Base.invokelatest(f,1f0) === 1f0-Float32(π)
+end
+
+@testset "Device terminal target and path penalties" begin
+    ct = ContinuousTimeSOFFCExa
+    nlp = ct.ExaModels.NLPModels
+    p = ChanceProblems.integrator(7)
+    backend = KernelAbstractions.CPU()
+    target = InRegion((x,t,p)->x[1],Interval(.2,1.))
+    for lagged in (false,true)
+        function derivatives(e)
+            _,region = ct._terminal_event(p,target,.95,1e-12)
+            region.W .= 0.4
+            region.g .= -0.5
+            region.anchor .= 0.2
+            s = ct._full_chance(e,false,1e-6;lagged,region,chance_path=ChanceProblems.path,
+                chance_terminal=nothing,path_probability=.9,terminal_probability=.95,
+                variance_floor=1e-12,penalty=3.)
+            s.λ .= .3
+            s.anchor .= .2
+            model = Base.invokelatest(build_model,e;_chance=s)
+            x = copy(model.meta.x0)
+            d = sin.(1:length(x))
+            y = zeros(e.ncon)
+            function evaluate()
+                (nlp.obj(model,x),nlp.grad(model,x),nlp.hprod(model,x,y,d),
+                 nlp.hess_coord(model,x,y))
+            end
+            Base.invokelatest(evaluate)
+        end
+        a = derivatives(Engine(p))
+        b = derivatives(Engine(p;backend,eval_on=:device))
+        for (u,v) in zip(a,b)
+            @test u ≈ v rtol=1e-9
         end
     end
 end

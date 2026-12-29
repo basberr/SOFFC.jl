@@ -28,6 +28,34 @@
     @test scales_S(e) == sc.sS
 end
 
+@testset "autoscale selects moment blocks and preserves the others" begin
+    prob = build_soffc(11)
+    ref = autoscale!(Engine(prob))
+    initial_P, initial_S = fill(4.0, 3), fill(0.5, 3)
+    for (mode, expected_P, expected_S) in ((:P, ref.sP, initial_S), (:S, initial_P, ref.sS),
+                                          (true, ref.sP, ref.sS), (false, initial_P, initial_S))
+        e = Engine(prob)
+        set_scales!(e; sP=initial_P, sS=initial_S)
+        build_solver(prob; engine=e, autoscale=mode)
+        @test scales_P(e) == expected_P
+        @test scales_S(e) == expected_S
+    end
+end
+
+@testset "Removed scaling keywords give migration guidance" begin
+    prob = build_soffc(11)
+    e = Engine(prob)
+    for option in ((; scale_P=true), (; scale_S=false))
+        @test_throws "Use autoscale" autoscale!(e; option...)
+        for method in (:full_kkt, :reduced_kkt)
+            @test_throws "Use autoscale" solve(prob; method, option...)
+            @test_throws "Use autoscale" build_solver(prob; method, option...)
+            @test_throws "Use autoscale" solve_chance(prob; method, option...)
+        end
+    end
+    @test all(isone, scales_P(e)) && all(isone, scales_S(e))
+end
+
 @testset "autoscale!: envelope widens, never narrows" begin
     prob = build_soffc(21)
     sol_det = solve(build_det(21); linear_solver=:mumps, max_iter=200, tol=1e-8,

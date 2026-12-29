@@ -1,48 +1,5 @@
-@testset "Full KKT chance derivatives" begin
-    ct = ContinuousTimeSOFFCExa
-    nlp = ct.ExaModels.NLPModels
-    p = SOFFCProblem(plant_data(6),f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
-                     mass_matrix=M_plant,formulation=:covariance)
-    # Both state components and the off-diagonal covariance affect the margin.
-    path(x,t) = [sin(x[1])+x[1]*x[2]+t-1.1,x[2]-5.]
-    opts = (;chance_path=path,chance_terminal=(x,t)->x[1]^2+x[2]-.1,
-            path_probability=[.95,.99],terminal_probability=.9,variance_floor=1e-12,penalty=3.)
-    for (native,lagged) in ((true,false),(false,false),(false,true))
-        e = Engine(p)
-        set_scales!(e;sP=[.25,.5,1.],sS=[1.,.5,.25])
-        s = ct._full_chance(e,native,1e-6;opts...,lagged)
-        if lagged
-            s.λ .= .3
-            s.anchor .= .2
-        end
-        mdl = build_model(e;_chance=s)
-        @test mdl.meta.ncon == e.ncon + (native ? 11 : 0)
-        x = copy(mdl.meta.x0)
-        for t in 1:e.M
-            o = (t-1)*e.nnode
-            x[o .+ (1:2)] .= [.8,.1]
-            x[o+e.code.oP .+ (1:3)] .= [.2,.02,.1]
-            x[o+e.code.oS .+ (1:3)] .= [.1,-.01,.2]
-        end
-        rng = MersenneTwister(724)
-        d = normalize(randn(rng,length(x)))
-        y = randn(rng,mdl.meta.ncon)
-        f(z) = nlp.obj(mdl,z) + dot(y,nlp.cons(mdl,z))
-        g(z) = nlp.grad(mdl,z) + nlp.jtprod(mdl,z,y)
-        h = 1e-5
-        @test (f(x+h*d)-f(x-h*d))/(2h) ≈ dot(g(x),d) rtol=2e-6 atol=1e-7
-        @test (g(x+h*d)-g(x-h*d))/(2h) ≈ nlp.hprod(mdl,x,y,d) rtol=2e-6 atol=1e-7
-        if native
-            a = [cos(.8)+.1,.8]
-            V = [.15 .005; .005 .15]
-            @test nlp.cons(mdl,x)[e.ncon+1] ≈ path([.8,.1],e.dtau)[1] +
-                ChanceExperiment.κ*sqrt(dot(a,V,a)+1e-12)
-        end
-    end
-end
-
 @testset "Full KKT state chance constraints" begin
-    ex = ChanceExperiment
+    ex = ChanceProblems
     opts = (;method=:full_kkt,chance_path=ex.path,path_probability=.95,
             chance_terminal=InRegion(ex.terminal,Interval(-Inf,0.)),terminal_probability=.95,
             tol=1e-8,chance_tol=2e-6,max_iter=200)
@@ -99,8 +56,8 @@ end
 end
 
 @testset "Moving disk with full KKT" begin
-    native = ChanceExperiment.obstacle_solve(:mumps,21)
-    swept = ChanceExperiment.obstacle_solve(:sweeps,21)
+    native = ChanceProblems.obstacle_solve(:mumps,21)
+    swept = ChanceProblems.obstacle_solve(:sweeps,21)
     @test native.status == swept.status == :SOLVE_SUCCEEDED
     @test native.objective ≈ swept.objective atol=5e-6
     @test native.solution.x ≈ swept.solution.x atol=5e-5
@@ -153,7 +110,7 @@ end
 
 @testset "Generated CPU kernels with augmented chance rows" begin
     # Compile and solve in the same world, including the accepted-point check.
-    p = ChanceExperiment.integrator(9)
+    p = ChanceProblems.integrator(9)
     r = solve_chance(p;method=:full_kkt,linear_solver=:sweeps,
         backend=KernelAbstractions.CPU(),chance_path=(x,t,p)->x[1]-1-t,
         path_probability=.8,max_outer=4)

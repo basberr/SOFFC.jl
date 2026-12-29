@@ -1,13 +1,10 @@
 # ExaBackend vs JuMPBackend on the toy problem of runtests.jl.
-# Needs ContinuousTimeSOFFCExa and JuMP in the active environment, e.g. from the root of
-# the SOFFC.jl repository:
-#   julia --project=papers ContinuousTimeSOFFC/test/test_exa_backend.jl
+# Run from the repository root with julia --project=. ContinuousTimeSOFFC/test/runtests_exa.jl
 using Test
 using ContinuousTimeSOFFC
 using ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
-import JuMP
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)
     (; σ) = ocp.par
@@ -150,7 +147,8 @@ end
     @test e2j.ini.σ === nothing
     solve!(e2j, JuMPBackend(); SO...)
     @test isfinite(e2j.cost)
-    @test JuMP.is_solved_and_feasible(e2j.mod)
+    @test is_solved(e2j)
+    @test isnothing(e2j.exa_stats) && isnothing(e2j.engine)
 
     # s0: free (NaN) components are pinned to the guess; a box on the others still errors
     Ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
@@ -167,9 +165,9 @@ const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
 function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
          θ̇;
          (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
          (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
@@ -183,9 +181,9 @@ end
 # Mass-matrix cartpole dynamics — M(x)ẋ = f_rhs + G_rhs·w
 function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
          θ̇;
          mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
          -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]

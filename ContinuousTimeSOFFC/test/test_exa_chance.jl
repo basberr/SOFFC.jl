@@ -12,7 +12,12 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 
 @testset "ExaBackend state chance constraints" begin
     base = ExaBackend(method=:reduced_kkt)
-    b = ExaBackend(base; chance_bounds=0.95, chance_path=path, path_probability=0.9)
+    b = ExaBackend(; chance_bounds=0.95, chance_path=path, path_probability=0.9)
+    @test b.method === :reduced_kkt
+    @test ExaBackend(chance_bounds=0.95).method === :reduced_kkt
+    @test ExaBackend(chance_path=path).method === :reduced_kkt
+    @test ExaBackend(chance_terminal=InRegion(position,Interval(0.,1.))).method === :reduced_kkt
+    @test ExaBackend(ExaBackend(); chance_bounds=0.95).method === :full_kkt
     @test b.formulation === :covariance && b.gain_policy === :eliminated
     cleared = ExaBackend(b; chance_bounds=nothing, chance_path=nothing)
     @test cleared.formulation === :cost_to_go && cleared.gain_policy === :explicit
@@ -24,7 +29,7 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test_throws ArgumentError ExaBackend(chance_path=path,path_probability=NaN)
     @test_throws ArgumentError ExaBackend(terminal_probability=.5)
     @test_throws ArgumentError ExaBackend(chance_bounds=0.95, formulation=:cost_to_go)
-    @test_throws ArgumentError ExaBackend(b; eltype=Float32)
+    @test ExaBackend(b; eltype=Float32).eltype === Float32
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
     @test JuMPBackend(chance_bounds=:state).chance_bounds === :state
 
@@ -41,6 +46,9 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test is_solved(s)
     r = s.chance
     @test r.status === :SOLVE_SUCCEEDED
+    @test s.exa_stats.status === r.status
+    @test s.exa_stats.iter == sum(h.iter for h in r.history)
+    @test s.exa_stats.time == sum(h.time for h in r.history)
     @test r.violation <= 1e-6
     @test length(r.margins) == length(r.multipliers) == 2d.N+1
     @test maximum(r.multipliers) > 0
@@ -51,9 +59,11 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
 
     p = ext._exa_problem(:soffc,o,f,""; noise_order=1, formulation=:covariance)
     direct = solve_chance(p; chance_bounds=.95, chance_path=path, path_probability=.9,
-        chance_terminal=InRegion((x,t,p)->x[1],target.region), terminal_probability=.9,
-        guess=(; x=s.ini.x, u=ext._midpoint_controls(s.ini)))
+        chance_terminal=target, terminal_probability=.9,
+        init=(; x=s.ini.x, u=ext._midpoint_controls(s.ini)))
     @test direct.status === :SOLVE_SUCCEEDED
+    @test is_solved(direct.solution)
+    @test ContinuousTimeSOFFCExa.is_solved(direct)
     @test s.cost ≈ direct.objective
     @test s.sol.x ≈ direct.solution.x
     @test s.sol.p ≈ direct.solution.P
@@ -62,12 +72,21 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test r.margins ≈ direct.margins
     @test r.multipliers ≈ direct.multipliers
 
+    single = build_soffc(o,f,ExaBackend(b; eltype=Float32))
+    solve!(single; init=0., print_iter=false)
+    @test is_solved(single)
+    @test last(single.chance.history).inner_tol ≈ 1f-4
+    @test single.chance.violation <= 1e-4
+    @test single.cost ≈ s.cost rtol=2e-3
+
     # The first inner solve succeeds before the constraint multipliers settle.
     limited = ExaBackend(b; kwargs=(; max_outer=1))
     solve!(s,limited; iterative=true, print_iter=false)
     @test !is_solved(s)
     @test s.chance.status === :OUTER_LIMIT
     @test only(s.chance.history).status === :SOLVE_SUCCEEDED
+    @test s.exa_stats.status === :OUTER_LIMIT
+    @test s.exa_stats.inner_status === :SOLVE_SUCCEEDED
     @test isnothing(s.engine)
 
     set_par!(s; η=0.25)
@@ -90,11 +109,18 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test s.chance.violation <= 1e-6
     @test !isnothing(s.sol.σ)
 
-    # A bounded region uses the outer iteration even with full KKT.
+    # Direct full KKT adds one joint inequality. Sweeps keeps the outer update.
     disk = InRegion((x,t)->x[1:2], Disk((0.75,0.5), 1.0))
+    native = ExaBackend(full; chance_terminal=disk)
+    solve!(s,native; iterative=true, print_iter=false)
+    @test is_solved(s)
+    @test only(s.chance.history).update === :native
+    @test only(s.chance.history).hit ≈ native.terminal_probability - last(s.chance.margins)
+    @test only(s.chance.history).hit >= native.terminal_probability - 1e-6
     swept = ExaBackend(full; linear_solver=:sweeps, chance_terminal=disk)
     solve!(s,swept; iterative=true, autoscale=true, print_iter=false)
     @test is_solved(s)
+    @test first(s.chance.history).update !== :native
     @test last(s.chance.history).hit >= swept.terminal_probability - 1e-6
 
     solve!(s,ExaBackend(); iterative=true, print_iter=false)
@@ -125,14 +151,24 @@ cost_ξ(s,u,t,ξ,xr;ocp) = (1+.5u[1]^2,20(s[1]-1)^2)
     @test isfinite(first(simulate!(Traj(s;n=2),s;force_discretization=true,dt=prev.T/40)))
 
     p = ext._exa_problem(:soffc,o,f,"";noise_order=1,formulation=:covariance)
+    for method in (:full_kkt, :reduced_kkt)
+        @test_throws ArgumentError ContinuousTimeSOFFCExa.build_iniguess(p,prev;method,tf_guess=-Inf)
+    end
     build_iniguess(s,prev)
     for ini in (prev,s.ini)
         start = ext._exa_guess(p,ini,ext._to_exa_u(ini.u),false)
-        @test start.guess.tf ≈ prev.T
-        @test start.guess.P ≈ prev.p
-        @test start.guess.Σ ≈ prev.σ
+        @test start.init.tf ≈ prev.T
+        @test start.init.P ≈ prev.p
+        @test start.init.Σ ≈ prev.σ
         @test start.L_guess ≈ prev.L[:,:,2:end]
     end
+    # An explicit backend trajectory replaces the wrapper's gains too.
+    # An incompatible stale gain would otherwise fail the model shape check.
+    explicit = ContinuousTimeSOFFCExa.build_iniguess(p,prev)
+    override = ExaBackend(noise_order=1,kwargs=(;init=explicit))
+    opts = ContinuousTimeSOFFC.SolveOptions(print_iter=false)
+    result = ext._exa_solve(p,override,opts;init=explicit,L_guess=zeros(1,1,1))
+    @test ContinuousTimeSOFFCExa.is_solved(result)
     for init in ((;iterative=true),(;init=prev))
         solve!(s;init...,print_iter=false,warm_start=true)
         @test is_solved(s)

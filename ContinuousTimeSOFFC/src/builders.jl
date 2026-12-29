@@ -120,13 +120,56 @@ end
 #------- Symbolic Function Builder -----#
 #---------------------------------------#
 
+# Choose each signature once, before symbolic tracing. Keep the general form
+# for all downstream uses, and read the current parameters on every call.
+_callback_state(s, ξ) = isempty(ξ) ? s : vcat(s, ξ)
+
+# hasmethod(..., (:ocp,)) also matches a basic callback with only kwargs...
+function _declares_ocp(f, args...)
+    applicable(f, args...) && :ocp in Base.kwarg_decl(which(f, typeof(args)))
+end
+
+function _control_callback(f, s, u, t, ξ, xᵣ, p)
+    _declares_ocp(f, s, u, t, ξ, xᵣ) && return f
+    x = _callback_state(s, ξ)
+    if applicable(f, x, u, t, p, xᵣ)
+        return (s, u, t, ξ, xᵣ; ocp) -> f(_callback_state(s, ξ), u, t, ocp.par, xᵣ)
+    end
+    applicable(f, x, u, t, p) || throw(ArgumentError(
+        "Expected $f(x, u, t, p), $f(x, u, t, p, xᵣ) or $f(s, u, t, ξ, xᵣ; ocp)."))
+    return (s, u, t, ξ, xᵣ; ocp) -> f(_callback_state(s, ξ), u, t, ocp.par)
+end
+
+function _output_callback(f, s, t, ξ, p)
+    f === nothing && return nothing
+    _declares_ocp(f, s, t, ξ) && return f
+    applicable(f, _callback_state(s, ξ), t, p) || throw(ArgumentError(
+        "Expected outputs(x, t, p) or outputs(s, t, ξ; ocp)."))
+    return (s, t, ξ; ocp) -> f(_callback_state(s, ξ), t, ocp.par)
+end
+
 """
     build_funcs(dynamics, costs, outputs, ocp; kwargs...) -> Funcs
 
 Generate all runtime-compiled functions needed by the SOOC/SOFFC solver
 from user-supplied symbolic dynamics, costs, and observation maps.
 
-The user functions must have the signatures:
+Each callback can use a basic signature with the augmented state `x = [s; ξ]`
+and the current parameters `p = ocp.par`. When `nξ = 0`, `x` is just `s`.
+
+```julia
+dynamics(x, u, t, p)     -> (f, G)
+dynamics(x, u, t, p, xᵣ) -> (f, G)
+costs(x, u, t, p)        -> (ℓ, ϕ)
+costs(x, u, t, p, xᵣ)    -> (ℓ, ϕ)
+outputs(x, t, p)         -> (g, H)
+```
+
+Append the reference state `xᵣ` to dynamics or costs when needed. Use the
+general form to access settings or receive `s` and `ξ` separately. You can
+mix forms across callbacks. They accept the same return tuples. A method
+that explicitly declares `ocp` takes precedence, followed by the basic form
+with `xᵣ`. A catch-all `kwargs...` alone does not select the general form.
 
 ```julia
 dynamics(s, u, t, ξ, xᵣ; ocp) -> (f, G)             # dx = f dt + G dw
@@ -191,6 +234,9 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, ocp::Ocp;
     x = vcat(s, ξ)
 
     # ---- Evaluate user-supplied symbolic maps ----
+    dynamics = _control_callback(dynamics, s, u, t, ξ, xᵣ, ocp_sym.par)
+    costs = _control_callback(costs, s, u, t, ξ, xᵣ, ocp_sym.par)
+    outputs = _output_callback(outputs, s, t, ξ, ocp_sym.par)
     dynamics_expr = dynamics(s, u, t, ξ, xᵣ; ocp=ocp_sym)
     costs_expr = costs(s, u, t, ξ, xᵣ; ocp=ocp_sym)
 
@@ -399,16 +445,14 @@ function _grid_containers(ocp::Ocp, discretization::Symbol, sol_type::Type{<:Abs
     return colloc, sol_type(ocp.dim; T=ocp.T, N=N)
 end
 
-# Keyword table shared by the build_* docstrings
+# Setup shared by the formulation builders
 const _BUILD_KWARGS_DOC = """
-| Keyword | Default | Description |
-|---------|---------|-------------|
-| `problem_name` | `""` | Prefix of the warm-start file names (`<problem_name>_<symb parameters>_<N>_<kind>.jld2`, `symb` chosen in `Settings`) |
+The builder stores the `backend` and allocates solution arrays. Call
+[`solve!`](@ref) to construct the optimisation model and solve it. Pass
+`init` and solver options to `solve!`. You can also switch backends there.
 
-The initial guess is not built here but by the first `solve!`, from its `init`
-keyword (a control guess, a previous solution or `:file`), else from a default
-control guess: `solve!(x; init=0.0)`, `solve!(soffc; init=det.sol)`. Until then
-`x.ini` is `nothing`.
+`problem_name` prefixes warm-start filenames. It defaults to
+`prob.problem_name` with a [`CompiledProblem`](@ref) and to `""` with `ocp, fun`.
 """
 
 # Grid, helper path and containers of a problem built for `backend`
@@ -420,16 +464,16 @@ function _problem_setup(ocp::Ocp, fun::Funcs, backend::AbstractBackend, sol_type
 end
 
 """
-    build_det(ocp, fun, backend=JuMPBackend(); problem_name) -> Det
+    build_det(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name) -> Det
+    build_det(ocp, fun, backend=JuMPBackend(); problem_name="") -> Det
 
-Construct a deterministic problem (noise ignored): find the mean trajectory
-minimising `∫ℓ + ϕ` subject to `ẋ = f(x, u)` and the bounds of `ocp`. How it
-is modelled and solved (solver, discretization, …) is the `backend` (default
-`JuMPBackend()`, replaceable later by `solve!(det, backend)`); solver options are
-`solve!` keywords. Its solution (`det.sol.x`, `det.sol.u`) is the recommended
-initial guess of a SOFFC problem: `solve!(soffc; init=det.sol)`.
+Prepare a deterministic open-loop control problem. The solver minimises
+the running and terminal costs along a noise-free trajectory subject to
+the dynamics and bounds. It ignores initial uncertainty and process noise.
 
-# Keyword arguments
+After `solve!(deter)`, read the states in `deter.sol.x`, controls in
+`deter.sol.u` and objective in `deter.cost`. The solution can initialise
+a feedback problem with `solve!(soffc; init=deter.sol)`.
 
 $(_BUILD_KWARGS_DOC)
 """
@@ -438,19 +482,22 @@ function build_det(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend();
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, DetSolution)
     TY = eltype(sol.x)
-    return Det{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Det{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, helper_path, colloc)
 end
 
 """
-    build_sooc(ocp, fun, backend=JuMPBackend(); problem_name) -> Sooc
+    build_sooc(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name) -> Sooc
+    build_sooc(ocp, fun, backend=JuMPBackend(); problem_name="") -> Sooc
 
-Construct a `Sooc` (stochastic open-loop problem) from an `Ocp` and its
-compiled `Funcs`. How it is modelled and solved is the `backend` (default
-`JuMPBackend()`, replaceable later by `solve!(sooc, backend)`); solver options are
-`solve!` keywords. Results: `sooc.sol.x/u/p` and `sooc.cost`.
+Prepare a stochastic open-loop control problem. The solver chooses one
+control sequence for all trials. It propagates the covariance due to initial
+uncertainty and process noise to approximate the expected cost. Observations
+and feedback gains play no role in this formulation.
 
-# Keyword arguments
+After `solve!(sooc)`, `sooc.sol.x` holds the mean states,
+`sooc.sol.u` the controls and `sooc.sol.p` the packed state
+covariances. Read the approximate expected cost in `sooc.cost`.
 
 $(_BUILD_KWARGS_DOC)
 """
@@ -459,7 +506,7 @@ function build_sooc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend()
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoocSolution)
     TY = eltype(sol.x)
-    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Sooc{TY}(problem_name, ocp, fun, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, false, helper_path, false, ones(TY, ocp.dim.nc), colloc)
 end
 
@@ -480,26 +527,28 @@ function _effective_helper_path(b::JuMPBackend, fun::Funcs)
 end
 
 """
-    build_soffc(ocp, fun, backend=JuMPBackend(); problem_name) -> Soffc
+    build_soffc(prob::CompiledProblem, backend=JuMPBackend(); problem_name=prob.problem_name) -> Soffc
+    build_soffc(ocp, fun, backend=JuMPBackend(); problem_name="") -> Soffc
 
-Construct a `Soffc` (stochastic optimal feedforward-feedback control problem).
-How it is modelled and solved (including `chance_bounds`) is the `backend`
-(default `JuMPBackend()`, replaceable later by `solve!(soffc, backend)`); solver
-options (including `chol`, `autoscale`) are `solve!` keywords. Results: `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and the
-matrices and gains in `soffc.lqg`.
+Prepare a stochastic feedforward and feedback control problem. Supply
+`outputs` to [`build_problem`](@ref) to describe the observations and their
+noise. The solver accounts for feedback from the estimated state when
+optimising the mean trajectory and feedforward controls.
 
-The initial guess, built by the first `solve!`, rolls the dynamics out from a
-control guess (or takes the trajectory of a solution) and completes it with an
-LQG solve. The recommended guess is the LQG completion of the deterministic
-solution:
+After `solve!(soffc)`, read the mean states and feedforward controls
+in `soffc.sol.x` and `soffc.sol.u`, the control and Kalman gains
+in `soffc.lqg.L` and `soffc.lqg.K`, and the approximate expected
+cost in `soffc.cost`.
+
+You can solve SOFFC directly or initialise it from a deterministic solution.
+In this example `solve!` computes the initial gains along that trajectory.
 
 ```julia
-det = build_det(ocp, fun, backend; problem_name); solve!(det)
-soffc = build_soffc(ocp, fun, backend; problem_name)
-solve!(soffc; init=det.sol)
+deter = build_det(prob)
+solve!(deter; init=0.0)
+soffc = build_soffc(prob)
+solve!(soffc; init=deter.sol)
 ```
-
-# Keyword arguments
 
 $(_BUILD_KWARGS_DOC)
 """
@@ -507,12 +556,12 @@ function build_soffc(ocp::Ocp, fun::Funcs, backend::AbstractBackend=JuMPBackend(
     problem_name::String="")
 
     fun.g_fun === nothing &&
-        error("A Soffc problem needs an `outputs` function: build_funcs(dynamics, costs, outputs, ocp).")
+        error("A Soffc problem needs an `outputs` function. Supply it to build_problem or build_funcs.")
 
     disc, helper_path, colloc, sol = _problem_setup(ocp, fun, backend, SoffcSolution)
     TY = eltype(sol.x)
 
-    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing, nothing, sol, TY(NaN), false,
+    return Soffc{TY}(problem_name, ocp, fun, nothing, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
         backend, disc, _chance_bounds(backend), nothing,
         false, helper_path, false, ones(TY, ocp.dim.nc), ones(TY, ocp.dim.nc), colloc)
 end
@@ -523,12 +572,17 @@ end
 
 """
     build_lqg(ocp, fun, x, u, t, T, discretization) -> Lqg
-    build_lqg(det | sooc | soffc) -> Lqg
+    build_lqg(deter | sooc | soffc) -> Lqg
 
-Build the continuous-time LQG problem linearised around the mean trajectory
+Use a solved problem to compute feedback around a fixed trajectory.
+For example, `lqg = build_lqg(deter)` followed by `solve!(lqg)` computes
+gains while keeping the deterministic plan fixed. A [`build_soffc`](@ref)
+problem also optimises the plan.
+
+The continuous-time LQG model is linearised around the mean trajectory
 `(x, u)` on the grid `t` (horizon `T`), or around the current solution of a
 problem. The initial covariance is augmented as `P0_aug = blkdiag(P0, Σ(par))`
-to account for parametric uncertainty. Solve it with `solve!(lqg)`.
+to account for parametric uncertainty.
 """
 function build_lqg(ocp::Ocp, fun::Funcs, x::AbstractMatrix, u::AbstractMatrix,
     t::AbstractVector, T::Real, discretization::Symbol)
@@ -673,7 +727,7 @@ function _helper_matrices(v, i_nnz, idx_var, idx_fix, fold, n, m, tracing::Bool)
 end
 
 """
-    build_jump_model(det; opts, backend, helper_path=det.helper_path) -> nothing
+    build_jump_model(deter; opts, backend, helper_path=deter.helper_path) -> nothing
 
 Construct the lean JuMP NLP of the deterministic problem: states `x`, controls
 `u` and `ẋ = f(x, u)`, with the objective `∫ℓ + ϕ`. On the `:oracle` path (needed

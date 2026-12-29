@@ -35,8 +35,8 @@ In Julia 1.12 or later, press `]` and run
 pkg> add https://github.com/basberr/SOFFC.jl:ContinuousTimeSOFFCExa
 ```
 
-Loading both `ContinuousTimeSOFFC` and `ContinuousTimeSOFFCExa` enables
-`ExaBackend` in the wrapper.
+Already have a `ContinuousTimeSOFFC` model? See [Using Exa with
+ContinuousTimeSOFFC](bridge.md) to solve it with `ExaBackend`.
 
 ## Quick start
 

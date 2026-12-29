@@ -1,3 +1,6 @@
+# Replay the mean dynamics with fourth-order Runge–Kutta integration to check
+# trajectory errors and state bounds.
+
 module Replay
 using ..LinearControls
 import ...ContinuousTimeSOFFCExa as CT

@@ -63,6 +63,16 @@ end
     @test sol.status == :SOLVE_SUCCEEDED
     @test final_time(sol) > 1.1
     @test sol.S[1, end] ≈ final_time(sol) atol=1e-6
+    @test CTclock.kalman_gains(sol)[1,1,end] ≈ sol.P[1,end] / sol.tf^2
+    completed = complete_guess(prob, sol)
+    @test completed.tf == sol.tf
+    @test completed.S[1,end] ≈ sol.tf
+    rolled = complete_guess(prob, 0.; tf=1.5)
+    @test rolled.x[1,end] ≈ d.x0[1] + 1.5^2
+    @test rolled.S[1,end] ≈ 1.5
+    @test complete_guess(prob, 0.; tf=1.5f0) == rolled
+    @test complete_guess(prob, rolled.x, rolled.u; tf=1.5f0) == rolled
+    @test_throws ArgumentError complete_guess(prob, 0.; tf=Inf)
     v = copy(build_model(e).meta.x0)
     v[e.oclk+1] = 1.5
     for b in 1:e.M
@@ -87,4 +97,24 @@ end
         @test nfell == 0
         @test norm(r, Inf) < 1e-8
     end
+end
+
+@testset "Full covariance starts use the initial physical duration" begin
+    d = plant_data(10; Tmin=.5, Tmax=3.)
+    p = SOFFCProblem(d,f_plant,G_plant,g_plant,H_plant,ell_plant,phi_plant;
+                     mass_matrix=M_plant,formulation=:covariance)
+    e = Engine(p)
+    function start(; kwargs...)
+        build_solver(p; engine=e, autoscale=false, kwargs...)
+        copy(e.cache[].model.meta.x0)
+    end
+    g = complete_guess(p, 0.; tf=1.5)
+    expected = start(; guess=g)
+    @test start(; tf_guess=1.5f0) ≈ expected
+    @test start(; x_guess=g.x, tf_guess=1.5) ≈ expected
+    @test start(; tf_guess=4.) ≈ start(; guess=complete_guess(p, 0.; tf=d.Tmax))
+    # A nominal trajectory without gains must be completed before recursion.
+    nominal = (; g.x, g.u, tf=d.T)
+    @test start(; guess=nominal, tf_guess=1.5, gain_start=:recursion) ≈
+          start(; guess=g, gain_start=:recursion)
 end

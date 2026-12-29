@@ -9,6 +9,8 @@ using JuMP
 # Keep any saved warm-start files out of test/
 set_directories(mktempdir())
 
+include("test_problem.jl")
+
 const problem_name = "toy_problem_continuous"
 
 function dynamics(s, u, t, ξ, xᵣ; ocp)  
@@ -159,9 +161,9 @@ const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
 function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
          θ̇;
          (mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1]) / D;
          (-mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)) / (l * D)]
@@ -175,9 +177,9 @@ end
 # Mass-matrix cartpole dynamics — M(x)ẋ = f_rhs + G_rhs·w
 function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     (; mp, mc, l, g, σ) = ocp.par
-    _, θ, ẋ, θ̇ = s[1], s[2], s[3], s[4]
+    q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
-    f = [ẋ;
+    f = [q̇;
          θ̇;
          mp * sin(θ) * (l * θ̇^2 + g * cos(θ)) + u[1];
          -mp * l * θ̇^2 * cos(θ) * sin(θ) - (mc + mp) * g * sin(θ) - u[1] * cos(θ)]
@@ -651,7 +653,7 @@ end
     @testset "test_readme.jl" begin
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.sooc)
         @test is_solved(m.soffc)
         @test isfinite(m.expected_cost)
@@ -664,24 +666,16 @@ end
     @testset "test_readme_soffc.jl" begin
         m = Module(:ReadmeSoffc)
         Base.include(m, joinpath(@__DIR__, "test_readme_soffc.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     @testset "test_readme_massmatrix.jl" begin
         m = Module(:ReadmeMassMatrix)
         Base.include(m, joinpath(@__DIR__, "test_readme_massmatrix.jl"))
-        @test is_solved(m.det)
+        @test is_solved(m.deter)
         @test is_solved(m.soffc)
     end
     if Base.find_package("ContinuousTimeSOFFCExa") !== nothing
-        Base.include(Module(:ExaBackendTests), joinpath(@__DIR__, "test_exa_backend.jl"))
-        include("test_exa_reduced.jl")
-        include("test_exa_chance.jl")
-        @testset "test_readme_soffc_exa.jl" begin
-            m = Module(:ReadmeSoffcExa)
-            Base.include(m, joinpath(@__DIR__, "test_readme_soffc_exa.jl"))
-            @test is_solved(m.det)
-            @test is_solved(m.soffc)
-        end
+        include("runtests_exa.jl")
     end
 end
