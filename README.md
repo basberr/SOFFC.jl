@@ -64,10 +64,10 @@ can be solved with three different formulations.
 ```julia
 dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
 costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
-outputs(x, t, p) = (copy(x), [p.η;;])
+outputs(x, t, p) = (x, [p.η;;])
 
 prob = build_problem(;
-    problem_name = "scalar",
+    problem_name = "toy",
     dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
     par = (; σ=0.1, η=0.05),
     T = 1.0, x0 = [1.0],
@@ -75,8 +75,8 @@ prob = build_problem(;
 )
 
 deter = build_det(prob)    # deterministic open-loop control
-sooc  = build_sooc(prob)   # stochastic open-loop control
-soffc = build_soffc(prob)  # stochastic feedforward and feedback control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
 solve!(soffc)
 ```
 

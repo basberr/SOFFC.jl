@@ -17,9 +17,10 @@ import ContinuousTimeSOFFCExa as Exa
 
 dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
 costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
-outputs(x, t, p) = (copy(x), [p.η;;])
+outputs(x, t, p) = (x, [p.η;;])
 
 prob = build_problem(;
+    problem_name = "toy",
     dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
     par = (; σ=0.1, η=0.05),
     T = 1.0, x0 = [1.0],

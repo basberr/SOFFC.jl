@@ -7,6 +7,8 @@ through noisy sensors.
 ## Problem definition
 
 The state is `x = [q, θ, q̇, θ̇]`. Define the tracking target and weights in `costs`.
+Supply the same continuous-time rates as in `ContinuousTimeSOFFC`. The package
+applies the time-step and noise scaling internally.
 
 ```julia
 using DiscreteTimeSOFFC
@@ -51,8 +53,8 @@ builders below. Each returns a problem with its own solution storage.
 
 ```julia
 deter = build_det(prob)    # deterministic open-loop control
-sooc  = build_sooc(prob)   # stochastic open-loop control
-soffc = build_soffc(prob)  # stochastic feedforward and feedback control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
 ```
 
 Both open-loop formulations plan the cart force in advance. The deterministic

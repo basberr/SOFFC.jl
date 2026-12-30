@@ -16,7 +16,7 @@ dy_t = g(t,x_t)\,dt + H(t,x_t)\,dv_t, \qquad y_0 = 0
 
 where $u_t$ follows an affine estimate-based feedback policy.
 
-Deterministic and stochastic open-loop control (SOOC) optimal control problems can also be solved.
+The package also supports deterministic optimal control and stochastic optimal open-loop control (SOOC).
 
 ---
 

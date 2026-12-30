@@ -16,6 +16,8 @@ and `outputs` functions you implement return $\mathbf{f}$, $\mathbf{G}$, $\ell$,
 $\mathbf{g}$, $\mathbf{H}$ — the continuous-time rates above, not the discrete-time map
 itself** — the `dt`/`√dt` factors shown here are applied internally, not by you.
 
+The package also supports deterministic optimal control and stochastic optimal open-loop control (SOOC).
+
 ---
 
 ## Getting started
