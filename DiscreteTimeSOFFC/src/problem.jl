@@ -64,6 +64,25 @@ function _box(lo, hi, n, name)
     return lower, upper
 end
 
+# A scalar constraint is a single row. Never broadcast a scalar over several rows.
+function _constraint_bounds(lo, hi, name)
+    lo === hi === nothing && return (Float64[], Float64[])
+    lo isa Real && (lo = [lo])
+    hi isa Real && (hi = [hi])
+    for v in (lo, hi)
+        v === nothing && continue
+        v isa AbstractVector{<:Real} && !isempty(v) ||
+            throw(ArgumentError("$name bounds must be real scalars or nonempty vectors"))
+    end
+    n = length(something(lo, hi))
+    lower, upper = _box(lo, hi, n, name)
+    for i in 1:n
+        isfinite(lower[i]) || isfinite(upper[i]) ||
+            throw(ArgumentError("$name row $i needs at least one finite bound"))
+    end
+    return lower, upper
+end
+
 function _endpoint(value, lo, hi, n, name)
     value === nothing && return (nothing, _box(lo, hi, n, name)...)
     isnothing(lo) && isnothing(hi) || throw(ArgumentError(
@@ -80,13 +99,16 @@ function _resolve_bounds(dim, par, bounds_orig)
     u_min, u_max = _box(d.u_min, d.u_max, nu, :u)
     x0, x0_min, x0_max = _endpoint(d.x0, d.x0_min, d.x0_max, nx, :x0)
     xf, xf_min, xf_max = _endpoint(d.xf, d.xf_min, d.xf_max, nx, :xf)
+    path_min, path_max = _constraint_bounds(d.path_min, d.path_max, :path)
+    term_min, term_max = _constraint_bounds(d.term_min, d.term_max, :term)
     P0 = d.P0 === nothing ? 1e-6 * eye(nx) : Matrix{Float64}(_shape(:P0, d.P0, (nx, nx)))
     all(isfinite, P0) && issymmetric(P0) &&
         eigmin(Symmetric(P0)) >= -100eps(Float64) * max(1, opnorm(P0, Inf)) ||
         throw(ArgumentError("P0 must be symmetric and positive semidefinite"))
     iszero(view(P0, idx_s, idx_ξ)) || throw(ArgumentError(
         "P0 must have zero initial cross-covariance between physical states and ξ"))
-    return (; x_min, x_max, u_min, u_max, x0, x0_min, x0_max, xf, xf_min, xf_max, P0)
+    return (; x_min, x_max, u_min, u_max, x0, x0_min, x0_max, xf, xf_min, xf_max, P0,
+        path_min, path_max, term_min, term_max)
 end
 
 function _resolve_horizon(par, T, T_min, T_max)
@@ -122,6 +144,8 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
     u_min=nothing, u_max=nothing,
     x0_min=nothing, x0_max=nothing,
     xf_min=nothing, xf_max=nothing,
+    path_min=nothing, path_max=nothing,
+    term_min=nothing, term_max=nothing,
     symb=(), cost_scale=1.0)
 
     # Time horizon
@@ -136,6 +160,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
         x0, xf, P0,
         x_min, x_max, u_min, u_max,
         x0_min, x0_max, xf_min, xf_max,
+        path_min, path_max, term_min, term_max,
     ))
     bounds = _resolve_bounds(dim, params, bounds_orig)
 
@@ -148,7 +173,8 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
 end
 
 """
-    build_problem(; dim, dynamics, costs, outputs=nothing, par=(;), problem_name="", ...)
+    build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
+                  par=(;), problem_name="", ...)
 
 Compile a model once. Supply `dim` as a named tuple with integer entries
 `N` (grid size), `nx` (total states) and `nu` (controls). Declare `nw` for
@@ -168,13 +194,19 @@ These arrays are read-only on `prob`. Use `set_par!` to update parameter-depende
 Define `dynamics(x,u,t,p)` returning `f` when `nw=0`, `(f,G)` or `(f,G,M)`, and
 `costs(x,u,t,p)` returning `(ℓ,ϕ)` or `(ℓ,ϕ,ℓ_mean,ϕ_mean)`. Supply
 `outputs(x,t,p)` returning `(g,H)` for SOFFC. Append the nominal mean `x̄` to
-any callback for mean-dependent models. Local derivatives hold it fixed.
+these three callbacks for mean-dependent models. Local derivatives hold it fixed.
+
+With `JuMPBackend`, supply `path(x,t,p)` at all state nodes and/or `terminal(x,t,p)`
+at the final node. Each returns a scalar or vector evaluated on the nominal state.
+Use `path_min` or `path_max` for `path` and `term_min` or `term_max` for `terminal`.
+Bounds can be scalars, matching vectors or functions of `p`. Equal bounds impose equality.
+
 Set `cost_scale` to multiply the entire cost (default 1). Use `p.T` for the horizon. Compilation options include `cse` and `symbolic_simplify`, plus `filter_exact` and `semi_implicit`.
 """
-function build_problem(; dim, dynamics, costs, outputs=nothing,
+function build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
     par=(;), problem_name::String="", cse=true, symbolic_simplify=false, filter_exact=false, semi_implicit=false, kwargs...)
     data = ProblemData(_parse_dim(dim), _normalize_par(par); kwargs...)
-    fun = build_funcs(dynamics, costs, outputs, data; cse, symbolic_simplify, filter_exact, semi_implicit)
+    fun = build_funcs(dynamics, costs, outputs, data; path, terminal, cse, symbolic_simplify, filter_exact, semi_implicit)
     return Problem(problem_name, data, fun)
 end
 
@@ -195,6 +227,10 @@ function set_par!(prob::Union{Problem,Det,Sooc,Soffc}; kwargs...)
         isfinite(p.T) && p.T > 0 || throw(ArgumentError("T must be finite and positive"))
     end
     bounds = _resolve_bounds(data.dim, p, data.bounds_orig)
+    for key in (:path_min, :term_min)
+        length(bounds[key]) == length(data.bounds[key]) ||
+            throw(DimensionMismatch("Changing the number of $key rows requires rebuilding the problem"))
+    end
     if !isequal(bounds, data.bounds) || p.κ != data.par.κ || p.ϵmin != data.par.ϵmin
         data.revision += 1
     end

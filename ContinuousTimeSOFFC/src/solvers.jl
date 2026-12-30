@@ -86,6 +86,7 @@ end
 # (unless `iterative` restarts from an existing solution). A problem without a
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
 function _prepare!(formulation, backend::AbstractBackend, init, opts::SolveOptions)
+    _check_constraint_backend(formulation.fun, backend)
     # Exa checks the current data with can_resolve before reusing its engine.
     if backend isa ExaBackend && !(formulation isa Det) && !isempty(formulation.matrix_bounds)
         throw(ArgumentError("Matrix bounds require JuMPBackend"))
@@ -235,6 +236,7 @@ function _solve_det!(det::Det, b::JuMPBackend, opts::SolveOptions)
     end
 
     model = det.mod
+    _check_fixed_constraints(model, det.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)
@@ -337,6 +339,7 @@ function _solve_sooc!(sooc::Sooc, b::JuMPBackend, opts::SolveOptions; chol::Bool
     end
 
     model = sooc.mod
+    _check_fixed_constraints(model, sooc.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)
@@ -566,6 +569,7 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
     end
 
     model = soffc.mod
+    _check_fixed_constraints(model, soffc.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)

@@ -158,6 +158,7 @@ end
 build_funcs(dynamics, costs, data::ProblemData; kwargs...) = build_funcs(dynamics, costs, nothing, data; kwargs...)
 
 function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
+    path=nothing, terminal=nothing,
     symbolic_simplify::Bool=false,
     cse::Bool=true,
     filter_exact::Bool=false, semi_implicit::Bool=false) where {TD<:Function,TC<:Function,TO<:Union{Function,Nothing}}
@@ -172,6 +173,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
 
     dynamics_expr, costs_expr, outputs_expr, uses_mean =
         _build_model_expressions(dim, dynamics, costs, outputs, x, u, t, par_sym, x̄)
+    constraints = _compile_constraints(path, terminal, data.bounds, x, t, par_sym, par_array;
+        cse, symbolic_simplify)
     has_outputs = outputs !== nothing
 
     drift = dynamics_expr[1]
@@ -403,7 +406,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
         i_nnzQ, i_nnzQf, i_nnzR,
         has_massmatrix, uses_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
-        (; dynamics, costs, outputs, filter_exact, semi_implicit))
+        constraints,
+        (; dynamics, costs, outputs, path, terminal, filter_exact, semi_implicit))
 end
 
 """
@@ -705,6 +709,7 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, data.bounds)
+    _add_state_constraints!(model, data, fun, params)
 
     # ---- Objective ----
     @info "Add JuMP objective"
@@ -871,6 +876,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, data.bounds)
+    _add_state_constraints!(model, data, fun, params)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
 
     # ---- Objective ----
@@ -1177,6 +1183,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, data.bounds)
+    _add_state_constraints!(model, data, fun, params)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
     _add_pin!(model, vech(S[N]), chol ? vech(_chol_pin(Qf, ϵmin, nx)) : vech(Qf), rS)
     _chance_any(chance_bounds) &&
@@ -1244,26 +1251,6 @@ end
 #---------------------------------------#
 #------- Helper Constraint Functions ---#
 #---------------------------------------#
-
-function _add_boundary_constraints!(model, bnd)
-    x = model[:x]
-    for (j, lo, hi) in ((1, bnd.x0_min, bnd.x0_max), (size(x, 2), bnd.xf_min, bnd.xf_max))
-        for i in eachindex(lo)
-            if isfinite(lo[i]) && lo[i] == hi[i]
-                if j == 1
-                    JuMP.@constraint(model, x[i, j] == lo[i])
-                else
-                    bnd.x_min[i] <= lo[i] <= bnd.x_max[i] || throw(ArgumentError(
-                        "terminal state component $i is fixed to $(lo[i]), outside its path bounds [$(bnd.x_min[i]), $(bnd.x_max[i])]."))
-                    JuMP.fix(x[i, j], lo[i]; force=true)
-                end
-            elseif isfinite(lo[i]) || isfinite(hi[i])
-                JuMP.@constraint(model, lo[i] <= x[i, j] <= hi[i])
-            end
-        end
-    end
-    return nothing
-end
 
 # Oracle AD setup evaluates the model at sample points from the initial guess.
 # x_ref and u_ref come from the first node, x_ref_terminal from the last.

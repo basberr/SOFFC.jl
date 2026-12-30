@@ -159,6 +159,7 @@ end
 build_funcs(dynamics, costs, data::ProblemData; kwargs...) = build_funcs(dynamics, costs, nothing, data; kwargs...)
 
 function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
+    path=nothing, terminal=nothing,
     symbolic_simplify::Bool=false,
     cse::Bool=true) where {TD<:Function,TC<:Function,TO<:Union{Function,Nothing}}
 
@@ -172,6 +173,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
 
     dynamics_expr, costs_expr, outputs_expr, uses_mean =
         _build_model_expressions(dim, dynamics, costs, outputs, x, u, t, par_sym, x̄)
+    constraints = _compile_constraints(path, terminal, data.bounds, x, t, par_sym, par_array;
+        cse, symbolic_simplify)
     has_outputs = outputs !== nothing
 
     has_mass = length(dynamics_expr) == 3   # user returned (f_rhs, G_rhs, M)
@@ -325,7 +328,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
         R_is_constant, HH_is_constant,
         has_mass, uses_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
-        (; dynamics, costs, outputs, has_cost_mean, N_fun))
+        constraints,
+        (; dynamics, costs, outputs, path, terminal, has_cost_mean, N_fun))
 end
 
 # Symbolics' dense inverse expands minors even for a diagonal weight. Keep
@@ -381,6 +385,7 @@ The builder stores the `backend` and allocates solution arrays. Call
 
 # Grid, helper path and containers of a problem built for `backend`
 function _problem_setup(data::ProblemData, fun::Funcs, backend::AbstractBackend, sol_type::Type{<:AbstractSolution})
+    _check_constraint_backend(fun, backend)
     disc = _discretization(backend)
     helper_path = backend isa JuMPBackend ? _effective_helper_path(backend, fun) : :tracing
     colloc, sol = _grid_containers(data, disc, sol_type)
@@ -592,21 +597,6 @@ function _model_setup!(formulation, opts::SolveOptions, backend::JuMPBackend)
     return (; model, N, params, T_nom, T_scale, dt_norm, grid_ref, bnd)
 end
 
-# Initial and final mean-state conditions (`bnd` from _model_setup!)
-function _add_boundary_constraints!(model, bnd)
-    x = model[:x]
-    for (j, lo, hi) in ((1, bnd.x0_min, bnd.x0_max), (size(x, 2), bnd.xf_min, bnd.xf_max))
-        for i in eachindex(lo)
-            if isfinite(lo[i]) && lo[i] == hi[i]
-                JuMP.@constraint(model, x[i, j] == lo[i])
-            elseif isfinite(lo[i]) || isfinite(hi[i])
-                JuMP.@constraint(model, lo[i] <= x[i, j] <= hi[i])
-            end
-        end
-    end
-    return nothing
-end
-
 # Per-node n×m matrices from the helper variables `v` (nonzeros, one column per
 # node). Under :tracing only the varying nonzeros are variables: the parameter-only
 # ones are folded in, their values `fold()[idx_fix]` evaluated once.
@@ -644,6 +634,7 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
     _add_state_dynamics_and_pins!(model, discretization, dt_norm * T_scale, colloc)
     _add_boundary_constraints!(model, bnd)
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ)
 
     # ---- Objective ∫ℓ + ϕ ----
     ℓv, φ = _node_costs(model, fun, params)
@@ -782,6 +773,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     _add_ode_constraints!(model, [(_scale_rows(eachcol(pc), rP), _scale_rows(eachcol(ṗc), rP))],
         discretization, dt, colloc)
     _add_boundary_constraints!(model, bnd)
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
 
     # ---- Objective ∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N) (dot(Q, P) == tr(QP), P symmetric) ----
@@ -1046,6 +1038,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, bnd)
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
     _add_pin!(model, vech(S[N]), chol ? vech(_chol_pin(Qf, ϵmin, nx)) : vech(Qf), rS)
     _chance_any(cb) && _add_pin!(model, vech(CovΣ[1]), chol ? vech(_chol_pin(zeros(nx, nx), ϵmin, nx)) : zeros(nc), rP)

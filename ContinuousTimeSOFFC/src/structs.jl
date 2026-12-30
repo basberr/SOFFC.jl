@@ -234,7 +234,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
                      TL<:Function, TP<:Function,
                      TQ<:Function, TQF<:Function, TR<:Function,
                      TIH <: Union{Function, Nothing}, TIR <: Union{Function, Nothing},
-                     TOracle}
+                     TOracle, TConstraints}
 
     f_fun::TF       # drift:            (x, u, t, x̄, p) -> Vector
     g_fun::TO       # observation:      (x, t, x̄, p)        -> Vector; Nothing when outputs not provided
@@ -285,8 +285,9 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
 
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
+    constraints::TConstraints    # Compiled nominal path and terminal rows, or nothing
 
-    # User-supplied maps (dynamics, costs, outputs) and build options, kept so a
+    # User-supplied maps (dynamics, costs, outputs, path, terminal) and build options, kept so a
     # non-JuMP backend (ExaBackend) can trace them itself.
     user_fun::Any
 end
@@ -315,8 +316,8 @@ Base.propertynames(p::Params) = propertynames(getfield(p, :data))
 mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
     dim::Dimensions              # Grid size and model dimensions
     par::P                       # Current parameters, including the horizon T
-    bounds::B                    # Resolved state/control limits, endpoint values and limits, and P0
-    bounds_orig::D               # Original user inputs (arrays, functions or nothing)
+    bounds::B                    # Resolved bounds, endpoint values and P0
+    bounds_orig::D               # Original user inputs before bound resolution
 
     # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
     # Equal limits fix T at par.T. Otherwise T is a decision variable with initial guess par.T.

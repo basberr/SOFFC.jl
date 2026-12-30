@@ -44,7 +44,7 @@ for an editable copy. To vary a limit between solves, use a function of `p` as a
 | `outputs(x,t,p)` | Observation and noise matrix `(g,H)` for SOFFC |
 
 Use `p.T` for the horizon. Define a desired trajectory locally, for example
-`target = t / p.T`. A callback can optionally take a final argument `x̄`,
+`target = t / p.T`. Each of the three callbacks above can take a final argument `x̄`,
 the nominal mean state. When both forms exist, the longer signature takes
 precedence. The following example penalises variance around the mean and
 tracks a terminal target of 1.
@@ -254,6 +254,48 @@ solve!(soffc, JuMPBackend(chance_bounds=true))   # or :state, :control
 ```
 
 Changing `κ` with `set_par!` takes effect at the next solve.
+
+## Nonlinear path and terminal constraints
+
+Use `path(x,t,p)` at every state node, including both endpoints, and
+`terminal(x,t,p)` only at the final node. You can supply either or both to
+[`build_problem`](@ref). For example, keep a planar position outside an
+obstacle and finish within a disk centered at `(1, 0)`.
+
+```julia
+path(x, t, p) = (x[1] - 0.5)^2 + (x[2] - 0.1)^2
+terminal(x, t, p) = (x[1] - 1)^2 + x[2]^2
+
+prob = build_problem(;
+    dim = (; N=21, nx=2, nu=2), T=1.0, x0=zeros(2),
+    par = (; clearance=0.05, radius=0.1),
+    dynamics = (x,u,t,p) -> u,
+    costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
+    path,     path_min = p -> p.clearance^2,
+    terminal, term_max = p -> p.radius^2,
+)
+```
+
+| Callback | Lower limit | Upper limit |
+|---|---|---|
+| `path` | `path_min` | `path_max` |
+| `terminal` | `term_min` | `term_max` |
+
+Return a smooth scalar or a fixed-length vector. Each limit can be a matching
+value or a function of `p`. Omit one side or use `-Inf` and `Inf` for individual
+unbounded sides. Every component needs a finite limit. Equal limits impose an
+equality. For a point target use coordinate equalities, since squared distance
+has zero gradient at the target.
+
+The three arguments are the full state, physical time and parameters.
+Both Det and the stochastic formulations enforce the limits on the nominal
+trajectory. They give no guarantee between nodes or for individual noisy
+trajectories. `chance_bounds` does not tighten these rows.
+
+With JuMP, collocation includes the interior points and mesh boundaries.
+For free time, put moving limits inside the callback, for example
+`terminal(x,t,p) = x[1] - p.speed*t` with `term_min=0.0`. At the final
+node `t = p.T`. ExaBackend rejects these callbacks.
 
 ## Initial and terminal state constraints
 

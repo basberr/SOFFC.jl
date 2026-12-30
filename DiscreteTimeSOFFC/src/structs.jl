@@ -222,7 +222,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     TA<:Function,TB<:Union{Function,Nothing},TC<:Union{Function,Nothing},TH<:Union{Function,Nothing},
     TL<:Function,TP<:Function,
     TQ<:Function,TQF<:Function,TR<:Function,
-    TOracle}
+    TOracle, TConstraints}
 
     f_fun::TF
     g_fun::TO       # Nothing when outputs not provided
@@ -272,7 +272,8 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     uses_mean::Bool      # True if any user callback accepts the nominal mean state x̄
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
-    # The user maps and build options: (; dynamics, costs, outputs,
+    constraints::TConstraints    # Compiled nominal path and terminal rows, or nothing
+    # The user maps and build options: (; dynamics, costs, outputs, path, terminal,
     # filter_exact, semi_implicit).
     user_fun::Any
 end
@@ -297,8 +298,8 @@ Base.propertynames(p::Params) = propertynames(getfield(p, :data))
 mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
     dim::Dimensions              # Grid size and model dimensions
     par::P                       # Current parameters, including the horizon T
-    bounds::B                    # Resolved state/control limits, endpoint values and limits, and P0
-    bounds_orig::D               # Original user inputs (arrays, functions or nothing)
+    bounds::B                    # Resolved bounds, endpoint values and P0
+    bounds_orig::D               # Original user inputs before bound resolution
 
     # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
     # Discrete time requires T_min == T_max == par.T. Both limits track updates to T.

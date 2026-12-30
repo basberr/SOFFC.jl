@@ -223,6 +223,7 @@ function _solve_det!(det::Det, b::JuMPBackend, opts::SolveOptions)
     end
 
     model = det.mod
+    _check_fixed_constraints(model, det.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)
@@ -279,6 +280,7 @@ function _solve_sooc!(sooc::Sooc, b::JuMPBackend, opts::SolveOptions; chol::Bool
     end
 
     model = sooc.mod
+    _check_fixed_constraints(model, sooc.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)
@@ -604,6 +606,7 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
     end
 
     model = soffc.mod
+    _check_fixed_constraints(model, soffc.data)
     _ensure_optimizer!(model, opts, b)
     @info "Optimize JuMP model with $(b.optim) ($(b.linear_solver))"
     JuMP.optimize!(model)
