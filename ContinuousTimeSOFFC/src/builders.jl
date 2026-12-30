@@ -347,7 +347,7 @@ share subexpressions across all its rows.
 function _residual_maps(f, A, B, G, C, H, ℓ, args; cse::Bool=true)
     res(blocks...) = _build_rgf(vcat(blocks...), args...; cse)
     return (det=res(f, ℓ), sooc=res(f, A, G, ℓ),
-        soffc=C === nothing ? nothing : res(f, A, B, G, C, H, ℓ))
+        soffc=isnothing(C) ? nothing : res(f, A, B, G, C, H, ℓ))
 end
 
 # Index split where no entry is folded (mass-matrix dynamics, absent C/H): all varying
@@ -639,8 +639,8 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     end)
 
     # ẋ = f(x, u) only: without covariance dynamics nothing consumes A/G helpers
-    _add_helper_constraints!(model, fun, grid_ref, params,
-        nothing, nothing, nothing, nothing, nothing; path=helper_path,
+    _add_helper_constraints!(model, fun, grid_ref, params;
+        path=helper_path,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
     _add_state_dynamics_and_pins!(model, discretization, dt_norm * T_scale, colloc)
     _add_boundary_constraints!(model, bnd)
@@ -767,8 +767,8 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
 
     # ---- Helper variable constraints ----
     @info "Add JuMP helper variable constraints"
-    _add_helper_constraints!(model, fun, grid_ref, params, a, nothing, g, nothing, nothing;
-        path=helper_path,
+    _add_helper_constraints!(model, fun, grid_ref, params;
+        a, g, path=helper_path,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
 
     Ṗ = [Symmetric(A[j] * P[j] + P[j] * A[j]' + G[j] * G[j]') for j in 1:N]
@@ -984,8 +984,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
 
     # ---- Helper variable constraints ----
     @info "Add JuMP helper variable constraints"
-    _add_helper_constraints!(model, fun, grid_ref, params, a, b, g, c, h;
-        path=helper_path,
+    _add_helper_constraints!(model, fun, grid_ref, params;
+        a, b, g, c, h, path=helper_path,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
 
     # Useful containers to reduce matrix multiplications
@@ -1141,18 +1141,15 @@ end
 #             MOI.VectorNonlinearOracle with pattern-based sparsity and exact
 #             second derivatives (see oracle.jl).
 #
-# `x_ref` / `u_ref`: reference point for DI AD preparation calls inside the
-#   oracle. Defaults to x̄ at node 1 / zeros(nu) when nothing. Pass
-#   ini.x[:, 1] and ini.u[:, 1] so that the AD evaluate-at-prep-time call
-#   lands on a physically valid (and typically non-singular) state. For the phi
-#   oracle the terminal point ini.x[:, end] is used via `x_ref_terminal`.
+# Oracle AD setup evaluates the model at sample points from the initial guess.
+# x_ref and u_ref come from the first node, x_ref_terminal from the last.
+# The oracle falls back to zeros for omitted inputs, which can make M(x) singular.
 #
-# `a`…`h` are `nothing` when absent: all of them for Det, `b`, `c`, `h` for SOOC.
+# Det omits all matrix helpers. SOOC supplies a and g. SOFFC supplies all five.
 #
-# `grid_ref` (see _model_setup!) gives the oracles the node times and references; the
-# horizon is `model[:T_var]` when free.
-function _add_helper_constraints!(model, fun::Funcs, grid_ref, params,
-    a, b, g, c, h;
+# grid_ref supplies the normalized grid and horizon data. Free time uses model[:T_var].
+function _add_helper_constraints!(model, fun::Funcs, grid_ref, params;
+    a=nothing, b=nothing, g=nothing, c=nothing, h=nothing,
     path::Symbol=:tracing,
     x_ref=nothing,   # AD ref state  (oracle only)
     u_ref=nothing,   # AD ref control (oracle only)
@@ -1171,7 +1168,7 @@ function _add_helper_constraints!(model, fun::Funcs, grid_ref, params,
         @info "Helper constraints: :tracing path"
         u = model[:u]
         t = model[:t]
-            # one f_fun call per node (not per entry): its rows share the cse'd subexpressions
+        # one f_fun call per node (not per entry): its rows share the cse'd subexpressions
         F = [f_fun(x[:, j], u[:, j], t[j], x[:, j], params) for j in 1:N]
         JuMP.@expression(model, ẋ[i=1:nx, j=1:N], F[j][i])
         !isnothing(a) && JuMP.@constraint(model, [j = 1:N],
@@ -1338,7 +1335,7 @@ function _matrix_bounds(dim, backend, bounds)
         issymmetric(B) && (lower ? all(B .< Inf) : all(B .> -Inf)) ||
             throw(ArgumentError("Invalid $name"))
         !lower && any(<(0), diag(B)) && throw(ArgumentError(
-            "$name must have nonnegative diagonal entries"))
+                "$name must have nonnegative diagonal entries"))
     end
     for (lo, hi) in ((:P_min, :P_max), (:S_min, :S_max), (:Σ_min, :Σ_max))
         L, U = get(bounds, lo, nothing), get(bounds, hi, nothing)
@@ -1361,12 +1358,12 @@ function _matrix_constraints!(model, bounds, P, S=nothing, Σ=nothing)
         B === nothing && continue
         matrices = name in (:P_min, :P_max) ? P : name in (:S_min, :S_max) ? S : Σ
         for j in axes(B, 2), i in j:size(B, 1)
-            isfinite(B[i,j]) || continue
+            isfinite(B[i, j]) || continue
             for M in matrices
                 if name in (:P_min, :S_min, :Σ_min)
-                    JuMP.@constraint(model, M[i,j] >= B[i,j])
+                    JuMP.@constraint(model, M[i, j] >= B[i, j])
                 else
-                    JuMP.@constraint(model, M[i,j] <= B[i,j])
+                    JuMP.@constraint(model, M[i, j] <= B[i, j])
                 end
             end
         end

@@ -356,9 +356,8 @@ end
 # only at the reference point (unlike the node oracle above, whose declared
 # pattern comes from value-agnostic tracing).
 #
-# _refresh_phi!() (params, terminal time, terminal reference — T may be a JuMP
-# parameter) is called in all three callbacks; the AD reference point defaults
-# to the terminal reference state rather than zero (pass x_ref to override).
+# All three callbacks refresh parameter values and terminal time independently.
+# AD setup uses the terminal state of the initial guess, or zeros if x_ref is omitted.
 # ─────────────────────────────────────────────────────────────────────────────
 function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, params, par_idx, ϕ_cost;
                                        x_ref=nothing)

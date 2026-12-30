@@ -695,7 +695,7 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
         # No A/G helpers: without covariance recursion nothing consumes them (the
         # oracle Jacobian of the step evaluates A/B directly at the iterate).
         ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, nothing, nothing, nothing, nothing, nothing, ini;
+            params, par_idx, N, nx, ini;
             x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
         JuMP.@constraint(model, u[:, end-1] .== u[:, end])  # unused terminal control
         _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
@@ -860,14 +860,12 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     @info "Add JuMP helper variable constraints (path: $helper_path)"
     if helper_path == :oracle
         ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, a, nothing, g, nothing, nothing, ini;
-            x_ref=ini.x[:, 1],
-            u_ref=ini.u[:, 1],
-            x_ref_terminal=ini.x[:, end])
+            params, par_idx, N, nx, ini; a, g,
+            x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
         JuMP.@constraint(model, u[:, end-1] .== u[:, end])
         _add_covariance_recursion_sooc!(model, N, pc, A, P, GG; row_scale=rP)
     else
-        _add_helper_constraints!(model, fun, params, dt, a, nothing, g, nothing, nothing)
+        _add_helper_constraints!(model, fun, params, dt; a, g)
         _add_dynamics_constraints_sooc!(model, N, dt, fun, params; row_scale=rP)
     end
 
@@ -1140,14 +1138,12 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     @info "Add JuMP helper variable constraints (path: $helper_path)"
     if helper_path == :oracle
         ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, a, b, g, c, h, ini;
-            x_ref=ini.x[:, 1],
-            u_ref=ini.u[:, 1],
-            x_ref_terminal=ini.x[:, end])
+            params, par_idx, N, nx, ini; a, b, g, c, h,
+            x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
         _add_dynamics_constraints_soffc!(model, N, dt, fun, params; chance_bounds, use_oracle=true,
             row_scale_P=rP, row_scale_S=rS)
     else
-        _add_helper_constraints!(model, fun, params, dt, a, b, g, c, h)
+        _add_helper_constraints!(model, fun, params, dt; a, b, g, c, h)
         _add_dynamics_constraints_soffc!(model, N, dt, fun, params; chance_bounds,
             row_scale_P=rP, row_scale_S=rS)
     end
@@ -1269,14 +1265,12 @@ function _add_boundary_constraints!(model, bnd)
     return nothing
 end
 
-# x_ref / u_ref: AD preparation reference point for the node oracle (defaults
-#   to x̄ at node 1 / zeros(nu) when nothing — see oracle.jl).
-#   Pass ini.x[:, 1] and ini.u[:, 1] so DI evaluate-at-prep-time lands on
-#   a physically valid state; avoids M(x=0) singularity for manipulator dynamics.
-# x_ref_terminal: same for the phi oracle; ini.x[:, end] is more appropriate
-#   than node 1 because terminal-cost curvature can be zero at the initial state.
+# Oracle AD setup evaluates the model at sample points from the initial guess.
+# x_ref and u_ref come from the first node, x_ref_terminal from the last.
+# The oracle falls back to zeros for omitted inputs, which can make M(x) singular.
 function _add_oracle_helpers!(model, fun::Funcs, x, dt_concrete, t_concrete,
-    params, par_idx, N, nx, a, b, g, c, h, ini;
+    params, par_idx, N, nx, ini;
+    a=nothing, b=nothing, g=nothing, c=nothing, h=nothing,
     x_ref=nothing,
     u_ref=nothing,
     x_ref_terminal=nothing)
@@ -1311,13 +1305,14 @@ end
 
 # Pins all Jacobian/diffusion helper variables to their analytical values.
 # A_fun/B_fun/G_fun/C_fun/H_fun return nzval vectors directly (M⁻¹ already incorporated).
-# b, c, h = nothing for SOOC.
+# Both formulations require a and g. Only SOFFC supplies b, c and h.
 #
 # Only the :varying entries are traced (constant folding is unconditional on
 # this path) — each X_fun is sliced by idxX_var, the positions of the :varying
 # entries within its full nzval ordering (== every position whenever
 # classification was skipped, e.g. mass-matrix dynamics or a missing B/C/H).
-function _add_helper_constraints!(model, fun::Funcs, params, dt, a, b, g, c, h)
+function _add_helper_constraints!(model, fun::Funcs, params, dt;
+    a, g, b=nothing, c=nothing, h=nothing)
     x = model[:x]
     u = model[:u]
     t = model[:t]

@@ -224,11 +224,9 @@ end
 # precede eval_jac/eval_hess through the MOI layer — derivative checkers and
 # restoration phases can reorder calls).
 #
-# AD reference point: the DI prepare/buffer calls below *evaluate* the user
-# closures, so the point must be physically valid — x = 0 can make M(x)
-# singular for manipulator dynamics. Defaults to the reference trajectory at
-# the first node with u = 0; pass x_ref/u_ref (e.g. ini.x[:,1], ini.u[:,1])
-# for full robustness. The SCT sparsity patterns themselves are value-agnostic.
+# AD setup evaluates the user functions at x_ref and u_ref. The builders
+# supply the first node of the initial guess because M(0) can be singular.
+# SCT sparsity patterns are independent of these values.
 # ─────────────────────────────────────────────────────────────────────────────
 function _build_fixedtime_oracle!(model, fun::Funcs, grid_ref, params, a, b, g, c, h, ℓ_cost;
     x_ref=nothing, u_ref=nothing)
@@ -629,9 +627,8 @@ end
 # zero only at the reference point (unlike the node oracles above, whose
 # declared patterns come from value-agnostic tracing).
 #
-# Parameter values are refreshed in all three callbacks (no reliance on solver
-# callback ordering); the AD reference point defaults to the terminal reference
-# state rather than zero (pass x_ref, e.g. ini.x[:,end], to override).
+# All three callbacks refresh parameter values independently. AD setup uses
+# the terminal state of the initial guess, or zeros if x_ref is omitted.
 # ─────────────────────────────────────────────────────────────────────────────
 function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_cost;
     T_var=nothing, x_ref=nothing)
@@ -725,7 +722,7 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_c
 
         backend = DI.AutoForwardDiff()
         # Nominal T = 1 (T = 0 collapses t_N to 0 — degenerate, possibly not
-        # even evaluable); x part at the terminal reference state.
+        # even evaluable). The state comes from the terminal AD setup point.
         x_refϕ = something(x_ref, zeros(nx))
         xT_ref = vcat(Float64.(x_refϕ), 1.0)
         jac_prep = DI.prepare_jacobian(residuals_xT_free, backend, copy(xT_ref), DI.Constant(tau_N))
