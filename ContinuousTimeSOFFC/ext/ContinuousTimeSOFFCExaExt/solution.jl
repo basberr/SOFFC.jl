@@ -81,10 +81,9 @@ function _store_exa_soffc!(soffc, sol, save; result=sol)
     tsopt = collect(CTE.times(sol))
     T_val = CTE.final_time(sol)
     popt = sol.P
-    # Explicit covariance has no regulator S. Preserve the wrapper's zero
-    # placeholder there and expose every available reduced moment otherwise.
+    # Only Riccati formulations supply S.
     S = isnothing(grid) ? sol.S : grid.S
-    sopt = isnothing(S) || isempty(S) ? zeros(size(popt)) : S
+    sopt = isnothing(S) || isempty(S) ? nothing : S
     σopt = isnothing(grid) ? (_covariance(sol.engine.prob) ? sol.Σ : nothing) : grid.Σ
     if isempty(popt)
         # A failed reduced rollout has no moments from which to recover gains.
@@ -95,9 +94,6 @@ function _store_exa_soffc!(soffc, sol, save; result=sol)
         gains = _exa_gains(sol, grid)
         _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
             save, gains, nlp=sol.nlp)
-        if isnothing(grid) && _covariance(sol.engine.prob)
-            soffc.sol.L = stack(first(gains))
-        end
         save && isnothing(soffc.chance) && _save_warm(soffc, sol)
     end
     soffc.cost = result.objective

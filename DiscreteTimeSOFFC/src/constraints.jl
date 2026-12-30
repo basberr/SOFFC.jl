@@ -62,15 +62,7 @@ _tighten(data, name) = !iszero(data.par.κ) &&
 
 _chance_events(data) = !isnothing(data.target) || _tighten(data, :path) || _tighten(data, :terminal)
 
-# Propagating the estimate covariance can be necessary even without state bounds.
-function _needs_covariance(soffc)
-    (soffc.chance_bounds || _chance_events(soffc.data)) && return true
-    for key in (:Σ_min, :Σ_max)
-        bound = get(soffc.matrix_bounds, key, nothing)
-        !isnothing(bound) && any(isfinite, bound) && return true
-    end
-    return false
-end
+_needs_covariance(soffc) = soffc.formulation === :covariance
 
 # NaN marks a free coordinate. A row can be fixed even at a partially free endpoint.
 function _fixed_state(bnd, j, N)

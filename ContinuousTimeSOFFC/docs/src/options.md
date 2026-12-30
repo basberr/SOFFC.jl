@@ -217,6 +217,36 @@ speed-up on this path; no code change is required.
 prob = build_problem(; dim, par, dynamics, costs, outputs, T=2.0, T_min=1.0, T_max=5.0)
 ```
 
+## SOFFC feedback
+
+`JuMPBackend(formulation=:auto)` chooses the feedback equations when
+you call `build_soffc`. Read the choice in `soffc.formulation`.
+
+- `:cost_to_go` uses the backward Riccati equation for `S` to determine
+  the feedback gain `L` along the nominal trajectory.
+- `:covariance` optimises `L` and propagates the covariance `Σ` of the
+  estimate. This lets feedback trade control effort against uncertainty
+  when a constraint is active.
+
+Any of `chance_bounds`, `chance_path`, `chance_terminal`, a `target`,
+finite bounds on `Σ` or `noise_order=1` selects `:covariance`. Otherwise
+`:auto` selects `:cost_to_go`. An incompatible explicit choice raises
+an error. Nominal path and terminal constraints alone leave the default unchanged.
+
+```julia
+backend = JuMPBackend(noise_order=1, cross_terms=true)
+soffc = build_soffc(prob, backend)
+```
+
+By default, the solver evaluates the noise amplitudes along the nominal
+trajectory. `noise_order=1` adds the covariance contributions from their
+first derivatives. Set `cross_terms=true` to include the mixed state–control
+Hessian of the running cost in either feedback formulation. The nominal
+cost always uses the complete callback.
+
+`ExaBackend` accepts the same three options. The choice of `:full_kkt` or
+`:reduced_kkt` is independent of the feedback formulation.
+
 ## Chance bounds
 
 Set `chance_bounds=true` in [`build_problem`](@ref) to tighten each finite
@@ -318,11 +348,8 @@ reach = build_problem(;
     constraints...,
 )
 soffc = build_soffc(reach)
-solve!(soffc; init=[1.0, 0.0], mu_adaptive=true)
+solve!(soffc; init=[1.0, 0.0])
 ```
-
-This example uses Ipopt’s adaptive barrier update because the covariance
-entries are small compared with the state coordinates.
 
 For each selected component, let `a` be the state gradient of `h(x,t,p)`
 at the mean. The local Gaussian approximation tightens each finite side by
@@ -358,7 +385,8 @@ and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
 For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
 `P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,
 `S_max`, `Σ_min` and `Σ_max`. These are entrywise bounds in physical units.
-A finite bound on `Σ` activates propagation of the estimate covariance.
+Finite bounds on `S` require `:cost_to_go` and finite bounds on `Σ` require
+`:covariance`. The two sets of finite bounds cannot be combined.
 Upper bounds on diagonal entries must be nonnegative. With `chol=true`,
 the limits still apply to the reconstructed matrices in physical units.
 
@@ -373,12 +401,24 @@ JuMPBackend(optim=:madnlp, linear_solver=:ma97)   # HSL: `import MadNLPHSL` (Ipo
 
 ## Feedback-gain inverses
 
-With `JuMPBackend`, the gains `L = R⁻¹B'S` and `K = PC'(HHᵀ)⁻¹` are expressions
-in the NLP. When `R` (resp. `HHᵀ`) depends only on parameters, its inverse is formed
-symbolically once; when it depends on the state, control or time, its inverse is
-lifted in the NLP as a symmetric `nu×nu` (resp. `ny×ny`) block per node, stored as
-vech in `Ri` (resp. `HHi`) and tied by `R·Ri + Ri·R = 2I` (resp. `HHᵀ·HHi + HHi·HHᵀ = 2I`).
-This is automatic.
+JuMP computes the Kalman gain from the observation noise covariance.
+With `:cost_to_go`, it also computes the feedback gain from the control
+cost curvature. Parameter-only inverses are evaluated symbolically.
+Variable inverses are represented by symmetric matrices in the NLP.
+With `:covariance`, JuMP optimises the gain directly and scales the two
+covariance equations automatically. Pass `autoscale=false` to disable scaling.
+
+With `:covariance`, JuMP stores the independent entries of `P` and `Σ` with
+nonnegative diagonal bounds. It checks both matrices for positive
+semidefiniteness after the solve. Use `solve!(soffc; chol=true)` to
+represent both covariances by triangular factors throughout optimisation.
+The initial estimate covariance is exactly zero in both cases.
+
+For direct SOFFC covariances, Ipopt defaults to an adaptive barrier and
+keeps the original bounds. Relaxing a variance bound can let a large gain
+amplify a small negative variance. You can override these settings with
+`solve!(soffc; mu_adaptive=false)` and the backend's `bound_relax_factor`
+option.
 
 ## Time discretization (`discretization`)
 
@@ -389,6 +429,17 @@ This is automatic.
 - **`:gausslegendre`**: High-order orthogonal collocation at Gauss--Legendre quadrature nodes.
 - **`:gaussradau`**: Orthogonal collocation at Gauss--Radau quadrature nodes (L-stable forward).
 - **`:gaussradau_backward`**: Backward Gauss--Radau collocation (L-stable backward, ideal for stiff terminal cost-to-go $S$).
+
+On interval $[t_k,t_{k+1}]$, the `:cost_to_go` gain and running cost use
+the same pairing of coefficients and Riccati matrix as the discrete LQG solver.
+
+| Scheme | Coefficients | Riccati matrix | Held gain |
+|---|---|---|---|
+| `:euler` | $t_k$ | $S_{k+1}$ | $L_k$ |
+| `:euler_implicit` | $t_{k+1}$ | $S_k$ | $L_{k+1}$ |
+
+The unused endpoint repeats the adjacent gain. The stored `S` remains
+node-indexed with $S_N = Q_f$.
 
 With orthogonal collocation, the controls at nodes that no collocation
 equation uses ($t = 0$ for `:gaussradau`, $t = T$ for

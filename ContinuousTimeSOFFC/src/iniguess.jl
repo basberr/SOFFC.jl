@@ -323,8 +323,8 @@ solve during `build_iniguess`).
 
 Reduced KKT takes the mean trajectory and computes the moments internally.
 It preserves the optimized midpoint controls when the grids match.
-For other methods a SOFFC solution also supplies `P`, `S` and, when present,
-`Σ`. Full KKT covariance restarts also reuse the saved feedback gains.
+For other methods a SOFFC solution supplies the available moments.
+Covariance restarts also reuse the saved feedback gains.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -349,7 +349,7 @@ function build_iniguess(soffc::Soffc,
         return nothing
     end
 
-    if isnothing(Kopt)
+    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc))
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
         solve!(soffc.lqg; lqg_method=method, chance_bounds, colloc=soffc.colloc)
@@ -357,7 +357,7 @@ function build_iniguess(soffc::Soffc,
         vech.(soffc.lqg.S), vech.(soffc.lqg.P), vech.(soffc.lqg.Σ)
     else
         @info "Creating initial guess from loaded file."
-        tsrc, K, L, S, P, Σ = topt, Kopt, Lopt, sopt, popt, σopt
+        tsrc, K, L, S, P, Σ = topt, Kopt, Lopt, something(sopt, zero(popt)), popt, σopt
     end
 
     Kguess, Lguess, sguess, pguess, σguess = _pack_or_interp(tsrc, ini.t, K, L, S, P, Σ)
@@ -386,10 +386,10 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     ini.p .= onto(sol.p)
-    if !isnothing(sol.L) && soffc.backend isa ExaBackend && soffc.backend.formulation === :covariance
+    if !isnothing(sol.L) && _needs_covariance(soffc)
         ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
         fill!(ini.s, 0)
-    elseif !all(iszero, sol.s)
+    elseif !isnothing(sol.s) && !all(iszero, sol.s)
         ini.s .= onto(sol.s)
     end
     sol.σ === nothing || (ini.σ .= onto(sol.σ))

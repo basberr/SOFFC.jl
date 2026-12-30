@@ -67,7 +67,8 @@ solve!(soffc; init=deter.sol)
 soffc.sol.x   # nx × N  mean states
 soffc.sol.u   # nu × N  open-loop control
 soffc.sol.p   # nc × N  a priori estimation error covariance vech(P⁻)
-soffc.sol.s   # nc × N  cost-to-go vech(S)
+soffc.sol.L   # nu × nx × N  feedback gains from the direct solve
+soffc.sol.s   # nc × N  cost-to-go vech(S), when available
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), or nothing
 soffc.cost    # expected cost
 
@@ -85,10 +86,9 @@ The state estimate $\hat x_t$ has covariance $\Sigma_t$ about the mean
 trajectory. Since the estimation error is orthogonal to the estimate,
 state chance constraints use the closed-loop state covariance
 $\Sigma_t + P^+_t$ (`soffc.lqg.Σ[t] + soffc.lqg.P⁺[t]`).
-The complete SOFFC formulation propagates the estimate covariance when
-a chance constraint or target is active or any entry of `Σ_min` or `Σ_max` is finite.
-Read it from `soffc.sol.σ`
-(packed) or `soffc.lqg.Σ` (matrices).
+With JuMP, `soffc.formulation` determines which matrix is available.
+The `:cost_to_go` solve returns `sol.s` and the `:covariance` solve returns
+`sol.σ`. The other field is `nothing`.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last

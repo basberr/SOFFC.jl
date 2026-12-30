@@ -120,22 +120,34 @@ end
         costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
         outputs=(x,t,p) -> (x, [1.0;;]))
     sooc = build_sooc(prob; P_max=[0.1;;])
-    soffc = build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    @test_throws ArgumentError build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    riccati = build_soffc(prob; S_max=[5.0;;])
+    soffc = build_soffc(prob; P_max=[0.1;;], Σ_max=[1.0;;])
+    @test riccati.formulation == :cost_to_go
+    @test soffc.formulation == :covariance
     for limits in ((; P_max=[0.1;;]), (; S_min=[0.0;;]), (; Σ_max=[1.0;;]))
         constrained = build_soffc(prob; limits...)
         @test_throws ArgumentError solve!(constrained; λ=0.5)
         @test_throws ArgumentError solve!(constrained; bilevel_approx=true)
     end
-    for q in (sooc, soffc)
+    for q in (sooc, riccati, soffc)
         solve!(q; init=0.0, print_iter=false)
         @test is_solved(q)
         @test q.sol.x[1,1] ≈ 1.0
     end
-    @test soffc.sol.σ !== nothing
+    @test maximum(riccati.sol.s) <= 5.0
+    @test soffc.sol.σ !== nothing && isnothing(soffc.sol.s)
+    @test soffc.sol.L ≈ stack(soffc.lqg.L)
+    @test JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p ≈ soffc.sol.σ
+    @test iszero(soffc.sol.σ[:,1])
+    @test JuMP.lower_bound(soffc.mod[:σ][1,2]) == 0
+    @test_throws ArgumentError solve!(soffc, JuMPBackend(formulation=:cost_to_go))
     solve!(sooc; init=0.0, chol=true, print_iter=false)
     @test is_solved(sooc) && maximum(sooc.sol.p) <= 0.1
     solve!(soffc; init=0.0, chol=true, print_iter=false)
     @test is_solved(soffc) && maximum(soffc.sol.σ) <= 1.0
+    @test iszero(soffc.sol.σ[:,1])
+    @test (JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p).^2 ≈ soffc.sol.σ
     set_par!(prob; a=0.5)
     solve!(sooc; init=0.0, print_iter=false)
     @test is_solved(sooc)
@@ -238,4 +250,49 @@ end
     Random.seed!(22)
     simulate!(traj, q)
     @test traj.xs == first_run
+end
+
+@testset "Feedback formulation and first-order noise" begin
+    args = (; dim=(;N=11, nx=1, nu=1, ny=1, nw=1), T=1.0, x0=[0.0], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]-0.25x[1]], [0.25+0.04x[1]+0.03u[1];;]),
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], 6*(x[1]-1.6)^2))
+    base = JuMPBackend(cross_terms=true)
+    ric = JuMPBackend(base; formulation=:cost_to_go)
+    @test_throws ArgumentError JuMPBackend(formulation=:unknown)
+    @test_throws ArgumentError JuMPBackend(noise_order=2)
+    @test_throws ArgumentError JuMPBackend(ric; noise_order=1)
+    prob = build_problem(; args...)
+    @test !isnothing(prob.fun.N_fun)
+    @test !hasproperty(prob.fun.user_fun, :N_fun)
+    @test !hasproperty(prob.fun.user_fun, :noise_maps)
+    q = build_soffc(prob, base)
+    @test base.formulation === :auto && q.formulation === :cost_to_go
+    @test build_soffc(prob, JuMPBackend(base; chance_bounds=true)).formulation === :covariance
+    @test build_soffc(prob, JuMPBackend(base; noise_order=1)).formulation === :covariance
+    for event in ((; path=(x,t,p)->x[1], path_max=2., chance_path=true),
+                  (; terminal=(x,t,p)->x[1], term_max=2., chance_terminal=true),
+                  (; target=InRegion((x,t,p)->x[1], Interval(-2,2); probability=0.95)))
+        bounded = build_problem(; args..., event...)
+        @test build_soffc(bounded, base).formulation === :covariance
+        @test_throws ArgumentError build_soffc(bounded, ric)
+    end
+    opts = (; print_iter=false, save_inifile=false, tol=1e-8)
+    solve!(q; init=0.6, opts...)
+    @test is_solved(q)
+    J = q.cost
+    solve!(q, JuMPBackend(base; formulation=:covariance); iterative=true, opts...)
+    @test is_solved(q) && isnothing(q.sol.s) && !isnothing(q.sol.σ)
+    @test q.sol.L ≈ stack(q.lqg.L)
+    @test q.cost ≈ J rtol=1e-6
+    solve!(q, JuMPBackend(base; noise_order=1); init=q.sol, opts...)
+    @test is_solved(q)
+    @test q.cost ≈ 3.37831669128 rtol=1e-6
+    @test all(isfinite, q.sol.L)
+    maps = prob.fun.noise_maps()
+    @test length(maps.process) == length(maps.sensor) == 1
+    @test maps === prob.fun.noise_maps()
+    solve!(q, ric; iterative=true, opts...)
+    @test is_solved(q) && q.formulation === :cost_to_go
+    @test q.cost ≈ J rtol=1e-6
 end

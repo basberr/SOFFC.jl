@@ -17,7 +17,7 @@ Results are written into `traj.xs` (nx × Nsim × n), `traj.x̂s` (nx × Nsim ×
                            and `dx_T'Qf dx_T`. The weights `Q`, `R`, and `Qf`
                            come from the half-Hessians of `ℓ` and `ϕ` alone,
                            evaluated along the nominal trajectory.
-                           With `ExaBackend(cross_terms=true)`, it also adds
+                           With `cross_terms=true`, it also adds
                            `2 dx'N du` using the mixed half-Hessian of `ℓ`.
                            `false` evaluates the original running and terminal
                            costs, including any optional mean-only terms, along
@@ -241,8 +241,8 @@ function simulate!(traj::Traj, soffc::Soffc;
         Q_nom = Vector{Matrix{Float64}}(undef, Nsim)
         R_nom = Vector{Matrix{Float64}}(undef, Nsim)
         Qf_nom = zeros(nx, nx)
-        if soffc.backend isa ExaBackend && soffc.backend.cross_terms
-            N_fun = fun.user_fun.N_fun
+        if soffc.backend.cross_terms
+            N_fun = fun.N_fun
             if N_fun !== nothing
                 N_nom = [reshape(N_fun(x̄_at_ts[k], ū_at_ts[k], ts[k], x̄_at_ts[k], par_array), nx, nu)
                          for k in 1:Nsim]

@@ -174,22 +174,21 @@ SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothin
     SoffcSolution
 
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
-estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
-(nc×N), node times `t`, and horizon `T`. The estimate covariance
-`σ = vech(Σ)` (nc×N) is available for JuMP chance constraints, targets and
-finite estimate covariance bounds, Exa full KKT covariance and both reduced
-SOFFC formulations. Explicit covariance gains leave `s` zero.
+estimation-error covariance `p = vech(P)`, node times `t` and horizon `T`.
+Each column of `s` stores `vech(S)` for the cost-to-go and each column of
+`σ` stores `vech(Σ)` for the estimate covariance. A missing matrix is
+`nothing`. Reduced Exa solves may supply both.
 The same quantities as matrices, with gains `K` and `L`, are in
 `soffc.lqg`. Reduced Exa solutions also expose the native signals in
 `soffc.sol.nlp`, including the original midpoint controls and moment grid.
-All other methods leave `nlp` as `nothing`. Full KKT covariance solutions
-retain their feedback gains in `L` (nu×nx×N, sampled at the nodes) for restarts.
+All other methods leave `nlp` as `nothing`. The feedback gains in `L`
+(nu×nx×N) are sampled at the nodes.
 """
 mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
     u::Matrix{TY}
     p::Matrix{TY}
-    s::Matrix{TY}
+    s::Union{Nothing,Matrix{TY}}
     σ::Union{Nothing,Matrix{TY}}
     t::Vector{TY}
     T::TY
@@ -235,7 +234,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
                      TL<:Function, TP<:Function,
                      TQ<:Function, TQF<:Function, TR<:Function,
                      TIH <: Union{Function, Nothing}, TIR <: Union{Function, Nothing},
-                     TOracle, TConstraints}
+                     TNoise, TN, TOracle, TConstraints}
 
     f_fun::TF       # drift:            (x, u, t, x̄, p) -> Vector
     g_fun::TO       # observation:      (x, t, x̄, p)        -> Vector; Nothing when outputs not provided
@@ -245,6 +244,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
     B_fun::TB       # ∂f/∂u nzval
     C_fun::TC       # ∂g/∂x nzval; Nothing when outputs not provided
     H_fun::TH       # observation-noise nzval; Nothing when outputs not provided
+    noise_maps::TNoise  # Lazy Jacobians of process and observation noise for noise_order=1
 
     ℓ_fun::TL       # running cost (scalar)
     ϕ_fun::TP       # terminal cost (scalar)
@@ -252,6 +252,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
     Q_fun::TQ       # vech of running state-cost Hessian/matrix
     Qf_fun::TQF     # vech of terminal state-cost Hessian/matrix
     R_fun::TR       # vech of control-cost Hessian/matrix
+    N_fun::TN       # vec(½ ℓ_xu), or nothing when mixed curvature vanishes
     invR_fun::TIR   # vech of R⁻¹
     invHH_fun::TIH  # vech of (H H')⁻¹; Nothing when outputs not provided
 
@@ -633,6 +634,7 @@ mutable struct Lqg{TY<:Real}
     cost::TY
 
     discretization::Symbol
+    continuous_riccati::Bool  # ODE samples use S(t) at the same time as the coefficients
 
     function Lqg(tspan, A, B, G, C, H, Q, R, Qf, P0, discretization)
         N  = length(tspan)
@@ -652,7 +654,7 @@ mutable struct Lqg{TY<:Real}
         TY = eltype(P0)
         return new{TY}(tspan, A, B, G, C, H, Q, R, Qf, P0,
                        L, K, S, P, Σ,
-                       zero(TY), discretization)
+                       zero(TY), discretization, false)
     end
 end
 
@@ -663,9 +665,10 @@ end
 """
     Soffc{TY}
 
-Container for the Stochastic Optimal Feedback-Feedforward Control problem.
-Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
-matrices with the gains in `soffc.lqg` (`P`, `S`, `Σ`, `K`, `L`).
+Container for stochastic optimal feedforward-feedback control.
+`build_soffc` resolves the backend request in `soffc.formulation`.
+After solving, read the trajectory in `soffc.sol`, the expected cost in
+`soffc.cost` and the available matrices and gains in `soffc.lqg` (`P`, `S`, `Σ`, `K`, `L`).
 The `lqg` field is `nothing` until an initial guess or a solve builds it.
 The `chance` field holds diagnostics for the last Exa chance solve and is `nothing` otherwise.
 """
@@ -686,6 +689,7 @@ mutable struct Soffc{TY<:Real}
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend, ExaBackend)
     discretization::Symbol    # grid the problem is built on (from its backend)
+    formulation::Symbol  # Resolved SOFFC formulation for this problem
     chance_bounds::Bool  # JuMP bound tightening
     chance::Union{Nothing,NamedTuple}  # Exa chance diagnostics from the last solve!
 
@@ -693,7 +697,7 @@ mutable struct Soffc{TY<:Real}
     chol::Bool
     helper_path::Symbol       # :tracing | :oracle (effective: :oracle forced for mass-matrix dynamics)
     autoscale::Union{Bool,Symbol} # autoscale: false | true | :P | :S (rescale the P/S variables and rows)
-    scale_p::Vector{TY}       # variable-facing scale for `p` and `σ` 
+    scale_p::Vector{TY}       # variable-facing scale for `p` and `σ`
     scale_s::Vector{TY}       # variable-facing scale for `s`
 
     colloc::Union{Nothing, OrthogonalCollocation}

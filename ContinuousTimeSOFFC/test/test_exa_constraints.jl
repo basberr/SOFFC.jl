@@ -119,4 +119,30 @@ import ContinuousTimeSOFFCExa
         end
     end
 end
+
+@testset "JuMP and full KKT optimize the same feedback" begin
+    prob = build_problem(;dim=(;N=11,nx=1,nw=1,ny=1,nu=1), x0=[0.0], P0=[0.03;;], T=1.,
+        dynamics=(x,u,t,p) -> ([u[1]-0.25x[1]], [0.25+0.04x[1]+0.03u[1];;]),
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], 6*(x[1]-1.6)^2),
+        terminal=(x,t,p) -> x[1]^2, term_max=1., chance_terminal=true)
+    @test_throws ArgumentError build_soffc(prob, ExaBackend(formulation=:cost_to_go))
+    for order in (0, 1)
+        jump, exa = map((JuMPBackend, ExaBackend)) do backend
+            q = build_soffc(prob, backend(noise_order=order, cross_terms=true))
+            @test q.formulation === :covariance
+            solve!(q; init=0.6, tol=1e-8, print_iter=false)
+            @test is_solved(q)
+            @test only(q.lqg.L[end]) > 6.1  # terminal risk changes the regulator
+            q
+        end
+        @test jump.cost ≈ exa.cost rtol=1e-6
+        @test jump.sol.x ≈ exa.sol.x atol=1e-5
+        @test jump.sol.u ≈ exa.sol.u atol=1e-5
+        @test jump.sol.p ≈ exa.sol.p atol=1e-6
+        @test jump.sol.σ ≈ exa.sol.σ atol=1e-6
+        @test jump.sol.L ≈ exa.sol.L rtol=1e-4
+        @test stack(jump.lqg.K) ≈ stack(exa.lqg.K) rtol=1e-5
+    end
+end
 end

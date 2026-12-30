@@ -56,15 +56,7 @@ _tighten(data, name) = !iszero(data.par.κ) &&
 
 _chance_events(data) = !isnothing(data.target) || _tighten(data, :path) || _tighten(data, :terminal)
 
-# Propagating the estimate covariance can be necessary even without state bounds.
-function _needs_covariance(soffc)
-    (soffc.chance_bounds || _chance_events(soffc.data)) && return true
-    for key in (:Σ_min, :Σ_max)
-        bound = get(soffc.matrix_bounds, key, nothing)
-        !isnothing(bound) && any(isfinite, bound) && return true
-    end
-    return false
-end
+_needs_covariance(soffc) = soffc.formulation === :covariance
 
 # NaN marks a free coordinate. A row can be fixed even at a partially free endpoint.
 function _fixed_state(bnd, j, N)
@@ -206,16 +198,15 @@ _chance_boxes(data) = data.chance_bounds && !iszero(data.par.κ) &&
 _exa_chance(data::ProblemData) = _chance_boxes(data) || _chance_events(data)
 _exa_chance(b::ExaBackend, data) = _exa_chance(b) || _exa_chance(data)
 
-_feedback_backend(data, b) = b
-function _feedback_backend(data, b::ExaBackend)
+_feedback_backend(data, b, form) = b
+function _feedback_backend(data, b::ExaBackend, form)
     _chance_boxes(data) && !isnothing(b.chance_bounds) &&
         throw(ArgumentError("Specify state chance bounds only once"))
     data.chance_path && !isnothing(b.chance_path) &&
         throw(ArgumentError("Specify path chance constraints only once"))
     !isnothing(data.target) && !isnothing(b.chance_terminal) &&
         throw(ArgumentError("Specify the target only once"))
-    return _exa_chance(b, data) && b.formulation !== :covariance ?
-        ExaBackend(b; formulation=:covariance) : b
+    return b.formulation === form ? b : ExaBackend(b; formulation=form)
 end
 
 function _check_constraint_backend(data, fun, backend, sol_type)

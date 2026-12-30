@@ -176,9 +176,8 @@ solution `sol` (`deter.sol`, `sooc.sol` or `soffc.sol`), or from a mean trajecto
 completed by a (delay-free) discrete LQG solve around the trajectory, stored in
 `soffc.lqg`, unless given (`Kopt`, …, typically from a saved SOFFC file).
 
-From `deter.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
-(`soffc.sol`) its `P⁻`, `S` and, when present, `Σ` are reloaded as well; the gains
-still come from the LQG solve.
+From `deter.sol` or `sooc.sol` only `x` and `u` are used. A SOFFC solution
+also supplies the available moments and, for covariance feedback, the gains.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -202,7 +201,7 @@ function build_iniguess(soffc::Soffc,
     ini = _openloop_iniguess(soffc.data, soffc.fun, xopt, uopt, topt; with_P=false)
     tguess = ini.t
 
-    if isnothing(Kopt)
+    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc))
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, tguess; δ=0.0)
         solve!(soffc.lqg; chance_bounds=chance_bounds)
@@ -216,7 +215,7 @@ function build_iniguess(soffc::Soffc,
         @info "Creating initial guess from loaded file."
         Kguess = interp(topt, stack_to_3d(Kopt), tguess)
         Lguess = interp(topt, stack_to_3d(Lopt), tguess)
-        sguess = interp(topt, sopt, tguess)
+        sguess = interp(topt, something(sopt, zero(popt)), tguess)
         pguess = interp(topt, popt, tguess)
         σguess = interp(topt, σopt, tguess)
     end
@@ -239,10 +238,13 @@ function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=tr
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     ini.p .= onto(sol.p)
-    ini.s .= onto(sol.s)
+    isnothing(sol.s) || (ini.s .= onto(sol.s))
+    if _needs_covariance(soffc) && !isnothing(sol.L)
+        ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
+    end
     sol.σ === nothing || (ini.σ .= onto(sol.σ))
     _clamp_moments!(soffc)
-    @info "Initial guess from a SOFFC solution: P⁻, S$(sol.σ === nothing ? "" : ", Σ") reloaded, gains from the LQG solve."
+    @info "Restored available moments and gains from the SOFFC solution."
     return nothing
 end
 

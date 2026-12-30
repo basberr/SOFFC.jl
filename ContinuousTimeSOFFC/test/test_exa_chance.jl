@@ -20,9 +20,9 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test ExaBackend(chance_path=path).method === :reduced_kkt
     @test ExaBackend(chance_terminal=InRegion(position,Interval(0.,1.))).method === :reduced_kkt
     @test ExaBackend(ExaBackend(); chance_bounds=0.95).method === :full_kkt
-    @test b.formulation === :covariance && b.gain_policy === :eliminated
+    @test b.formulation === :auto && b.gain_policy === :auto
     cleared = ExaBackend(b; chance_bounds=nothing, chance_path=nothing)
-    @test cleared.formulation === :cost_to_go && cleared.gain_policy === :explicit
+    @test cleared.formulation === :auto && cleared.gain_policy === :auto
     @test cleared.path_probability == b.path_probability
     @test ExaBackend(b; method=:full_kkt).gain_policy === :explicit
     @test ExaBackend(b; noise_order=1).chance_path === path

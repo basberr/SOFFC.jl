@@ -122,17 +122,29 @@ end
         costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
         outputs=(x,t,p) -> (x, [1.0;;]))
     sooc = build_sooc(prob; P_max=[0.1;;])
-    soffc = build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
-    for q in (sooc, soffc)
+    @test_throws ArgumentError build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    riccati = build_soffc(prob; S_max=[5.0;;])
+    soffc = build_soffc(prob; P_max=[0.1;;], Σ_max=[1.0;;])
+    @test riccati.formulation == :cost_to_go
+    @test soffc.formulation == :covariance
+    for q in (sooc, riccati, soffc)
         solve!(q; init=0.0, print_iter=false)
         @test is_solved(q)
         @test q.sol.x[1,1] ≈ 1.0
     end
-    @test soffc.sol.σ !== nothing
+    @test maximum(riccati.sol.s) <= 5.0
+    @test soffc.sol.σ !== nothing && isnothing(soffc.sol.s)
+    @test soffc.sol.L ≈ stack(soffc.lqg.L)
+    @test JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p ≈ soffc.sol.σ
+    @test iszero(soffc.sol.σ[:,1])
+    @test JuMP.lower_bound(soffc.mod[:σ][1,2]) == 0
+    @test_throws ArgumentError solve!(soffc, JuMPBackend(formulation=:cost_to_go))
     solve!(sooc; init=0.0, chol=true, print_iter=false)
     @test is_solved(sooc) && maximum(sooc.sol.p) <= 0.1
     solve!(soffc; init=0.0, chol=true, print_iter=false)
     @test is_solved(soffc) && maximum(soffc.sol.σ) <= 1.0
+    @test iszero(soffc.sol.σ[:,1])
+    @test (JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p).^2 ≈ soffc.sol.σ
     set_par!(prob; a=0.5)
     solve!(sooc; init=0.0, print_iter=false)
     @test is_solved(sooc)
@@ -250,5 +262,88 @@ end
             @test J[only(findall(==((6, length(z))), oracle.jacobian_structure))] ≈ -(2/5 + 2z[end])
             @test H[only(findall(==((length(z), length(z))), oracle.hessian_lagrangian_structure))] ≈ -2
         end
+    end
+end
+
+@testset "Feedback formulation and first-order noise" begin
+    args = (; dim=(;N=11, nx=1, nu=1, ny=1, nw=1), T=1.0, x0=[0.0], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]-0.25x[1]], [0.25+0.04x[1]+0.03u[1];;]),
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], 6*(x[1]-1.6)^2))
+    base = JuMPBackend(cross_terms=true)
+    ric = JuMPBackend(base; formulation=:cost_to_go)
+    @test_throws ArgumentError JuMPBackend(formulation=:unknown)
+    @test_throws ArgumentError JuMPBackend(noise_order=2)
+    @test_throws ArgumentError JuMPBackend(ric; noise_order=1)
+    prob = build_problem(; args...)
+    @test !isnothing(prob.fun.N_fun)
+    @test !hasproperty(prob.fun.user_fun, :N_fun)
+    @test !hasproperty(prob.fun.user_fun, :noise_maps)
+    q = build_soffc(prob, base)
+    @test base.formulation === :auto && q.formulation === :cost_to_go
+    @test build_soffc(prob, JuMPBackend(base; chance_bounds=true)).formulation === :covariance
+    @test build_soffc(prob, JuMPBackend(base; noise_order=1)).formulation === :covariance
+    for event in ((; path=(x,t,p)->x[1], path_max=2., chance_path=true),
+                  (; terminal=(x,t,p)->x[1], term_max=2., chance_terminal=true),
+                  (; target=InRegion((x,t,p)->x[1], Interval(-2,2); probability=0.95)))
+        bounded = build_problem(; args..., event...)
+        @test build_soffc(bounded, base).formulation === :covariance
+        @test_throws ArgumentError build_soffc(bounded, ric)
+    end
+    opts = (; print_iter=false, save_inifile=false, tol=1e-8)
+    solve!(q; init=0.6, opts...)
+    @test is_solved(q)
+    J = q.cost
+    solve!(q, JuMPBackend(base; formulation=:covariance); iterative=true, opts...)
+    @test is_solved(q) && isnothing(q.sol.s) && !isnothing(q.sol.σ)
+    @test q.sol.L ≈ stack(q.lqg.L)
+    @test q.cost ≈ J rtol=1e-6
+    solve!(q, JuMPBackend(base; noise_order=1); init=q.sol, opts...)
+    @test is_solved(q)
+    @test q.cost ≈ 3.54492315758 rtol=1e-6
+    @test all(isfinite, q.sol.L)
+    maps = prob.fun.noise_maps()
+    @test length(maps.process) == length(maps.sensor) == 1
+    @test maps === prob.fun.noise_maps()
+    solve!(q, ric; iterative=true, opts...)
+    @test is_solved(q) && q.formulation === :cost_to_go
+    @test q.cost ≈ J rtol=1e-6
+end
+
+@testset "Euler feedback and LQG cost" begin
+    # Time-dependent coefficients expose a shift to the wrong end of an interval.
+    prob = build_problem(; dim=(; N=11, nx=1, nu=1, nw=1, ny=1), T=1.0, x0=[0.3], P0=[0.045;;],
+        dynamics=(x,u,t,p) -> ([(0.1+0.35t)*x[1] + (1+0.45t)*u[1]], [0.22+0.08t;;]),
+        outputs=(x,t,p) -> ([(1+0.25t)*x[1]], [0.35+0.09t;;]),
+        costs=(x,u,t,p) -> ((1+0.35t)*u[1]^2 + (0.2+0.6t)*x[1]^2, 1.2*(x[1]-1.6)^2))
+
+    for disc in (:euler, :euler_implicit)
+        ric, cov = map((:cost_to_go, :covariance)) do form
+            q = build_soffc(prob, JuMPBackend(discretization=disc, formulation=form))
+            solve!(q; init=0.6, tol=1e-9, print_iter=false)
+            @test is_solved(q)
+            q
+        end
+        @test ric.cost ≈ cov.cost atol=1e-8
+        # The first explicit gain is immaterial because Σ₁ = 0.
+        @test ric.sol.L[:,:,2:end] ≈ cov.sol.L[:,:,2:end] atol=1e-5
+        N = prob.dim.N
+        i, j = disc === :euler ? (N, N-1) : (1, 2)
+        @test ric.sol.L[:,:,i] == ric.sol.L[:,:,j]
+
+        lqg = build_lqg(ric)
+        solve!(lqg; chance_bounds=true)
+        @test stack(lqg.L) ≈ ric.sol.L atol=1e-7
+        # Independently integrate the expected quadratic cost of the forward rollout.
+        (; tspan, P, Σ, Q, Qf, R, L) = lqg
+        running = [dot(Q[k], P[k]+Σ[k]) + dot(L[k]'*R[k]*L[k], Σ[k]) for k in eachindex(P)]
+        J = dot(Qf, P[end]+Σ[end]) + ContinuousTimeSOFFC.integrate_cost(running, tspan, disc)
+        @test lqg.cost ≈ J atol=1e-9
+
+        # A continuous ODE solve samples S at the coefficient time.
+        solve!(lqg; lqg_method=:ode)
+        (; C, H, S) = lqg
+        running = [tr(Q[k]*P[k]) + tr(S[k]*P[k]*C[k]' / (H[k]*H[k]') * C[k]*P[k]) for k in eachindex(P)]
+        @test lqg.cost ≈ tr(Qf*P[end]) + ContinuousTimeSOFFC.integrate_cost(running, tspan, disc)
     end
 end

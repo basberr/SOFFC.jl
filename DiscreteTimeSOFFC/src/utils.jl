@@ -803,10 +803,9 @@ function blkdiag(blocks::AbstractMatrix...)
     return out
 end
 
-# Start value of the chance-constraint covariance Σ from a guess: the guess holds NaN
-# when its LQG did not compute Σ (built with chance_bounds = false); start from 0 then.
+# A guess from a cost-to-go solve may contain NaNs for the unused Σ.
 function _σ_start(σ)
     (σ === nothing || all(isfinite, σ)) && return σ
-    @info "The initial guess has no Σ (built without chance_bounds): Σ starts from 0."
+    @info "The initial guess has no finite Σ. Starting Σ at zero."
     return zero(σ)
 end

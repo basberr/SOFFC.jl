@@ -170,6 +170,36 @@ using chunk-based `Threads.@spawn` over the discretisation nodes. Launching
 Julia with `julia -t N` (or setting `JULIA_NUM_THREADS`) gives a measurable
 speed-up on this path; no code change is required.
 
+## SOFFC feedback
+
+`JuMPBackend(formulation=:auto)` chooses the feedback equations when
+you call `build_soffc`. Read the choice in `soffc.formulation`.
+
+- `:cost_to_go` uses the backward Riccati equation for `S` to determine
+  the feedback gain `L` along the nominal trajectory.
+- `:covariance` optimises `L` and propagates the covariance `Σ` of the
+  estimate. This lets feedback trade control effort against uncertainty
+  when a constraint is active.
+
+Any of `chance_bounds`, `chance_path`, `chance_terminal`, a `target`,
+finite bounds on `Σ` or `noise_order=1` selects `:covariance`. Otherwise
+`:auto` selects `:cost_to_go`. An incompatible explicit choice raises
+an error. Nominal path and terminal constraints alone leave the default unchanged.
+
+```julia
+backend = JuMPBackend(noise_order=1, cross_terms=true)
+soffc = build_soffc(prob, backend)
+```
+
+By default, the solver evaluates the noise amplitudes along the nominal
+trajectory. `noise_order=1` adds the covariance contributions from their
+first derivatives. Set `cross_terms=true` to include the mixed state–control
+Hessian of the running cost in either feedback formulation. The nominal
+cost always uses the complete callback.
+
+Use the direct SOFFC solve for covariance feedback and mixed curvature.
+The bi-level approximation uses the standard Riccati regulator.
+
 ## Chance bounds
 
 Set `chance_bounds=true` in [`build_problem`](@ref) to tighten each finite
@@ -300,9 +330,17 @@ and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
 For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
 `P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,
 `S_max`, `Σ_min` and `Σ_max`. These are entrywise bounds in physical units.
-A finite bound on `Σ` activates propagation of the estimate covariance.
+Finite bounds on `S` require `:cost_to_go` and finite bounds on `Σ` require
+`:covariance`. The two sets of finite bounds cannot be combined.
 Upper bounds on diagonal entries must be nonnegative. With `chol=true`,
 the limits still apply to the reconstructed matrices in physical units.
+
+With `:covariance`, JuMP stores the independent entries of `P` and `Σ` with
+nonnegative diagonal bounds. It checks both matrices for positive
+semidefiniteness after the solve. Use `solve!(soffc; chol=true)` to
+represent both covariances by triangular factors throughout optimisation.
+The initial estimate covariance is exactly zero in both cases.
+
 For SOFFC, matrix bounds require the complete formulation. The bi-level
 approximation (`λ` or `bilevel_approx=true`) rejects them.
 

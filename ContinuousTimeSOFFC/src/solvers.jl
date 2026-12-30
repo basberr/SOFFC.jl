@@ -14,7 +14,7 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 |---------|----------|------|
 | `Det`   | `deter.sol.x`, `deter.sol.u` | `∫ℓ + ϕ` |
 | `Sooc` | `sooc.sol.x`, `sooc.sol.u`, `sooc.sol.p` (open-loop covariance, vech) | `∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N)` |
-| `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance constraints or Exa’s covariance formulation); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
+| `Soffc` | `soffc.sol.x`, `u`, `p`, `L`, and `s` or `σ` depending on the formulation. See `soffc.lqg` for the matrices and gains. | expected cost of the SOFFC solution |
 
 All solutions also hold the node times `t` and the horizon `T`. The first call
 builds the NLP model; later calls reuse it (warm-start update) unless a
@@ -31,7 +31,7 @@ The problem stores the backend chosen at construction. The default is
 interpolates the current solution or guess onto the new grid.
 
 JuMP can replace the optimizer without rebuilding the model. Changing
-`helper_path` or `chance_bounds` rebuilds it. With [`ExaBackend`](@ref),
+`helper_path`, `chance_bounds` or the SOFFC feedback equations rebuilds it. With [`ExaBackend`](@ref),
 `iterative=true` reuses a compatible solver for ordinary solves.
 Solver-specific options in the backend's `kwargs` take precedence over
 generic options passed to `solve!`.
@@ -45,15 +45,18 @@ generic options passed to `solve!`.
 | `max_iter` | `500` | Maximum iterations per solve, or per inner solve with Exa chance constraints. |
 | `print_iter` | `true` | Print solver iterations |
 | `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
-| `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |
+| `mu_adaptive` | `true` for direct SOFFC covariances with Ipopt, otherwise `false` | Adaptive barrier-parameter strategy |
 | `nlp_scaling` | `false` | Gradient-based NLP scaling in the solver |
 | `hessian_approx` | `false` | L-BFGS instead of the exact Hessian (JuMP only) |
 | `iterative` | `false` | Start from the previous solution of this object (when it has one; otherwise from `init`) |
 | `save_inifile` | `false` | Save the solution as a warm-start file |
 
-For `Sooc` and `Soffc`, `chol=true` selects a Cholesky parameterisation
-in JuMP. JuMP defaults to `autoscale=false`. Use `true` to rescale covariance
-variables and their constraints together, or `:P` or `:S` for one SOFFC block.
+JuMP uses direct symmetric entries for `P`, `S` and `Σ` by default.
+Pass `chol=true` to use triangular factors for all active matrices.
+JuMP automatically scales the covariance
+variables and equations for `:covariance`. Scaling is off by default for
+other formulations. Pass `autoscale=true` or `false` to override, or use
+`:P` or `:S` to scale one Riccati block.
 [`ExaBackend`](@ref) defaults to `autoscale=:auto`.
 """
 function solve!(det::Det, backend::AbstractBackend=det.backend; init=nothing, kwargs...)
@@ -72,14 +75,24 @@ function solve!(sooc::Sooc, backend::AbstractBackend=sooc.backend;
 end
 
 function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
-    init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
-    opts = SolveOptions(; kwargs...)
-    backend = _feedback_backend(soffc.data, backend)
+    init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=:auto, kwargs...)
+    form = _feedback_formulation(soffc.data, backend, soffc.matrix_bounds)
+    resolved = _feedback_backend(soffc.data, backend, form)
+    direct_ipopt = backend isa JuMPBackend && backend.optim === :ipopt && form === :covariance && !chol
+    opts = SolveOptions(; mu_adaptive=direct_ipopt, kwargs...)
+    if direct_ipopt
+        # Tiny negative variances from relaxed bounds can be amplified by large gains.
+        resolved = JuMPBackend(backend; kwargs=(; bound_relax_factor=0.0, backend.kwargs...))
+    end
+    if backend isa JuMPBackend && autoscale === :auto
+        autoscale = form === :covariance
+    end
+    soffc.formulation = form
     soffc.chance = nothing
     soffc.chance_bounds = _chance_bounds(soffc.data, backend)
     _prepare!(soffc, backend, init, opts)
     @info "Solving Continuous Time Soffc Problem ($(nameof(typeof(backend))))"
-    _solve_soffc!(soffc, backend, opts; chol, autoscale)
+    _solve_soffc!(soffc, resolved, opts; chol, autoscale)
 end
 
 # Backend, grid and starting point of a solve: record the backend, re-grid the
@@ -144,6 +157,8 @@ the solver's last iterate, which should not be used as a solution.
 `JuMPBackend`: `JuMP.is_solved_and_feasible` of the model (`LOCALLY_SOLVED`;
 Ipopt's/MadNLP's "acceptable" level counts as not solved); `ExaBackend`: status `SOLVE_SUCCEEDED`.
 With Exa chance constraints the overall solve must converge, including any outer iterations.
+For JuMP SOFFC with direct covariances, `is_solved` also requires the stored
+`P` and `Σ` to be positive semidefinite within tolerance.
 It refers to the solution stored in `sol`: a later `set_par!` does not change it.
 
 ```julia
@@ -525,6 +540,7 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Bool=false)
         Σ_sol = t -> vech2symm(t >= tf ? σ_sol(tf) : σ_sol(t))
     end
 
+    lqg.continuous_riccati = true
     for (i, t) in pairs(tspan)
         S[i] .= S_sol(t)
         P[i] .= P_sol(t)
@@ -537,11 +553,13 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Bool=false)
 end
 
 function compute_cost!(lqg::Lqg; colloc::Union{Nothing,OrthogonalCollocation}=nothing)
-    (; tspan, S, P, Q, C, H, Qf) = lqg
+    (; tspan, S, P, Q, K, C, Qf) = lqg
 
-    integrand = [tr(Q[i] * P[i]) + tr(P[i] * C[i]' / (H[i] * H[i]') * C[i] * P[i] * S[i]) for i in eachindex(tspan)]
+    # Continuous samples pair S(t) with K(t). Discrete Euler uses the opposite endpoint for S.
+    stage_S = lqg.continuous_riccati ? S : _riccati_stages(S, lqg.discretization)
+    integrand = [dot(Q[i], P[i]) + dot(stage_S[i], K[i] * (C[i] * P[i])) for i in eachindex(tspan)]
 
-    lqg.cost = tr(Qf * P[end]) + integrate_cost(integrand, tspan, lqg.discretization, colloc)
+    lqg.cost = dot(Qf, P[end]) + integrate_cost(integrand, tspan, lqg.discretization, colloc)
 
     return nothing
 end
@@ -556,14 +574,21 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
     # `chol`, `helper_path`, `autoscale` and the chance bounds are baked into the model's variables,
     # bounds and expressions at build time (see `build_jump_model`), so changing
     # any of them demands a rebuild; otherwise it would silently no-op on a re-solve.
+    feedback = (soffc.formulation, b.noise_order, b.cross_terms)
     if JuMP.num_variables(soffc.mod) == 0 ||
+       get(soffc.mod.ext, :feedback, nothing) != feedback ||
        soffc.chol != chol ||
        soffc.helper_path != helper_path ||
        soffc.autoscale != autoscale ||
        get(soffc.mod.ext, :chance_bounds, nothing) != soffc.chance_bounds
         @info "Create JuMP model for Soffc"
         _guess_from_solution!(soffc, opts)
+        # Exa may have completed only P and S when constructing a nominal guess.
+        if _needs_covariance(soffc) && isnothing(soffc.ini.L)
+            build_iniguess(soffc, soffc.ini.x, soffc.ini.u, soffc.ini.t)
+        end
         build_jump_model(soffc; opts, backend=b, chol, helper_path, autoscale)
+        soffc.mod.ext[:feedback] = feedback
         soffc.mod.ext[:chance_bounds] = soffc.chance_bounds
     else
         @info "Update JuMP model for Soffc"
@@ -597,9 +622,13 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         # this would drift from what the live model's bounds/expressions
         # actually use the moment the guess changes.
         to_var(v) = chol ? psd_to_chol(v, ϵmin) : v
-        JuMP.set_start_value.(mod[:s], to_var(ini.s) ./ soffc.scale_s)
+        if _needs_covariance(soffc)
+            JuMP.set_start_value.(mod[:gain], ini.L)
+            JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
+        else
+            JuMP.set_start_value.(mod[:s], to_var(ini.s) ./ soffc.scale_s)
+        end
         JuMP.set_start_value.(mod[:p], to_var(ini.p) ./ soffc.scale_p)
-        _needs_covariance(soffc) && !isnothing(ini.σ) && JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
         _set_lifted_inverse_start!(mod, fun, ini, ini.t[end], par_array, data.dim)
         free_time(soffc.data) && JuMP.set_start_value(mod[:T_var], ini.t[end])
     end
@@ -616,51 +645,40 @@ function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
     # by the scale FROZEN at the last build (ones when autoscale is off)
     # BEFORE de-Cholesky-ing, matching the order the scale was applied at
     # build time (`vech(L)` is scaled, then `P = LL'` — never the reverse).
-    s_raw = Array(JuMP.value.(model[:s])) .* soffc.scale_s
-    p_raw = Array(JuMP.value.(model[:p])) .* soffc.scale_p
-    sopt = chol ? chol_to_psd(s_raw) : s_raw
-    popt = chol ? chol_to_psd(p_raw) : p_raw
-
-    σopt = if propagate_Σ
-        σ_raw = Array(JuMP.value.(model[:σ])) .* soffc.scale_p
-        chol ? chol_to_psd(σ_raw) : σ_raw
-    else
-        nothing
+    function moment(key, scale)
+        raw = Array(JuMP.value.(model[key])) .* scale
+        return chol ? chol_to_psd(raw) : raw
     end
+    popt = moment(:p, soffc.scale_p)
+    sopt = propagate_Σ ? nothing : moment(:s, soffc.scale_s)
+    σopt = propagate_Σ ? moment(:σ, soffc.scale_p) : nothing
+    if soffc.solved && propagate_Σ && !chol && !(check_psd(popt) && check_psd(σopt))
+        soffc.solved = false
+        @warn "Invalid covariance in the last iterate. Try chol=true."
+    end
+    # Read the actual gain expressions, including mixed cost and sensor noise.
+    gains = ([JuMP.value.(M) for M in model[:L]], [JuMP.value.(M) for M in model[:K]])
 
     T_val = free_time(soffc.data) ? JuMP.value(model[:T_var]) : soffc.data.T
-    _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
-        save=JuMP.is_solved_and_feasible(model) && opts.save_inifile)
+    _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt; gains,
+        save=soffc.solved && opts.save_inifile)
 
     soffc.cost = JuMP.objective_value(model)
 end
 
-"""
-    _store_soffc_solution!(soffc, xopt, uopt, t, T, sopt, popt, σopt; save)
-
-Write a solved SOFFC trajectory into `soffc.sol` and `soffc.lqg` (backend-agnostic):
-`xopt`/`uopt` are stored as the solution, the system matrices re-evaluated along them
-and the gains `L`, `K` recovered from `sopt`, `popt` (vech-by-node matrices, like
-`σopt`) by `_soffc_gains`. With `save`, the solution is also written to the
-warm-start file (non-PSD columns of `sopt`, `popt`, `σopt` repaired first).
-`gains = (L, K)` stores backend-provided node gains. Pass `nothing` for `σopt`
-when the backend has no estimate covariance to store.
-"""
-function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt; save::Bool,
-    gains=nothing, nlp=nothing)
-    (; data, fun) = soffc
-    Lopt, Kopt = gains !== nothing ? gains :
-                 _soffc_gains(fun, xopt, uopt, tsopt, T_val, sopt, popt, _at_time(get_par_array(data.par), T_val),
-                     data.dim)
+# Store the optimized feedback unchanged for simulation and restarts.
+function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σopt;
+    save::Bool, gains, nlp=nothing)
+    Lopt, Kopt = gains
     if save
-        check_psd(sopt) || (sopt = fix_psd_cols(sopt))
+        isnothing(sopt) || check_psd(sopt) || (sopt = fix_psd_cols(sopt))
         check_psd(popt) || (popt = fix_psd_cols(popt))
         σsave = isnothing(σopt) ? zeros(size(popt)) : (check_psd(σopt) ? σopt : fix_psd_cols(σopt))
         saveload(get_filename(soffc); xopt, uopt, tsopt, Kopt, Lopt, sopt, popt, σopt=σsave, isSoffc=true)
     end
 
-    soffc.sol = SoffcSolution(Matrix(xopt), Matrix(uopt), Matrix(popt), Matrix(sopt),
-        isnothing(σopt) ? nothing : Matrix(σopt), collect(tsopt), T_val, nlp)
+    soffc.sol = SoffcSolution(Matrix(xopt), Matrix(uopt), Matrix(popt), isnothing(sopt) ? nothing : Matrix(sopt),
+        isnothing(σopt) ? nothing : Matrix(σopt), collect(tsopt), T_val, nlp, stack(Lopt))
 
     # Rebuild the whole LQG along the solution (A, B, G, C, H, Q, R, Qf and P0 at
     # the current parameters: simulate! samples the initial state from lqg.P0),
@@ -669,40 +687,13 @@ function _store_soffc_solution!(soffc, xopt, uopt, tsopt, T_val, sopt, popt, σo
     lqg = build_lqg(soffc.data, soffc.fun, xopt, uopt, tsopt, T_val, soffc.discretization)
     lqg.L = [Matrix(Lopt[j]) for j in 1:n]
     lqg.K = [Matrix(Kopt[j]) for j in 1:n]
-    lqg.S = [Matrix(vech2symm(sopt[:, j])) for j in 1:n]
+    if isnothing(sopt)
+        foreach(M -> fill!(M, NaN), lqg.S)
+    else
+        lqg.S = [Matrix(vech2symm(sopt[:, j])) for j in 1:n]
+    end
     lqg.P = [Matrix(vech2symm(popt[:, j])) for j in 1:n]
     isnothing(σopt) || (lqg.Σ = [Matrix(vech2symm(σopt[:, j])) for j in 1:n])
     soffc.lqg = lqg
     return nothing
-end
-
-"""
-    _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim) -> (L, K)
-
-Feedback gains recovered numerically from the solved Riccati variables, without
-forming any inverse: `L = R \\ (B'S)` and `K = (P C') / (H Hᵀ)` at every node, with
-`B`, `R` at the stored control `u`. Used to store every SOFFC solution, whatever the
-backend (`_store_soffc_solution!`).
-"""
-function _soffc_gains(fun, x, u, t, T, sopt, popt, par_arr, dim)
-    (; nx, nu) = dim
-    n = length(t)
-    L = Vector{Matrix{Float64}}(undef, n)
-    K = Vector{Matrix{Float64}}(undef, n)
-    for j in 1:n
-        x̄ = x[:, j]
-        B = vec2mat(fun.B_fun(x[:, j], u[:, j], t[j], x̄, par_arr), nx, nu, fun.i_nnzB)
-        R = vec2symm(fun.R_fun(x[:, j], u[:, j], t[j], x̄, par_arr), nu, fun.i_nnzR)
-        S = vech2symm(sopt[:, j])
-        L[j] = Matrix(R) \ (B' * S)
-        K[j] = _kalman_gain(fun, x[:, j], t[j], popt[:, j], par_arr, dim)
-    end
-    return L, K
-end
-
-function _kalman_gain(fun, x, t, p, par_arr, dim)
-    (; nx, ny, nn) = dim
-    C = vec2mat(fun.C_fun(x, t, x, par_arr), ny, nx, fun.i_nnzC)
-    H = vec2mat(fun.H_fun(x, t, x, par_arr), ny, nn, fun.i_nnzH)
-    return (vech2symm(p) * C') / (H * H')
 end

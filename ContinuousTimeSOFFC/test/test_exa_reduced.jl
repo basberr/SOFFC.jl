@@ -139,23 +139,23 @@ function check_reduced()
     @test is_solved(s) && s.engine.engine === engine
     @test nlp.L(0.3) == old
     reduced_cov = ExaBackend(b;noise_order=1)
-    @test reduced_cov.gain_policy === :eliminated
+    @test reduced_cov.gain_policy === :auto
     @test ExaBackend(method=:reduced_kkt,formulation=:covariance).gain_policy === :eliminated
     @test ExaBackend(reduced_cov;method=:full_kkt).gain_policy === :explicit
-    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :explicit
-    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :eliminated
+    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :auto
+    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :auto
     held = ExaBackend(reduced_cov;gain_policy=:explicit)
     @test ExaBackend(held;linear_solver=:mumps).gain_policy === :explicit
     for (policy,bc) in ((:explicit,held),(:eliminated,reduced_cov))
-        @test bc.formulation === :covariance
         c = build_soffc(o,f,bc;problem_name=s.problem_name)
+        @test c.formulation === :covariance
         set_par!(c;η=0.21)
         solve!(c;init=s.sol,opts...)
         @test is_solved(c)
         @test c.ini.u_mid == s.sol.nlp.u.values
         @test c.engine.engine.gain_policy == policy
         @test isnothing(c.sol.nlp.S) == (policy == :explicit)
-        @test iszero(c.sol.s) == (policy == :explicit)
+        @test isnothing(c.sol.s) == (policy == :explicit)
         @test c.sol.σ == c.sol.nlp.Σ.values[:,c.sol.nlp.nodes]
         @test c.lqg.L == map(c.sol.nlp.L,c.sol.t)
         replay = Traj(c;n=2)

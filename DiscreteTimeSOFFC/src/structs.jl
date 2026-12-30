@@ -141,11 +141,10 @@ end
     SoffcSolution
 
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
-a priori estimation-error covariance `p = vech(P⁻)` and cost-to-go `s = vech(S)`
-per node (nc×N), the closed-loop state-estimate covariance `σ = vech(Σ)` (nc×N,
-computed for chance constraints, targets or finite estimate covariance bounds,
-otherwise `nothing`), node times `t` and horizon `T`. The
-same quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg` (with
+a priori estimation-error covariance `p = vech(P⁻)`, node times `t` and
+horizon `T`. The direct solve returns the gain `L` and either `s = vech(S)`
+for `:cost_to_go` or `σ = vech(Σ)` for `:covariance`. A missing matrix is
+`nothing`. The same quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg` (with
 explicit delays `δ > 0` the LQG is delay-augmented and `p`, `s`, `σ` hold its
 current-state block).
 """
@@ -153,11 +152,13 @@ mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
     u::Matrix{TY}
     p::Matrix{TY}
-    s::Matrix{TY}
+    s::Union{Nothing,Matrix{TY}}
     σ::Union{Nothing,Matrix{TY}}
     t::Vector{TY}
     T::TY
+    L::Union{Nothing,Array{TY,3}}
 end
+SoffcSolution(x,u,p,s,σ,t,T) = SoffcSolution(x,u,p,s,σ,t,T,nothing)
 
 _placeholder_t(T, N) = collect(range(0.0, T; length=N))
 DetSolution(dim::Dimensions; T=1.0) =
@@ -223,7 +224,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     TA<:Function,TB<:Union{Function,Nothing},TC<:Union{Function,Nothing},TH<:Union{Function,Nothing},
     TL<:Function,TP<:Function,
     TQ<:Function,TQF<:Function,TR<:Function,
-    TOracle, TConstraints}
+    TNoise, TN, TOracle, TConstraints}
 
     f_fun::TF
     g_fun::TO       # Nothing when outputs not provided
@@ -233,6 +234,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     B_fun::TB
     C_fun::TC       # Nothing when outputs not provided
     H_fun::TH       # Nothing when outputs not provided
+    noise_maps::TNoise  # Lazy Jacobians of process and observation noise for noise_order=1
 
     ℓ_fun::TL
     ϕ_fun::TP
@@ -240,6 +242,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     Q_fun::TQ
     Qf_fun::TQF
     R_fun::TR
+    N_fun::TN       # vec(½ ℓ_xu), or nothing when mixed curvature vanishes
 
     i_nnzA::Vector{CartesianIndex{2}}
     i_nnzB::Vector{CartesianIndex{2}}
@@ -460,9 +463,10 @@ end
 """
     Soffc{TY}
 
-Container for the Stochastic Optimal Feedback-Feedforward Control problem.
-Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
-matrices with the gains in `soffc.lqg` (`P⁻`, `P⁺`, `S`, `Σ`, `K`, `L`).
+Container for stochastic optimal feedforward-feedback control.
+`build_soffc` resolves the backend request in `soffc.formulation`.
+After solving, read the trajectory in `soffc.sol`, the expected cost in
+`soffc.cost` and the available matrices and gains in `soffc.lqg` (`P⁻`, `P⁺`, `S`, `Σ`, `K`, `L`).
 
 Solved either as the complete SOFFC NLP (`solve!(soffc)`), or by the bi-level
 approximation: restricting the policy search to the family of SOOC solutions
@@ -488,6 +492,7 @@ mutable struct Soffc{TY<:Real}
     λ::TY     # λ of the last bi-level (fixed-λ or searched) solve; NaN after a complete solve
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend)
+    formulation::Symbol  # Resolved SOFFC formulation for this problem
     chance_bounds::Bool
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)

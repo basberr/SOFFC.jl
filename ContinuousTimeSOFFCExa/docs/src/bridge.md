@@ -58,10 +58,11 @@ guide](guide.md) covers the formats accepted by both APIs.
 | Include mixed state–control cost terms | `ExaBackend(backend; cross_terms=true)` also includes them in `simulate!` with `cost_approx=true`. |
 
 Copying a backend with `ExaBackend(backend; ...)` preserves its KKT method.
-Changing `noise_order` or enabling or disabling chance constraints resets
-the default [feedback formulation](formulation.md). Pass `formulation`
-explicitly to override it. The gain policy is preserved within reduced
-covariance and reset to the appropriate default when entering or leaving it.
+It also preserves your [feedback formulation](formulation.md) request.
+With `formulation=:auto`, `build_soffc` selects `:covariance` for chance
+constraints, terminal targets or `noise_order=1`, and `:cost_to_go` otherwise.
+Read the result in `soffc.formulation`. An explicit `:cost_to_go` request
+raises an error when covariance feedback is required.
 
 For example, the following solve starts from the cost-to-go solution above
 and includes first-order noise effects.
@@ -95,7 +96,7 @@ P, S = nlp.P(t), nlp.S(t)
 - `P` is the state covariance in SOOC and the estimation error covariance
   in SOFFC. Use `soffc.sol.σ` or `soffc.lqg.Σ` for the estimate covariance
   when available. With explicit reduced gains, `grid.S` and `nlp.S` are
-  `nothing` and `soffc.sol.s` is a zero placeholder.
+  `nothing`, as is `soffc.sol.s`.
 - Keep `sol.nlp` when saving reduced solutions for `compute_cost!`. Det
   and SOOC use `nlp.u.values` at interval midpoints. SOOC integrates the
   covariance on every substep with one state weight per nominal interval.

@@ -20,7 +20,8 @@ from the most-delayed block.
 - `cost_approx`   : `true` (default) evaluates `ℓ + ℓ_mean` and
                     `ϕ + ϕ_mean` along the nominal trajectory and adds the
                     sampled quadratic deviations `dx'Q dx + du'R du` and
-                    `dx_N'Qf dx_N`. The weights `Q`, `R`, and `Qf` come
+                    `dx_N'Qf dx_N`. With `cross_terms=true`, this also includes
+                    the mixed state–control term. The weights `Q`, `R`, and `Qf` come
                     from the half-Hessians of `ℓ` and `ϕ` alone, evaluated
                     along the nominal trajectory.
                     `false` evaluates the original running and terminal costs,
@@ -238,7 +239,10 @@ function simulate!(traj::Traj, soffc::Soffc;
     # Second-order estimate: Hessians Q, R, Qf (as built by build_funcs from ℓ/ϕ, without
     # the mean-only terms; Q and R carry the dt factor, ℓ_expr = r·dt·ℓ) along the nominal
     # trajectory, as in the NLP objective: shared by all samples
+    N_fun = soffc.backend.cross_terms ? fun.N_fun : nothing
     if cost_approx
+        mixed = isnothing(N_fun) ? nothing : [reshape(N_fun(x̄[:, j], ū[:, j], (j-1)*dt,
+            x̄[:, j], dt, par_array), nx, nu) for j in 1:N-1]
         Q_nom = [vec2symm(Q_fun(x̄[:, t], ū[:, t], (t - 1) * dt, x̄[:, t], dt, par_array), nx, i_nnzQ) for t in 1:N-1]
         R_nom = [vec2symm(R_fun(x̄[:, t], ū[:, t], (t - 1) * dt, x̄[:, t], dt, par_array), nu, i_nnzR) for t in 1:N-1]
         Qf_nom = vec2symm(Qf_fun(x̄[:, N], (N - 1) * dt, x̄[:, N], par_array), nx, i_nnzQf)
@@ -256,6 +260,7 @@ function simulate!(traj::Traj, soffc::Soffc;
                     ūt = ū[:, t]
                     traj.costs[i] += (xt .- x̄t)' * Q_nom[t] * (xt .- x̄t) +
                                      (ut .- ūt)' * R_nom[t] * (ut .- ūt)
+                    isnothing(mixed) || (traj.costs[i] += 2 * dot(xt - x̄t, mixed[t], ut - ūt))
                 else
                     traj.costs[i] += (xt .- x̄t)' * Qf_nom * (xt .- x̄t)
                 end
