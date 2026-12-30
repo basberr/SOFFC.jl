@@ -48,10 +48,15 @@ end
 # `outputs_fun`, with the extra parameters `extra` (tunable with set_par!)
 function build_soffc_fullstate(prob::Problem, backend, outputs_fun, problem_name; extra...)
     (; N, ns, nu, nw) = prob.dim
-    dim_f = (; N, nx=ns, nu, ny=ns, nw)
-    par_f = merge(build_params(), NamedTuple(extra))
-    full_prob = build_problem(; problem_name, dim=dim_f, par=par_f, dynamics, costs,
-        outputs=outputs_fun, build_settings(dim_f, par_f)...)
+    dim = (; N, nx=ns, nu, ny=ns, nw)
+    par = merge(build_params(), NamedTuple(extra))
+    set = build_settings(dim, par)
+
+    full_prob = build_problem(;
+        problem_name,
+        dim, par, dynamics, costs, outputs=outputs_fun,
+        set...,
+    )
     return build_soffc(full_prob, backend)
 end
 

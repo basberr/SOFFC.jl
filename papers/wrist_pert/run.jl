@@ -30,10 +30,12 @@ tpert = Dict(0.0 => 0.0, 0.3 => 0.28, 0.6 => 0.41, 0.9 => 0.59)
 # The last state is the push indicator ξ (1 if pushed, 0 otherwise).
 dim = (; N=501, nx=10, nξ=1, nu=2, ny=3, nw=7)
 par = build_params()
+set = build_settings(dim, par)
+
 prob = build_problem(;
     problem_name="wrist_pert_disc",
     dim, par, dynamics, costs, outputs,
-    build_settings(dim, par)...,
+    set...,
 )
 
 #---- Solve ----#

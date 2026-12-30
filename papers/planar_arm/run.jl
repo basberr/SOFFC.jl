@@ -32,10 +32,12 @@ backend = ExaBackend(linear_solver=:sweeps)
 # x = [q (2), q̇ (2), activations (6), excitations (6), delayed angles (2)]
 dim = (; N=376, nx=18, nu=6, ny=2, nw=8)
 par = build_params()
+set = build_settings(dim, par)
+
 prob = build_problem(;
     problem_name="planar_arm",
     dim, par, dynamics, costs, outputs,
-    build_settings(dim, par)...,
+    set...,
 )
 
 # Deterministic solution + LQG completion as initial guess

@@ -48,10 +48,12 @@ include("figures.jl")
 
 dim = (; N=2501, nx=4, nu=2, ny=2, nw=3)
 par = build_params()
+set = build_settings(dim, par)
+
 prob = build_problem(;
     problem_name="inverted_forearm_delta",
     dim, par, dynamics, costs, outputs,
-    build_settings(dim, par)...,
+    set...,
 )
 
 # SOOC solution as initial guess
