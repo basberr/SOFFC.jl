@@ -79,7 +79,8 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 The state estimate $\hat x(t)$ has covariance $\Sigma(t)$ about the mean
 trajectory. State chance constraints use the closed-loop state covariance
 $\Sigma(t) + P(t)$.
-JuMP computes `Σ` with chance bounds. Exa also provides it for full KKT
+JuMP propagates `Σ` when chance bounds are enabled or any entry of
+`Σ_min` or `Σ_max` is finite. Exa also provides it for full KKT
 covariance solves and both reduced SOFFC formulations. Use `soffc.sol.σ`
 for packed values and `soffc.lqg.Σ` for matrices. See [Using ExaBackend](@ref)
 for the solver choices.
@@ -120,17 +121,26 @@ To apply a policy optimised for one condition in another (e.g. a null-field
 policy in a force field), give the true plant its own parameter values with
 `sim_par`. The plant (dynamics, process noise, sensors) uses them; the
 controller (feedforward, gains `L`/`K`, the estimator's internal model) and the
-cost terms keep `soffc.ocp.par`:
+cost terms keep `prob.par`:
 
 ```julia
 simulate!(traj, soffc; sim_par=(mc=2.0,))
 ```
 
 `fix_bounds=true` (or `:state` / `:control`) keeps the simulated plant inside
-the boxes of `Settings`: the controls are clipped to `[umin, umax]`, and the
+the problem bounds: the controls are clipped to `[u_min, u_max]`, and the
 true state is projected onto its box after every integrator step, so the
 sensors, the recorded `traj.xs` and the costs all see the clamped state (the
 filter estimate is never clamped). Stochastic simulations use fixed-step
 integration on the output grid `dt` (pass a smaller `dt` for finer resolution);
 for `simulate!(traj, deter)` (`Rodas5P`), the adaptive ODE step is capped at `dt`,
 so the projection runs at least once per grid interval.
+
+
+### Initial samples
+
+Pass `x0` to `simulate!` as a vector shared by all trials or a matrix with
+one column per trial. Use `x0_idx` to override selected rows. Unspecified
+components are sampled from their initial marginal distribution.
+For models with `nξ > 0`, `ξ0=values` is shorthand for
+`x0=values, x0_idx=prob.dim.idx_ξ`. The filter keeps its nominal initial mean.

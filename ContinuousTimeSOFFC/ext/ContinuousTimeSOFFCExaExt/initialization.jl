@@ -83,16 +83,13 @@ function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution
         return invoke(build_iniguess, Tuple{Soffc,ContinuousTimeSOFFC.AbstractSolution}, soffc, sol;
             chance_bounds, method)
     end
-    ini = ContinuousTimeSOFFC._openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization,
+    ini = ContinuousTimeSOFFC._openloop_iniguess(soffc.data, soffc.fun, soffc.discretization,
         soffc.colloc, sol.x, sol.u, sol.t; method, with_P=false)
-    prob = _exa_problem(:soffc, soffc.ocp, soffc.fun, soffc.problem_name;
+    prob = _exa_problem(:soffc, soffc.data, soffc.fun, soffc.problem_name;
         x0_fill=ini.x[:, 1], b.cross_terms)
     g = CTE.complete_guess(prob, ini.x, _to_exa_u(ini.u); tf=ini.t[end])
-    cov_min, cov_max = ContinuousTimeSOFFC._cov_bounds(soffc.ocp)
-    pg = clamp.(Matrix{Float64}(g.P), cov_min, cov_max)
-    sg = clamp.(Matrix{Float64}(g.S), cov_min, cov_max)
     @info "Completing initial guess with Exa's Riccati recursions (complete_guess)."
     soffc.ini = ContinuousTimeSOFFC.Iniguess(ini.x, ini.u, ini.t, ini.a, ini.b, ini.c, ini.g, ini.h;
-        s=sg, p=pg, ẋ=ini.ẋ)
-    return nothing
+        s=Matrix{Float64}(g.S), p=Matrix{Float64}(g.P), ẋ=ini.ẋ)
+    return ContinuousTimeSOFFC._clamp_moments!(soffc)
 end

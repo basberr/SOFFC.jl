@@ -3,10 +3,10 @@
 # Important for warm starting the NLP solves
 # =============================================================================
 
-# Default control guess: one random draw uniformly in [umin, umax].
-function _default_uguess(ocp)
-    lb, ub = ocp.set.umin, ocp.set.umax
-    map(1:ocp.dim.nu) do i
+# Default control guess: one random draw uniformly in [u_min, u_max].
+function _default_uguess(data)
+    lb, ub = data.bounds.u_min, data.bounds.u_max
+    map(1:data.dim.nu) do i
         (isfinite(lb[i]) && isfinite(ub[i])) ? lb[i] + rand() * (ub[i] - lb[i]) : 0.0
     end
 end
@@ -25,12 +25,10 @@ _expand_u(u::AbstractMatrix, _, _) = Float64.(u)
 # Internal helpers: grids, bounds, ODE solves, trajectory evaluations
 # ─────────────────────────────────────────────────────────────────────────────
 
-_time_grid(ocp, disc, colloc, T=ocp.T) =
-    is_colloc(disc) ? collocation_times(colloc, T)[2] : collect(range(0.0, T; length=ocp.dim.N))
+_time_grid(data, disc, colloc, T=data.T) =
+    is_colloc(disc) ? collocation_times(colloc, T)[2] : collect(range(0.0, T; length=data.dim.N))
 
-_x_bounds(ocp) = (vcat(ocp.set.smin, ocp.set.ξmin), vcat(ocp.set.smax, ocp.set.ξmax))
-
-_cov_bounds(ocp) = (_psd_min(ocp.set.cmin, 0.0, ocp.dim.nx), ocp.set.cmax)
+_x_bounds(data) = (data.bounds.x_min, data.bounds.x_max)
 
 function _solve_ode_traj(drift!, v0::AbstractVector, tsolver::AbstractVector)
     sol = SciMLBase.solve(SciMLBase.ODEProblem(drift!, v0, (tsolver[1], tsolver[end])),
@@ -49,11 +47,11 @@ function _solve_ode_traj(drift!, v0::AbstractVector, tsolver::AbstractVector)
     return mat
 end
 
-_eval_traj_xu(fn, xs, us, ts, xrs, par, TY) = fn === nothing ? zeros(TY, 0, length(ts)) :
-                                           reduce(hcat, [TY.(fn(xs[:, j], us[:, j], ts[j], xrs[:, j], par)) for j in eachindex(ts)])
+_eval_traj_xu(fn, xs, us, ts, par, TY) = fn === nothing ? zeros(TY, 0, length(ts)) :
+                                           reduce(hcat, [TY.(fn(xs[:, j], us[:, j], ts[j], xs[:, j], par)) for j in eachindex(ts)])
 
 _eval_traj_x(fn, xs, ts, par, TY) = fn === nothing ? zeros(TY, 0, length(ts)) :
-                                    reduce(hcat, [TY.(fn(xs[:, j], ts[j], par)) for j in eachindex(ts)])
+                                    reduce(hcat, [TY.(fn(xs[:, j], ts[j], xs[:, j], par)) for j in eachindex(ts)])
 
 _as_mat(x::AbstractMatrix) = copy(x)
 _as_mat(x::AbstractVector) = reduce(hcat, x)
@@ -72,7 +70,7 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    _integrate_x_from_u(ocp, fun, discretization, colloc, u; method::Symbol=:ode_exact)
+    _integrate_x_from_u(data, fun, discretization, colloc, u; method::Symbol=:ode_exact)
         -> (x_mat, u_mat, tsolver)
 
 Integrate the mean dynamics ẋ = f(x, u) forward from initial condition x0 for a given
@@ -80,28 +78,26 @@ open-loop control guess `u`. If `method` is `:ode_exact` (or `:exact`), uses the
 scheme-exact discrete step (`solve_discrete_mean`), falling back to continuous integration
 with `Rodas5P` upon failure or if `method == :ode`.
 """
-function _integrate_x_from_u(ocp::Ocp, fun::Funcs, discretization::Symbol,
+function _integrate_x_from_u(data::ProblemData, fun::Funcs, discretization::Symbol,
     colloc::Union{Nothing,OrthogonalCollocation}, uguess;
     method::Symbol=:ode_exact)
-    (; nx, nu) = ocp.dim
+    (; nx, nu) = data.dim
     (; f_fun) = fun
-    (; s0min, s0max, ref, μ) = ocp.set
-    T = ocp.T
-    par_array = get_par_array(ocp.par)
-    par = ocp.par
+    (; x0_min, x0_max) = data.bounds
+    T = data.T
+    par_array = get_par_array(data.par)
+    par = data.par
 
-    tsolver = _time_grid(ocp, discretization, colloc, T)
+    tsolver = _time_grid(data, discretization, colloc, T)
     u_mat = _expand_u(uguess, nu, length(tsolver))
-    u_mat .= clamp.(u_mat, ocp.set.umin, ocp.set.umax)
+    u_mat .= clamp.(u_mat, data.bounds.u_min, data.bounds.u_max)
 
-    s0min_c, s0max_c = _resolve(s0min, par), _resolve(s0max, par)
-    s0_ini = map((lo, hi) -> isfinite(lo) && isfinite(hi) ? (lo + hi) / 2 :
-                             isfinite(lo) ? lo : isfinite(hi) ? hi : 0.0, s0min_c, s0max_c)
-    x0 = vcat(s0_ini, _resolve(μ, par))
-    xmin, xmax = _x_bounds(ocp)
+    x0 = map((lo, hi) -> isfinite(lo) && isfinite(hi) ? (lo + hi) / 2 :
+                             isfinite(lo) ? lo : isfinite(hi) ? hi : 0.0, x0_min, x0_max)
+    xmin, xmax = _x_bounds(data)
 
     if method in (:ode_exact, :exact)
-        x_mat, ok_x = solve_discrete_mean(fun, discretization, colloc, x0, u_mat, tsolver, ref, T, par_array, nx)
+        x_mat, ok_x = solve_discrete_mean(fun, discretization, colloc, x0, u_mat, tsolver, T, par_array, nx)
         if ok_x
             x_mat .= clamp.(x_mat, xmin, xmax)
             return x_mat, u_mat, tsolver
@@ -111,7 +107,7 @@ function _integrate_x_from_u(ocp::Ocp, fun::Funcs, discretization::Symbol,
     end
 
     u_itps = create_interp(tsolver, u_mat; type=:linear)
-    drift_x!(dx, x, _, t) = (dx .= f_fun(x, get_interp(u_itps, t), t, _xr(fun, ref, x, t, T), par_array))
+    drift_x!(dx, x, _, t) = (dx .= f_fun(x, get_interp(u_itps, t), t, x, par_array))
     x_mat = _solve_ode_traj(drift_x!, x0, tsolver)
     x_mat .= clamp.(x_mat, xmin, xmax)
 
@@ -123,28 +119,26 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    _integrate_P_lyapunov(ocp, fun, discretization, colloc, x_mat, u_mat, tsolver; method::Symbol=:ode_exact)
+    _integrate_P_lyapunov(data, fun, discretization, colloc, x_mat, u_mat, tsolver; method::Symbol=:ode_exact)
         -> P_traj (nc × N matrix of vech(P))
 
 Integrate the open-loop covariance Lyapunov equation Ṗ = A*P + P*A' + G*G' along the trajectory
 (x_mat, u_mat). If `method` is `:ode_exact`, uses scheme-exact Newton-Sylvester discrete integration
 (`solve_discrete_lyapunov`), falling back to continuous integration with `Rodas5P` upon failure or if `method == :ode`.
 """
-function _integrate_P_lyapunov(ocp::Ocp, fun::Funcs, discretization::Symbol,
+function _integrate_P_lyapunov(data::ProblemData, fun::Funcs, discretization::Symbol,
     colloc::Union{Nothing,OrthogonalCollocation},
     x_mat::AbstractMatrix, u_mat::AbstractMatrix, tsolver::AbstractVector;
     method::Symbol=:ode_exact)
-    (; nx, nw) = ocp.dim
+    (; nx, nw) = data.dim
     (; A_fun, G_fun, i_nnzA, i_nnzG) = fun
-    (; ref, P0, Σ) = ocp.set
-    T = ocp.T
-    par_array = get_par_array(ocp.par)
-    par = ocp.par
-
-    P0_mat = Matrix(float.(cat(_resolve(P0, par), _resolve(Σ, par), dims=(1, 2))))
+    (; P0) = data.bounds
+    T = free_time(data) ? tsolver[end] : data.T
+    par_array = _at_time(get_par_array(data.par), T)
+    par = data.par
 
     if method in (:ode_exact, :exact)
-        P_traj, ok_P = solve_discrete_lyapunov(fun, discretization, colloc, x_mat, u_mat, tsolver, ref, T, par_array, nx, nw, P0_mat)
+        P_traj, ok_P = solve_discrete_lyapunov(fun, discretization, colloc, x_mat, u_mat, tsolver, T, par_array, nx, nw, P0)
         if ok_P
             return P_traj
         else
@@ -157,14 +151,13 @@ function _integrate_P_lyapunov(ocp::Ocp, fun::Funcs, discretization::Symbol,
     function drift_P!(dp, p_vec, _, t)
         x_t = get_interp(x_itps, t)
         u_t = get_interp(u_itps, t)
-        xr_t = _xr(fun, ref, x_t, t, T)
-        A_t = vec2mat(A_fun(x_t, u_t, t, xr_t, par_array), nx, nx, i_nnzA)
-        G_t = vec2mat(G_fun(x_t, u_t, t, xr_t, par_array), nx, nw, i_nnzG)
+        A_t = vec2mat(A_fun(x_t, u_t, t, x_t, par_array), nx, nx, i_nnzA)
+        G_t = vec2mat(G_fun(x_t, u_t, t, x_t, par_array), nx, nw, i_nnzG)
         P_m = vech2symm(p_vec)
         dp .= vech(Symmetric(A_t * P_m + P_m * A_t' + G_t * G_t'))
     end
 
-    return _solve_ode_traj(drift_P!, vech(P0_mat), tsolver)
+    return _solve_ode_traj(drift_P!, vech(P0), tsolver)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -172,7 +165,7 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    _openloop_iniguess(ocp, fun, discretization, colloc, xopt, uopt, topt;
+    _openloop_iniguess(data, fun, discretization, colloc, xopt, uopt, topt;
                        popt=nothing, method=:ode_exact, with_P=true) -> Iniguess
 
 Initial guess on the solver grid from a trajectory `(xopt, uopt, topt)`: mean
@@ -182,50 +175,46 @@ the open-loop covariance `p = vech(P)` — taken from `popt` when given and
 finite, else integrated from the Lyapunov equation. Only the first `nx` rows of
 `xopt` are used.
 """
-function _openloop_iniguess(ocp::Ocp, fun::Funcs, discretization::Symbol,
+function _openloop_iniguess(data::ProblemData, fun::Funcs, discretization::Symbol,
     colloc::Union{Nothing,OrthogonalCollocation},
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact, with_P::Bool=true,
     u_mid=nothing, L_mid=nothing)
 
-    (; nx) = ocp.dim
-    (; ref) = ocp.set
+    (; nx) = data.dim
     (; A_fun, B_fun, C_fun, G_fun, H_fun, f_fun) = fun
-    _check_guess_dims(ocp.dim, xopt, uopt, topt)
+    _check_guess_dims(data.dim, xopt, uopt, topt)
 
-    T_guess = free_time(ocp) ? topt[end] : ocp.T
-    par_array = get_par_array(ocp.par)
+    T_guess = free_time(data) ? topt[end] : data.T
+    par_array = _at_time(get_par_array(data.par), T_guess)
 
-    tguess = _time_grid(ocp, discretization, colloc, T_guess)
+    tguess = _time_grid(data, discretization, colloc, T_guess)
     same_grid = length(topt) == length(tguess) && topt ≈ tguess
     xguess = same_grid ? copy(xopt[1:nx, :]) : interp(topt, xopt[1:nx, :], tguess)
     uguess = same_grid ? copy(uopt) : interp(topt, uopt, tguess)
 
     # Clamp guess variables to OCP bounds
-    xmin, xmax = _x_bounds(ocp)
-    uguess .= clamp.(uguess, ocp.set.umin, ocp.set.umax)
+    xmin, xmax = _x_bounds(data)
+    uguess .= clamp.(uguess, data.bounds.u_min, data.bounds.u_max)
     xguess .= clamp.(xguess, xmin, xmax)
 
     pguess = if with_P && discretization !== :implicit_midpoint
-        cov_min, cov_max = _cov_bounds(ocp)
         # Use the given covariance when present and finite
         has_valid_P = popt !== nothing && all(isfinite, popt)
         P_traj = has_valid_P ?
                  (same_grid ? copy(popt) : interp(topt, popt, tguess)) :
-                 _integrate_P_lyapunov(ocp, fun, discretization, colloc, xguess, uguess, tguess; method=method)
-        P_traj .= clamp.(P_traj, cov_min, cov_max)
+                 _integrate_P_lyapunov(data, fun, discretization, colloc, xguess, uguess, tguess; method=method)
+        P_traj
     else
         nothing
     end
 
-    xr = _xr_traj(fun, ref, xguess, tguess, T_guess)
-
     # Evaluate Jacobian / diffusion guesses
     TY = eltype(tguess)
-    ẋguess = _eval_traj_xu(f_fun, xguess, uguess, tguess, xr, par_array, TY)
-    aguess = _eval_traj_xu(A_fun, xguess, uguess, tguess, xr, par_array, TY)
-    bguess = _eval_traj_xu(B_fun, xguess, uguess, tguess, xr, par_array, TY)
-    gguess = _eval_traj_xu(G_fun, xguess, uguess, tguess, xr, par_array, TY)
+    ẋguess = _eval_traj_xu(f_fun, xguess, uguess, tguess, par_array, TY)
+    aguess = _eval_traj_xu(A_fun, xguess, uguess, tguess, par_array, TY)
+    bguess = _eval_traj_xu(B_fun, xguess, uguess, tguess, par_array, TY)
+    gguess = _eval_traj_xu(G_fun, xguess, uguess, tguess, par_array, TY)
     cguess = _eval_traj_x(C_fun, xguess, tguess, par_array, TY)
     hguess = _eval_traj_x(H_fun, xguess, tguess, par_array, TY)
 
@@ -264,7 +253,7 @@ const _UGuess = Union{Real,AbstractVecOrMat,NTuple{2}}
 
 Populate `ini` from a trajectory `(xopt, uopt, topt)`, from an open-loop
 control guess `u` (scalar, tuple `(u0, uf)`, vector, or matrix; the mean
-dynamics are integrated forward from `s0`), or from a previous solution `sol`
+dynamics are integrated forward from `x0`), or from a previous solution `sol`
 (`deter.sol`, `sooc.sol` or `soffc.sol`). For a `Sooc` the open-loop covariance
 `ini.p` comes from `popt` (or `sooc.sol.p`) when given, else from the
 Lyapunov equation. Reduced SOOC leaves `ini.p` empty and propagates the covariance
@@ -272,22 +261,22 @@ inside the solver.
 """
 function build_iniguess(sooc::Sooc, xopt::AbstractMatrix, uopt::AbstractMatrix,
     topt::AbstractVector; popt::Union{Nothing,AbstractMatrix}=nothing, method::Symbol=:ode_exact)
-    sooc.ini = _openloop_iniguess(sooc.ocp, sooc.fun, sooc.discretization, sooc.colloc,
+    sooc.ini = _openloop_iniguess(sooc.data, sooc.fun, sooc.discretization, sooc.colloc,
         xopt, uopt, topt; popt, method, with_P=true)
-    return nothing
+    return _clamp_moments!(sooc)
 end
 
 function build_iniguess(det::Det, xopt::AbstractMatrix, uopt::AbstractMatrix,
     topt::AbstractVector; method::Symbol=:ode_exact)
-    det.ini = _openloop_iniguess(det.ocp, det.fun, det.discretization, det.colloc,
+    det.ini = _openloop_iniguess(det.data, det.fun, det.discretization, det.colloc,
         xopt, uopt, topt; method, with_P=false)
     return nothing
 end
 
-function build_iniguess(prob::Union{Det,Sooc}, uguess::_UGuess; method::Symbol=:ode_exact)
-    x_mat, u_mat, tsolver = _integrate_x_from_u(prob.ocp, prob.fun,
-        prob.discretization, prob.colloc, uguess; method=method)
-    build_iniguess(prob, x_mat, u_mat, tsolver; method=method)
+function build_iniguess(formulation::Union{Det,Sooc}, uguess::_UGuess; method::Symbol=:ode_exact)
+    x_mat, u_mat, tsolver = _integrate_x_from_u(formulation.data, formulation.fun,
+        formulation.discretization, formulation.colloc, uguess; method=method)
+    build_iniguess(formulation, x_mat, u_mat, tsolver; method=method)
 end
 
 # Explicit covariance stores held gains. Sampling the node table would
@@ -299,18 +288,18 @@ function _midpoint_gains(sol::AbstractSolution)
 end
 _midpoint_gains(ini::Iniguess) = ini.L_mid
 
-function _midpoint_guess!(prob,sol,method)
+function _midpoint_guess!(formulation,sol,method)
     u_mid = isnothing(sol.nlp) ? nothing : sol.nlp.u.values
-    L_mid = prob isa Soffc && size(sol.x,1) == prob.ocp.dim.nx ? _midpoint_gains(sol) : nothing
-    prob.ini = _openloop_iniguess(prob.ocp,prob.fun,prob.discretization,prob.colloc,
+    L_mid = formulation isa Soffc && size(sol.x,1) == formulation.data.dim.nx ? _midpoint_gains(sol) : nothing
+    formulation.ini = _openloop_iniguess(formulation.data,formulation.fun,formulation.discretization,formulation.colloc,
         sol.x,sol.u,sol.t; method,with_P=false,u_mid,L_mid)
     nothing
 end
 
-function build_iniguess(prob::Union{Det,Sooc}, sol::AbstractSolution; method::Symbol=:ode_exact)
-    prob.discretization === :implicit_midpoint && return _midpoint_guess!(prob,sol,method)
-    prob isa Det && return build_iniguess(prob,sol.x,sol.u,sol.t;method)
-    build_iniguess(prob,sol.x,sol.u,sol.t;popt=_guess_cov(sol),method)
+function build_iniguess(formulation::Union{Det,Sooc}, sol::AbstractSolution; method::Symbol=:ode_exact)
+    formulation.discretization === :implicit_midpoint && return _midpoint_guess!(formulation,sol,method)
+    formulation isa Det && return build_iniguess(formulation,sol.x,sol.u,sol.t;method)
+    build_iniguess(formulation,sol.x,sol.u,sol.t;popt=_guess_cov(sol),method)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -353,7 +342,7 @@ function build_iniguess(soffc::Soffc,
     σopt=nothing, chance_bounds::Union{Bool,Symbol}=true,
     method::Symbol=:ode_exact)
 
-    ini = _openloop_iniguess(soffc.ocp, soffc.fun, soffc.discretization, soffc.colloc,
+    ini = _openloop_iniguess(soffc.data, soffc.fun, soffc.discretization, soffc.colloc,
         xopt, uopt, topt; method, with_P=false)
     if soffc.discretization === :implicit_midpoint
         soffc.ini = ini
@@ -362,7 +351,7 @@ function build_iniguess(soffc::Soffc,
 
     if isnothing(Kopt)
         @info "Completing initial guess with LQG solution."
-        soffc.lqg = build_lqg(soffc.ocp, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
+        soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
         solve!(soffc.lqg; lqg_method=method, chance_bounds, colloc=soffc.colloc)
         tsrc, K, L, S, P, Σ = soffc.lqg.tspan, soffc.lqg.K, soffc.lqg.L,
         vech.(soffc.lqg.S), vech.(soffc.lqg.P), vech.(soffc.lqg.Σ)
@@ -373,21 +362,16 @@ function build_iniguess(soffc::Soffc,
 
     Kguess, Lguess, sguess, pguess, σguess = _pack_or_interp(tsrc, ini.t, K, L, S, P, Σ)
 
-    cov_min, cov_max = _cov_bounds(soffc.ocp)
-    pguess .= clamp.(pguess, cov_min, cov_max)
-    sguess .= clamp.(sguess, cov_min, cov_max)
-    σguess .= clamp.(σguess, cov_min, cov_max)
-
     soffc.ini = Iniguess(ini.x, ini.u, ini.t, ini.a, ini.b, ini.c, ini.g, ini.h,
         Kguess, Lguess, sguess, pguess, σguess;
         ẋ=ini.ẋ)
-    return nothing
+    return _clamp_moments!(soffc)
 end
 
 function build_iniguess(soffc::Soffc, uguess::_UGuess;
     chance_bounds::Union{Bool,Symbol}=true,
     method::Symbol=:ode_exact)
-    x_mat, u_mat, tsolver = _integrate_x_from_u(soffc.ocp, soffc.fun,
+    x_mat, u_mat, tsolver = _integrate_x_from_u(soffc.data, soffc.fun,
         soffc.discretization, soffc.colloc, uguess; method=method)
     build_iniguess(soffc, x_mat, u_mat, tsolver; chance_bounds=chance_bounds, method=method)
 end
@@ -401,15 +385,31 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     # Full KKT stores the feedback at the right endpoints of its intervals.
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
-    cov_min, cov_max = _cov_bounds(soffc.ocp)
-    ini.p .= clamp.(onto(sol.p), cov_min, cov_max)
+    ini.p .= onto(sol.p)
     if !isnothing(sol.L) && soffc.backend isa ExaBackend && soffc.backend.formulation === :covariance
         ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
         fill!(ini.s, 0)
     elseif !all(iszero, sol.s)
-        ini.s .= clamp.(onto(sol.s), cov_min, cov_max)
+        ini.s .= onto(sol.s)
     end
-    sol.σ === nothing || (ini.σ .= clamp.(onto(sol.σ), cov_min, cov_max))
+    sol.σ === nothing || (ini.σ .= onto(sol.σ))
+    _clamp_moments!(soffc)
     @info "Restored available moments and gains from the SOFFC solution."
+    return nothing
+end
+
+# Apply entrywise diagnostic bounds to warm starts in physical coordinates.
+function _clamp_moments!(formulation)
+    ini = formulation.ini
+    bounds = formulation.matrix_bounds
+    for (M, lo, hi) in ((ini.p, :P_min, :P_max), (ini.s, :S_min, :S_max), (ini.σ, :Σ_min, :Σ_max))
+        (isnothing(M) || isempty(M)) && continue
+        L, U = get(bounds, lo, nothing), get(bounds, hi, nothing)
+        isnothing(L) || (M .= max.(M, vech(L)))
+        isnothing(U) || (M .= min.(M, vech(U)))
+        for j in idiag(formulation.data.dim.nx)
+            @views M[j, :] .= max.(0.0, M[j, :])
+        end
+    end
     return nothing
 end

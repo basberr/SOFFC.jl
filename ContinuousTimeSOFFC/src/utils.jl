@@ -7,24 +7,6 @@ orthogonal collocation, and optimization problem management.
 #---------- Dimension Helpers ----------#
 #---------------------------------------#
 
-"""
-    get_dims(ns, nξ) -> (nx, nc)
-
-Return the dimensions of augmented states.
-
-# Arguments
-- `ns::Int`: number of states
-- `nξ::Int`: number of exogenous variables
-
-# Returns
-- `nx`: total state dimension (`ns + nξ`)
-- `nc`: number of lower-triangular elements (`nx*(nx+1)÷2`)
-"""
-function get_dims(ns::Int, nξ::Int)
-    nx = ns + nξ
-    nc = (nx * (nx + 1)) ÷ 2
-    return nx, nc
-end
 
 #---------------------------------------#
 #--------- Matrix / Vector Ops ---------#
@@ -301,7 +283,7 @@ matrices by replacing negative eigenvalues with `epsilon`.
 
 # Arguments
 - `A::AbstractMatrix{T}`: square real matrix (symmetrised internally)
-- `epsilon::T`: eigenvalue floor (default `1e-8`)
+- `epsilon::Real`: eigenvalue floor (default `1e-8`)
 """
 function make_psd(A::AbstractMatrix{T}, epsilon::Real=1e-8) where {T<:Real}
     S = Symmetric((A + A') / 2)
@@ -602,29 +584,6 @@ function update_par(p::T; kwargs...) where {T<:AbstractParams}
     return T(merge(old_data, new_updates))
 end
 
-"""
-    _resolve(field, par)
-
-`Settings` fields that may depend on tunable parameters (`s0min`, `s0max`,
-`sfmin`, `sfmax`, `P0`, `μ`, `Σ`) can be given either as a plain fixed
-value or as a function `(par) -> value`. Resolve either form against `par`
-(a concrete `Params`, or a live `par_jump` built from JuMP `Parameter`s —
-see `build_jump_model`).
-"""
-_resolve(field, par) = field isa Function ? field(par) : field
-
-"""
-    _xr(fun, ref, x̄, t, T)
-    _xr_traj(fun, ref, X̄, ts, T)
-
-The reference `xᵣ` passed to the compiled maps at time `t`: `ref(t, T)`, or with
-`xref_mean` the mean state `x̄` itself (a JuMP variable column in the NLP, the
-nominal mean in simulations). `_xr_traj` does the same column by column.
-"""
-_xr(fun::Funcs, ref, x̄, t, T) = fun.xref_mean ? x̄ : ref(t, T)
-_xr_traj(fun::Funcs, ref, X̄, ts, T) =
-    fun.xref_mean ? X̄ : reduce(hcat, [ref(ts[j], T) for j in eachindex(ts)])
-
 
 """
     add_symbolic_variables(args...) -> variables
@@ -668,13 +627,13 @@ end
 Return the canonical file path for caching / loading a solution
 (`<problem_name>_<symb values>_N=<N>_<det|sooc|soffc>.jld2` in `iniguess/`).
 """
-get_filename(det::Det) = _inifile_path(det.problem_name, det.ocp, "det")
-get_filename(sooc::Sooc) = _inifile_path(sooc.problem_name, sooc.ocp, "sooc")
-get_filename(soffc::Soffc) = _inifile_path(soffc.problem_name, soffc.ocp, "soffc")
+get_filename(det::Det) = _inifile_path(det.problem_name, det.data, "det")
+get_filename(sooc::Sooc) = _inifile_path(sooc.problem_name, sooc.data, "sooc")
+get_filename(soffc::Soffc) = _inifile_path(soffc.problem_name, soffc.data, "soffc")
 
-_inifile_path(problem_name, ocp, kind) =
+_inifile_path(problem_name, data, kind) =
     DIR_REF[] * "/iniguess/$(problem_name)_" *
-    gen_filename(ocp.set.symb, ocp.par, ocp.dim.N) * "_$(kind).jld2"
+    gen_filename(data.symb, data.par, data.dim.N) * "_$(kind).jld2"
 
 """
     field_positions(par) -> Dict{Symbol, Int}
@@ -694,42 +653,10 @@ function update_par(par::AbstractParams, new_vals::AbstractVector)
 end
 
 
-"""
-    set_par!(prob::CompiledProblem; kwargs...) -> prob
-    set_par!(deter; kwargs...) -> deter
-    set_par!(sooc; kwargs...) -> sooc
-    set_par!(soffc; kwargs...) -> soffc
-
-Update one or more tunable parameters by keyword, e.g.
-`set_par!(soffc; η=0.05, Apert=300.0)`. Errors if a name does not exist in
-`Params`.
-
-Problems built from the same `ocp` share it: `set_par!` on one of them changes
-the parameters of all of them (e.g. a `Det` used as the guess of a `Soffc`).
-
-The next `solve!` picks the new values up **without rebuilding the JuMP
-model**: they are pushed into the live JuMP `Parameter`s, and any
-function-valued `Settings` field (`s0min`, `s0max`, `sfmin`, `sfmax`, `P0`,
-`μ`, `Σ` given as `(par) -> value`) re-evaluates automatically. Only the
-*structure* fixed at build time (equality-vs-box constraint types, sparsity)
-cannot react — changing that requires a rebuild.
-The chance-constraint margin `κ` is also read at build time: after `set_par!(soffc; κ=...)`, call `reset_model!(soffc)` before the next `solve!`.
-"""
-function set_par!(prob::Union{CompiledProblem,Det,Sooc,Soffc}; kwargs...)
-    ocp = prob.ocp
-    for key in keys(kwargs)
-        if !haskey(ocp.par, key)
-            error("Parameter :$key does not exist in Params. " * "Available: $(keys(ocp.par))")
-        end
-    end
-    ocp.par = update_par(ocp.par; kwargs...)
-    return prob
-end
-
 """ 
-Free time horizon if Tmin < Tmax
+Free time horizon if T_min < T_max
 """
-free_time(ocp::Ocp) = ocp.Tmin < ocp.Tmax
+free_time(data::ProblemData) = data.T_min < data.T_max
 
 #---------------------------------------#
 #---------- Model Management -----------#
@@ -741,10 +668,10 @@ free_time(ocp::Ocp) = ocp.Tmin < ocp.Tmax
 Empty the JuMP model stored in the given struct, freeing all variables and
 constraints, and drop the cached ExaBackend engine (the next `solve!` rebuilds).
 """
-function reset_model!(prob::Union{Det,Sooc,Soffc})
-    JuMP.empty!(prob.mod)
-    prob.engine = nothing
-    return prob
+function reset_model!(formulation::Union{Det,Sooc,Soffc})
+    JuMP.empty!(formulation.mod)
+    formulation.engine = nothing
+    return formulation
 end
 
 
@@ -783,15 +710,15 @@ function update_iniguess(soffc::Soffc)
     cb = soffc.chance_bounds
     xopt, uopt, tsopt, Kopt, Lopt, sopt, popt, σopt =
         saveload(get_filename(soffc); isSoffc=true, prefix=soffc.problem_name)
-    if _fits_problem(soffc.ocp.dim, xopt, uopt, Kopt)
+    if _fits_problem(soffc.data.dim, xopt, uopt, Kopt)
         @info "Soffc solution loaded from file."
         build_iniguess(soffc, xopt, uopt, tsopt; Kopt, Lopt, sopt, popt, σopt, chance_bounds=cb)
         return nothing
     end
     for kind in ("sooc", "det")
-        xopt, uopt, tsopt, _ = saveload(_inifile_path(soffc.problem_name, soffc.ocp, kind);
+        xopt, uopt, tsopt, _ = saveload(_inifile_path(soffc.problem_name, soffc.data, kind);
             prefix=soffc.problem_name)
-        if _fits_problem(soffc.ocp.dim, xopt, uopt)
+        if _fits_problem(soffc.data.dim, xopt, uopt)
             @info "Soffc initial guess from the $kind solution file + LQG completion."
             build_iniguess(soffc, xopt, uopt, tsopt; chance_bounds=cb)
             return nothing
@@ -812,12 +739,12 @@ end
 Load a previously saved solution of the same problem and kind, if available,
 and populate `ini`.
 """
-function update_iniguess(prob::Union{Det,Sooc})
-    xopt, uopt, tsopt, popt = saveload(get_filename(prob); prefix=prob.problem_name)
-    if _fits_problem(prob.ocp.dim, xopt, uopt)
-        @info "$(nameof(typeof(prob))) solution loaded from file."
-        prob isa Sooc ? build_iniguess(prob, xopt, uopt, tsopt; popt) :
-                         build_iniguess(prob, xopt, uopt, tsopt)
+function update_iniguess(formulation::Union{Det,Sooc})
+    xopt, uopt, tsopt, popt = saveload(get_filename(formulation); prefix=formulation.problem_name)
+    if _fits_problem(formulation.data.dim, xopt, uopt)
+        @info "$(nameof(typeof(formulation))) solution loaded from file."
+        formulation isa Sooc ? build_iniguess(formulation, xopt, uopt, tsopt; popt) :
+                         build_iniguess(formulation, xopt, uopt, tsopt)
     end
     return nothing
 end

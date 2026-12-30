@@ -662,7 +662,7 @@ function _mean_newton!(z, xref, h, u, t, fx, Jx, maxiter; midpoint=false)
 end
 
 """
-    solve_discrete_mean(fun, disc, colloc, x0, u_mat, tsolver, ref, T, par_array, nx)
+    solve_discrete_mean(fun, disc, colloc, x0, u_mat, tsolver, T, par_array, nx)
 
 Integrate the nonlinear mean dynamics ẋ = f(x, u) forward from x0 using the exact discrete
 integration scheme matching the collocation or single-step discretization.
@@ -675,15 +675,15 @@ Returns `(x_mat, true)` on success, or `(nothing, false)` upon failure or diverg
 """
 function solve_discrete_mean(fun::Funcs, disc::Symbol, colloc::Union{Nothing,OrthogonalCollocation},
     x0::AbstractVector, u_mat::AbstractMatrix, tsolver::AbstractVector,
-    ref, T::Real, par_array, nx::Int)
+    T::Real, par_array, nx::Int)
     N_pts = length(tsolver)
-    # Mean drift and its Jacobian. With xref_mean the reference is the state itself,
-    # so the Newton Jacobian is the total derivative of f(z, u, t, z) (by AD), not
-    # A_fun (the partial ∂f/∂x at fixed xᵣ).
-    fx(z, u, t) = fun.f_fun(z, u, t, _xr(fun, ref, z, t, T), par_array)
-    Jx(z, u, t) = fun.xref_mean ?
+    # Mean drift and its Jacobian. For mean-dependent models use the total derivative,
+    # differentiating f(z, u, t, z) in both state arguments instead of using
+    # A_fun (the partial ∂f/∂x at fixed x̄).
+    fx(z, u, t) = fun.f_fun(z, u, t, z, par_array)
+    Jx(z, u, t) = fun.uses_mean ?
                   DI.jacobian(zz -> fx(zz, u, t), DI.AutoForwardDiff(), z) :
-                  vec2mat(fun.A_fun(z, u, t, ref(t, T), par_array), nx, nx, fun.i_nnzA)
+                  vec2mat(fun.A_fun(z, u, t, z, par_array), nx, nx, fun.i_nnzA)
     x_mat = zeros(eltype(x0), nx, N_pts)
     x_mat[:, 1] .= x0
 
@@ -775,7 +775,7 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    solve_discrete_lyapunov(fun, disc, colloc, x_mat, u_mat, tsolver, ref, T, par_array, nx, nw, P0)
+    solve_discrete_lyapunov(fun, disc, colloc, x_mat, u_mat, tsolver, T, par_array, nx, nw, P0)
 
 Compute the open-loop state covariance trajectory P along (x_mat, u_mat) by solving the
 discrete Lyapunov equation dP/dt = A*P + P*A' + G*G' matching the discretization scheme.
@@ -784,10 +784,10 @@ Returns `(P_vech_mat, true)` on success, or `(nothing, false)` on failure.
 """
 function solve_discrete_lyapunov(fun::Funcs, disc::Symbol, colloc::Union{Nothing,OrthogonalCollocation},
     x_mat::AbstractMatrix, u_mat::AbstractMatrix, tsolver::AbstractVector,
-    ref, T::Real, par_array, nx::Int, nw::Int, P0::AbstractMatrix)
+    T::Real, par_array, nx::Int, nw::Int, P0::AbstractMatrix)
     N_pts = length(tsolver)
-    A_list = [vec2mat(fun.A_fun(x_mat[:, j], u_mat[:, j], tsolver[j], _xr(fun, ref, x_mat[:, j], tsolver[j], T), par_array), nx, nx, fun.i_nnzA) for j in 1:N_pts]
-    G_list = [vec2mat(fun.G_fun(x_mat[:, j], u_mat[:, j], tsolver[j], _xr(fun, ref, x_mat[:, j], tsolver[j], T), par_array), nx, nw, fun.i_nnzG) for j in 1:N_pts]
+    A_list = [vec2mat(fun.A_fun(x_mat[:, j], u_mat[:, j], tsolver[j], x_mat[:, j], par_array), nx, nx, fun.i_nnzA) for j in 1:N_pts]
+    G_list = [vec2mat(fun.G_fun(x_mat[:, j], u_mat[:, j], tsolver[j], x_mat[:, j], par_array), nx, nw, fun.i_nnzG) for j in 1:N_pts]
     GG = [G_list[j] * G_list[j]' for j in 1:N_pts]
 
     flow_lyap(P_val, j) = A_list[j] * P_val .+ P_val * A_list[j]' .+ GG[j]

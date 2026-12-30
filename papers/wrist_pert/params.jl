@@ -1,6 +1,6 @@
 # Scalar tunable parameters
-function create_params()
-    return (
+function build_params()
+    return (;
         # Specific parameters for the dynamics
         J=0.0055, # combined inertia (hand + handle) (kg·m²)
         b=0.02, # passive joint viscosity (N·m·s/rad)
@@ -17,7 +17,7 @@ function create_params()
 
         # Duration and timestep
         T=1.0,
-        Tr=1.5, # duration of the reference movement (asymmetric minimum jerk a = 2.5, b = 9, see settings.jl)
+        Tr=1.5, # duration of the reference movement (asymmetric minimum jerk a = 2.5, b = 9, see wrist_target in dynamics.jl)
         thold=0.68, # centre of the smooth end-accuracy ramp on θ − θᵣ
         hsmooth=0.01, # width of that ramp (tanh time constant)
 
@@ -42,5 +42,3 @@ function create_params()
     )
 
 end
-
-par = create_params()

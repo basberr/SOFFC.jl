@@ -31,13 +31,10 @@ x_t = \begin{pmatrix} s_t \\ \xi \end{pmatrix}
   quantities such as muscle stiffness or limb inertia. They are sampled once
   per trial and remain constant, so $\dot{\xi} = 0$.
 
-The initial physical state $s_0$ is Gaussian with mean $\bar{s}_0$ (set via
-`s0` in `Settings`) and covariance $P_0$ (set via `P0` in `Settings`).
-The prior distribution of $\xi$ is specified via `Settings(μ=..., Σ=...)`,
-where $\mu$ and $\Sigma$ are either fixed values or functions
-`(par) -> value` of the tunable parameters (function-valued fields re-evaluate
-automatically after `set_par!`, without rebuilding the model).  When
-$n_\xi = 0$ the augmented state reduces to the physical state, $x_t = s_t$.
+Use `x0` and `P0` for the mean and covariance of the full initial state.
+With `nξ > 0`, the last `nξ` entries represent uncertain parameters. Their
+initial cross-covariance with the physical state must be zero. Give constant
+parameters zero drift and diffusion in `dynamics`.
 
 ## Cost formulation
 
@@ -63,11 +60,9 @@ literal quadratic form
 \phi(x)     = (x - x_r(T))^\top Q_f (x - x_r(T))
 ```
 
-with $Q$, $Q_f$, $R$ supplied directly via `Settings` and $x_r(t)$ a
-reference trajectory (the `ref` keyword in `Settings`, a function
-`(t, T) -> Vector` of length $n_x$; defaults to zero) — the Hessian of a
-quadratic form is constant, so this reproduces the supplied $Q$, $Q_f$,
-$R$ exactly.
+where the user defines the weights and target $x_r(t)$ inside `costs`.
+The optional callback argument `x̄` represents the nominal mean. The local
+derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
@@ -165,7 +160,7 @@ the `helper_path` field of the backend, `JuMPBackend(helper_path=…)`, given to
   by per-node equalities to their compiled expressions; constant and parameter-only
   entries are folded in. All derivatives are produced by JuMP/MOI.
 - **`:oracle`** — all residuals of a node are one compiled function (built by
-  `build_funcs` with common-subexpression elimination, one per problem kind),
+  `build_problem` with common-subexpression elimination, one per problem kind),
   bundled into an `MOI.VectorNonlinearOracle`: a block-diagonal Jacobian (arrowhead
   with the extra `T`-column in free-time mode) whose Jacobian and Hessian are exact,
   by sparse forward-mode AD of that function. The nodes are evaluated in parallel. Required for **mass-matrix** dynamics $M(x)\,dx = f_{\text{rhs}}\,dt + G_{\text{rhs}}\,dw$ — this path is used automatically

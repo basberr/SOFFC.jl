@@ -5,9 +5,9 @@ module ContinuousTimeSOFFCExaExt
 
 import ContinuousTimeSOFFC
 import ContinuousTimeSOFFCExa as CTE
-using ContinuousTimeSOFFC: Det, Sooc, Soffc, Ocp, Funcs, ExaBackend,
+using ContinuousTimeSOFFC: Det, Sooc, Soffc, ProblemData, Funcs, ExaBackend,
     DetSolution, SoocSolution,
-    _resolve, free_time, get_par_array, update_par, compute_cost!, saveload,
+    free_time, get_par_array, compute_cost!, saveload,
     get_filename, build_iniguess, check_psd, fix_psd_cols,
     _exa_chance, _store_soffc_solution!, SolveOptions, _midpoint_gains
 import Serialization

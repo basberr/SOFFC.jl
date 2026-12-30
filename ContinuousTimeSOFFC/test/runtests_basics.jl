@@ -2,34 +2,35 @@ using Test
 using LinearAlgebra
 using Random, Statistics
 using ContinuousTimeSOFFC
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 import JuMP
 
 # Alias for brevity — avoids polluting Main with internal symbols
 const CT = ContinuousTimeSOFFC
 
 @testset "Diagonal feedback weights with symbolic parameters" begin
-    dim = Dimensions(N=5, ns=1, nu=11, nw=1, ny=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([sum(u)], [0.2;;])
-    cost(s, u, t, ξ, xr; ocp) = (ocp.par.rho * sum(abs2, u), s[1]^2)
-    out(s, t, ξ; ocp) = (copy(s), [ocp.par.eta;;])
-    settings = Settings(dim; T=1.0, symb=(:rho, :eta))
-    ocp = Ocp(dim, (rho=2.0, eta=0.5), settings)
-    fun = build_funcs(dyn, cost, out, ocp)
+    dim = Dimensions(N=5, nx=1, nu=11, nw=1, ny=1)
+    dyn(s, u, t, p) = ([sum(u)], [0.2;;])
+    cost(s, u, t, p) = (p.rho * sum(abs2, u), s[1]^2)
+    out(s, t, p) = (copy(s), [p.eta;;])
+    settings = (; T=1.0, symb=(:rho, :eta))
+    data = ProblemData(dim, (rho=2.0, eta=0.5); settings...)
+    fun = build_funcs(dyn, cost, out, data)
     @test fun.i_nnzinvR == [CartesianIndex(i, i) for i in 1:11]
     for (rho, eta) in ((2.0, 0.5), (4.0, 0.25))
-        p = CT.get_par_array(Ocp(dim, (; rho, eta), settings).par)
+        p = CT.get_par_array(ProblemData(dim, (; rho, eta); settings...).par)
         @test fun.invR_fun([0.0], zeros(11), 0.0, [0.0], p) ≈ fill(inv(rho), 11)
-        @test fun.invHH_fun([0.0], 0.0, p) ≈ [inv(eta^2)]
+        @test fun.invHH_fun([0.0], 0.0, [0.0], p) ≈ [inv(eta^2)]
     end
 end
 
 @testset "Deferred SOFFC setup with a restricted mass matrix" begin
-    dim = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;], [s[1] - 1e-6;;])
-    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
-    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
-    ocp = Ocp(dim, (;), Settings(dim; T=1.0, s0=[2.0], smin=[1.0]))
-    @test build_soffc(ocp, build_funcs(dyn, cost, out, ocp)).lqg === nothing
+    dim = Dimensions(N=5, nx=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, p) = ([u[1]], [0.2;;], [s[1] - 1e-6;;])
+    cost(s, u, t, p) = (s[1]^2 + u[1]^2, s[1]^2)
+    out(s, t, p) = (copy(s), [1.0;;])
+    data = ProblemData(dim, (;); T=1.0, x0=[2.0], x_min=[1.0])
+    @test build_soffc(data, build_funcs(dyn, cost, out, data)).lqg === nothing
 end
 
 # ============================================================
@@ -52,21 +53,6 @@ end
 
 # ============================================================
 #  1. Dimension helpers
-# ============================================================
-
-@testset "get_dims" begin
-    nx, nc = CT.get_dims(3, 2)
-    @test nx == 5
-    @test nc == 5 * 6 ÷ 2          # 15
-
-    nx2, nc2 = CT.get_dims(0, 4)
-    @test nx2 == 4
-    @test nc2 == 10
-end
-
-
-# ============================================================
-#  2. vech / unvech roundtrip
 # ============================================================
 
 @testset "vech / unvech" begin
@@ -161,7 +147,7 @@ end
 # ============================================================
 
 @testset "_psd_min" begin
-    nx, nc = CT.get_dims(2, 1)   # nx=3, nc=6
+    (; nx, nc) = Dimensions(N=7, nx=3, nξ=1, nu=1)
     cmin = fill(-Inf, nc)
     cmin[idiag(nx)[2]] = 0.5     # a variance bound set by the user is kept
     lb = CT._psd_min(cmin, 1e-6, nx)
@@ -492,7 +478,7 @@ end
 # ============================================================
 
 @testset "Dimensions" begin
-    dim = Dimensions(N=10, ns=4, nξ=2, nu=2, ny=3, nw=2, nn=3)
+    dim = Dimensions(N=10, nx=6, nξ=2, nu=2, ny=3, nw=2, nn=3)
     @test dim.N  == 10
     @test dim.ns == 4
     @test dim.nξ == 2
@@ -504,109 +490,33 @@ end
     @test dim.Nnodes  == 1
 
     # ny ≠ nn must throw
-    @test_throws AssertionError Dimensions(N=5, ns=2, nξ=1, nu=1, ny=2, nw=1, nn=3)
+    @test_throws DimensionMismatch Dimensions(N=5, nx=3, nξ=1, nu=1, ny=2, nw=1, nn=3)
 
     # N < 2 must throw (every time-grid quantity divides by N-1)
-    @test_throws AssertionError Dimensions(N=1, ns=2, nξ=1, nu=1, ny=2, nw=1, nn=2)
+    @test_throws ArgumentError Dimensions(N=1, nx=3, nξ=1, nu=1, ny=2, nw=1, nn=2)
 
     # Custom Nmeshes / Nnodes
-    dim2 = Dimensions(N=10, ns=3, nξ=1, nu=2, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=3)
+    dim2 = Dimensions(N=10, nx=4, nξ=1, nu=2, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=3)
     @test dim2.Nmeshes == 5
     @test dim2.Nnodes  == 3
 end
 
 
 # ============================================================
-#  16. Settings struct defaults
-# ============================================================
-
-@testset "Settings defaults" begin
-    dim = Dimensions(N=5, ns=3, nξ=1, nu=2, ny=2, nw=1, nn=2)
-    set = Settings(dim)
-
-    @test length(set.umin) == 2    # nu
-    @test length(set.s0min) == 3 && length(set.s0max) == 3   # ns
-    @test size(set.P0)     == (3, 3)
-    @test size(set.Q)      == (4, 4)   # nx × nx
-    @test size(set.Qf)     == (4, 4)
-    @test size(set.R)      == (2, 2)   # nu × nu
-    @test isnan(set.T)
-    @test set.r == 1.0
-
-    # Custom values
-    set2 = Settings(dim; T=3.0, umin=[-1.0, -2.0], umax=[1.0, 2.0])
-    @test set2.T    == 3.0
-    @test set2.umin == [-1.0, -2.0]
-    @test set2.umax == [1.0,   2.0]
-
-    # r is stored correctly when passed explicitly
-    set3 = Settings(dim; r=5.0)
-    @test set3.r == 5.0
-end
-
-
-# ============================================================
-#  17. Ocp constructor and parameter access
-# ============================================================
-
-@testset "Ocp parameter access" begin
-    dim = Dimensions(N=5, ns=2, nξ=1, nu=1, ny=2, nw=1, nn=2)
-    set = Settings(dim; T=1.0)
-    par = (mass=1.5, gravity=9.81)
-    ocp = Ocp(dim, par, set)
-
-    # Integer parameters are stored as Float64 (Bool flags kept), so set_par! can
-    # give them a non-integer value
-    ocpi = Ocp(dim, (k=15, flag=true), set)
-    @test ocpi.par.k === 15.0 && ocpi.par.flag === true
-    ocpi.par = ContinuousTimeSOFFC.update_par(ocpi.par; k=15.5)
-    @test ocpi.par.k == 15.5
-
-    @test ocp.T       == 1.0
-    @test ocp.mass    == 1.5
-    @test ocp.gravity ≈ 9.81
-    @test ocp.ϵmin    == 1e-6   # required_par default
-
-    # Tmin / Tmax fall back to T when not set
-    @test ocp.Tmin == 1.0
-    @test ocp.Tmax == 1.0
-
-    # free_time should be false when Tmin == Tmax
-    @test !CT.free_time(ocp)
-
-    # Free-time mode
-    set_ft = Settings(dim; T=1.0, Tmin=0.5, Tmax=2.0)
-    ocp_ft = Ocp(dim, par, set_ft)
-    @test CT.free_time(ocp_ft)
-
-    # Error: Tmin/Tmax in Params is forbidden
-    @test_throws ErrorException Ocp(dim, merge(par, (Tmin=0.5,)), set)
-    @test_throws ErrorException Ocp(dim, merge(par, (Tmax=2.0,)), set)
-
-    # Warning: T defined in both Params and Settings
-    set_T = Settings(dim; T=2.0)
-    @test_logs (:warn,) Ocp(dim, merge(par, (T=3.0,)), set_T)
-
-    # Error: free-time mode + T in Params simultaneously
-    @test_throws ErrorException Ocp(dim, merge(par, (T=1.0,)), set_ft)
-end
-
-
-# ============================================================
-#  18. Parameter utilities
+#  16. Parameter utilities
 # ============================================================
 
 @testset "Parameter utilities" begin
-    dim = Dimensions(N=5, ns=2, nξ=1, nu=1, ny=2, nw=1, nn=2)
-    set = Settings(dim; T=1.0, symb=(:mass,))
-    par = (mass=1.0,)
-    ocp = Ocp(dim, par, set)
+    dim = Dimensions(N=5, nx=3, nξ=1, nu=1, ny=2, nw=1, nn=2)
+    set = (; T=1.0, symb=(:mass,))
+    par = (; mass=1.0)
+    data = ProblemData(dim, par; set...)
 
-    arr = CT.get_par_array(ocp.par)
+    arr = CT.get_par_array(data.par)
     @test 1.0 in arr   # mass = 1.0 is present
 
     # gen_filename
-    fname = CT.gen_filename((:mass,), ocp.par, 10)
+    fname = CT.gen_filename((:mass,), data.par, 10)
     @test occursin("mass=1.0", fname)
     @test occursin("N=10",     fname)
 end
@@ -623,7 +533,7 @@ end
 # ============================================================
 
 @testset "Solution" begin
-    dim = Dimensions(N=8, ns=2, nξ=1, nu=2, ny=2, nw=1, nn=2)
+    dim = Dimensions(N=8, nx=3, nξ=1, nu=2, ny=2, nw=1, nn=2)
     for S in (DetSolution, SoocSolution, SoffcSolution)
         sol = S(dim; T=2.0)
         @test sol isa AbstractSolution
@@ -693,49 +603,49 @@ end
 
 
 # ============================================================
-#  21. Settings – s0/sf boundary condition fields
+#  21. Problem – x0/xf boundary condition fields
 # ============================================================
 
-@testset "Settings – s0/sf boundary fields" begin
-    dim = Dimensions(N=5, ns=2, nξ=1, nu=1, ny=2, nw=1, nn=2)
+@testset "Problem – x0/xf boundary fields" begin
+    dim = Dimensions(N=5, nx=3, nξ=1, nu=1, ny=2, nw=1, nn=2)
 
     # Defaults: free (±Inf)
-    set = Settings(dim)
-    @test all(set.s0min .== -Inf) && all(set.s0max .== Inf)
-    @test all(set.sfmin .== -Inf) && all(set.sfmax .== Inf)
-    @test length(set.s0min) == 2 && length(set.s0max) == 2   # ns
-    @test length(set.sfmin) == 2 && length(set.sfmax) == 2
+    set = ProblemData(dim, (;); T=1.0).bounds
+    @test all(set.x0_min .== -Inf) && all(set.x0_max .== Inf)
+    @test all(set.xf_min .== -Inf) && all(set.xf_max .== Inf)
+    @test length(set.x0_min) == 3 && length(set.x0_max) == 3   # nx
+    @test length(set.xf_min) == 3 && length(set.xf_max) == 3
 
-    # s0 shortcut → equality bounds
-    set = Settings(dim; s0=[0.5, 1.0, 0.0])
-    @test set.s0min == [0.5, 1.0, 0.0]
-    @test set.s0max == [0.5, 1.0, 0.0]
+    # x0 shortcut → equality bounds
+    set = ProblemData(dim, (;); T=1.0, x0=[0.5, 1.0, 0.0]).bounds
+    @test set.x0_min == [0.5, 1.0, 0.0]
+    @test set.x0_max == [0.5, 1.0, 0.0]
 
-    # sf shortcut → equality bounds
-    set = Settings(dim; sf=[0.1, 0.2, 0.3])
-    @test set.sfmin == [0.1, 0.2, 0.3]
-    @test set.sfmax == [0.1, 0.2, 0.3]
+    # xf shortcut → equality bounds
+    set = ProblemData(dim, (;); T=1.0, xf=[0.1, 0.2, 0.3]).bounds
+    @test set.xf_min == [0.1, 0.2, 0.3]
+    @test set.xf_max == [0.1, 0.2, 0.3]
 
-    # s0min/s0max stored correctly
-    set = Settings(dim; s0min=[0.3, -1.0, 0.0], s0max=[0.7, 1.0, 0.5])
-    @test set.s0min == [0.3, -1.0, 0.0]
-    @test set.s0max == [0.7,  1.0, 0.5]
+    # x0_min/x0_max stored correctly
+    set = ProblemData(dim, (;); T=1.0, x0_min=[0.3, -1.0, 0.0], x0_max=[0.7, 1.0, 0.5]).bounds
+    @test set.x0_min == [0.3, -1.0, 0.0]
+    @test set.x0_max == [0.7,  1.0, 0.5]
 
-    # sfmin/sfmax stored correctly
-    set = Settings(dim; sfmin=[-0.1, -0.2, -0.3], sfmax=[0.1, 0.2, 0.3])
-    @test set.sfmin == [-0.1, -0.2, -0.3]
-    @test set.sfmax == [ 0.1,  0.2,  0.3]
+    # xf_min/xf_max stored correctly
+    set = ProblemData(dim, (;); T=1.0, xf_min=[-0.1, -0.2, -0.3], xf_max=[0.1, 0.2, 0.3]).bounds
+    @test set.xf_min == [-0.1, -0.2, -0.3]
+    @test set.xf_max == [ 0.1,  0.2,  0.3]
 
-    # NaN in s0 → free in that dimension (backward compat)
-    set = Settings(dim; s0=[NaN, 1.0, NaN])
-    @test isnan(set.s0min[1]) && isnan(set.s0max[1])
-    @test set.s0min[2] == 1.0 && set.s0max[2] == 1.0
+    # NaN in x0 → free in that dimension (backward compat)
+    set = ProblemData(dim, (;); T=1.0, x0=[NaN, 1.0, NaN]).bounds
+    @test isnan(set.x0_min[1]) && isnan(set.x0_max[1])
+    @test set.x0_min[2] == 1.0 && set.x0_max[2] == 1.0
 
-    # Mixing s0 with s0min/s0max raises an error
-    @test_throws ErrorException Settings(dim; s0=[0.5, 0.5, 0.5], s0min=[0.3, 0.3, 0.3])
-    @test_throws ErrorException Settings(dim; s0=[0.5, 0.5, 0.5], s0max=[0.7, 0.7, 0.7])
-    @test_throws ErrorException Settings(dim; sf=[0.0, 0.0, 0.0], sfmin=[-0.1, -0.1, -0.1])
-    @test_throws ErrorException Settings(dim; sf=[0.0, 0.0, 0.0], sfmax=[ 0.1,  0.1,  0.1])
+    # Mixing x0 with x0_min/x0_max raises an error
+    @test_throws ArgumentError ProblemData(dim, (;); T=1.0, x0=[0.5, 0.5, 0.5], x0_min=[0.3, 0.3, 0.3])
+    @test_throws ArgumentError ProblemData(dim, (;); T=1.0, x0=[0.5, 0.5, 0.5], x0_max=[0.7, 0.7, 0.7])
+    @test_throws ArgumentError ProblemData(dim, (;); T=1.0, xf=[0.0, 0.0, 0.0], xf_min=[-0.1, -0.1, -0.1])
+    @test_throws ArgumentError ProblemData(dim, (;); T=1.0, xf=[0.0, 0.0, 0.0], xf_max=[ 0.1,  0.1,  0.1])
 end
 
 
@@ -743,22 +653,20 @@ end
 #  22. BoundaryConditions – NLP constraints enforced
 # ============================================================
 
-function _bc_dynamics(s, u, t, ::Any, ::Any; ocp)
-    (; σ) = ocp.par
-    (; nx, nw) = ocp.dim
+function _bc_dynamics(s, u, t, p)
+    (; σ) = p
+    nx, nw = length(s), 1
     f = zeros(typeof(t), nx);  f[1] = u[1] - u[2] * s[1] + s[1]
     G = zeros(typeof(t), nx, nw);  G[1, 1] = σ
     return f, G
 end
 
-function _bc_costs(s, u, ::Any, ξ, ::Any; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    return x'*Q*x + u'*R*u, x'*Qf*x
+function _bc_costs(x, u, t, p)
+    return sum(abs2, x) + sum(abs2, u), sum(abs2, x)
 end
 
-function _bc_outputs(s, ::Any, ::Any; ocp)
-    (; η) = ocp.par;  (; ny, nn) = ocp.dim
+function _bc_outputs(s, t, p)
+    (; η) = p;  ny = nn = 1
     g = zeros(eltype(s), ny);  g[1] = s[1]
     H = zeros(eltype(s), ny, nn);  H[1, 1] = η
     return g, H
@@ -768,43 +676,43 @@ end
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
 
-    par  = (σ=1.0, T=1.0, η=1.0)
-    dim  = Dimensions(N=51, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
-    base = (umin=[-10, 0], umax=[10, 10], smin=[-10.0], smax=[10.0],
-            Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)), symb=(:T,))
+    par  = (; σ=1.0, T=1.0, η=1.0)
+    dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
+    base = (u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
+            symb=(:T,))
 
     function make_soffc(; kw...)
-        set   = Settings(dim; base..., kw...)
-        ocp   = Ocp(dim, par, set)
-        fun   = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp)
-        sooc = build_sooc(ocp, fun, JuMPBackend(; discretization=:trapz); problem_name="bc_test_ct")
+        set   = (; base..., kw...)
+        data   = ProblemData(dim, par; set...)
+        fun   = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data)
+        sooc = build_sooc(data, fun, JuMPBackend(; discretization=:trapz); problem_name="bc_test_ct")
         solve!(sooc; print_iter=false)
         return sooc
     end
 
     # s0 equality: initial state pinned
-    soffc = make_soffc(s0=[0.5])
+    soffc = make_soffc(x0=[0.5])
     @test soffc.sol.x[1, 1] ≈ 0.5 atol=1e-6
 
-    # s0min==s0max gives same result as s0
-    soffc2 = make_soffc(s0min=[0.5], s0max=[0.5])
+    # x0_min==x0_max gives same result as s0
+    soffc2 = make_soffc(x0_min=[0.5], x0_max=[0.5])
     @test soffc2.sol.x[1, 1] ≈ soffc.sol.x[1, 1] atol=1e-6
 
-    # s0min/s0max box: initial state within bounds
-    soffc = make_soffc(s0min=[0.3], s0max=[0.7])
+    # x0_min/x0_max box: initial state within bounds
+    soffc = make_soffc(x0_min=[0.3], x0_max=[0.7])
     @test 0.3 - 1e-6 ≤ soffc.sol.x[1, 1] ≤ 0.7 + 1e-6
 
     # sf equality: terminal state pinned
-    soffc = make_soffc(s0=[0.5], sf=[0.0])
+    soffc = make_soffc(x0=[0.5], xf=[0.0])
     @test soffc.sol.x[1, end] ≈ 0.0 atol=1e-4
 
-    # sfmin/sfmax box: terminal state within bounds
-    soffc = make_soffc(s0=[0.5], sfmin=[-0.1], sfmax=[0.1])
+    # xf_min/xf_max box: terminal state within bounds
+    soffc = make_soffc(x0=[0.5], xf_min=[-0.1], xf_max=[0.1])
     @test -0.1 - 1e-6 ≤ soffc.sol.x[1, end] ≤ 0.1 + 1e-6
 
     # Function-valued boxes: the bounds are JuMP parameter expressions, which a JuMP
     # interval constraint rejects (one-sided rows instead; an infinite side is skipped).
-    soffc = make_soffc(s0min=p -> [0.3p.η], s0max=p -> [0.7p.η], sfmin=p -> [-0.1p.η], sfmax=p -> [Inf])
+    soffc = make_soffc(x0_min=p -> [0.3p.η], x0_max=p -> [0.7p.η], xf_min=p -> [-0.1p.η], xf_max=p -> [Inf])
     @test 0.3 - 1e-6 ≤ soffc.sol.x[1, 1] ≤ 0.7 + 1e-6
     @test soffc.sol.x[1, end] ≥ -0.1 - 1e-6
 end
@@ -812,19 +720,19 @@ end
 @testset "Collocation – only controls of no collocation point are pinned" begin
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     # Nnodes = 1: forward Radau is implicit Euler, one collocation point per mesh.
     # Its mesh left ends (k ≥ 2) are the previous mesh's collocation point, so
     # only u at t = 0 is free; pinning every left end made u constant.
-    dim = Dimensions(N=21, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=20, Nnodes=1)
-    set = Settings(dim; s0=[1.0], umin=[-10, 0], umax=[10, 10],
-                   Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp)
+    dim = Dimensions(N=21, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=20, Nnodes=1)
+    set = (; x0=[1.0], u_min=[-10, 0], u_max=[10, 10],
+                   )
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data)
     ncons(m) = JuMP.num_constraints(m; count_variable_in_set_constraints=false)
     res = Dict{Symbol,Any}()
     for disc in (:gaussradau, :gaussradau_backward, :euler_implicit)
-        us = build_sooc(ocp, fun, JuMPBackend(; discretization=disc); problem_name="pin_test_ct_$disc")
+        us = build_sooc(data, fun, JuMPBackend(; discretization=disc); problem_name="pin_test_ct_$disc")
         solve!(us; print_iter=false)
         res[disc] = us
     end
@@ -838,18 +746,18 @@ end
 @testset "simulate! – fix_bounds projects the state" begin
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
-    # The cost pulls s to 0, so the mean sits on smin = 0.4 and the noise pushes about
+    # The cost pulls s to 0, so the mean sits on x_min = 0.4 and the noise pushes about
     # half of the samples below it: fix_bounds must keep the state (recorded, and as
     # integrated) inside the box, which clamping only the f/G argument did not.
-    par = (σ=1.0, T=1.0, η=1.0)
-    dim = Dimensions(N=51, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
-    set = Settings(dim; s0=[0.5], smin=[0.4], smax=[10.0], umin=[-10, 0], umax=[10, 10],
-                   Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp)
+    par = (; σ=1.0, T=1.0, η=1.0)
+    dim = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
+    set = (; x0=[0.5], x_min=[0.4], x_max=[10.0], u_min=[-10, 0], u_max=[10, 10],
+                   )
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data)
     bk  = JuMPBackend(; discretization=:trapz)
-    us  = build_sooc(ocp, fun, bk; problem_name="fixb_test_ct");  solve!(us; print_iter=false)
-    so  = build_soffc(ocp, fun, bk; problem_name="fixb_test_ct");  solve!(so; init=us.sol, print_iter=false)
+    us  = build_sooc(data, fun, bk; problem_name="fixb_test_ct");  solve!(us; print_iter=false)
+    so  = build_soffc(data, fun, bk; problem_name="fixb_test_ct");  solve!(so; init=us.sol, print_iter=false)
     for prob in (us, so)
         free = Traj(prob; n=40);  simulate!(free, prob)
         @test any(<(0.4 - 1e-3), free.xs[1, :, :])            # the bound is crossed without it
@@ -907,11 +815,11 @@ end
 
     # With inactive bounds, fix_bounds=false and fix_bounds=true must step on
     # the exact same grid and match bit-for-bit under the same RNG seed.
-    set_wide = Settings(dim; s0=[0.5], smin=[-100.0], smax=[100.0], umin=[-100, 0], umax=[100, 100],
-                        Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
-    ocp_w = Ocp(dim, par, set_wide)
-    fun_w = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp_w)
-    so_w  = build_soffc(ocp_w, fun_w, bk; problem_name="fixb_wide_ct")
+    set_wide = (; x0=[0.5], x_min=[-100.0], x_max=[100.0], u_min=[-100, 0], u_max=[100, 100],
+                        )
+    data_w = ProblemData(dim, par; set_wide...)
+    fun_w = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data_w)
+    so_w  = build_soffc(data_w, fun_w, bk; problem_name="fixb_wide_ct")
     solve!(so_w; init=us.sol, print_iter=false)
     tr_f = Traj(so_w; n=1)
     tr_t = Traj(so_w; n=1)
@@ -926,20 +834,20 @@ end
 #  23. Global cost rescaling (r)
 # ============================================================
 
-@testset "Global cost rescaling r" begin
+@testset "Global cost rescaling" begin
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
 
-    par  = (σ=1.0, T=1.0, η=1.0)
-    dim  = Dimensions(N=51, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
-    base = (s0=[0.5], umin=[-10, 0], umax=[10, 10], smin=[-10.0], smax=[10.0],
-            Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)), symb=(:T,))
+    par  = (; σ=1.0, T=1.0, η=1.0)
+    dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
+    base = (x0=[0.5], u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
+            symb=(:T,))
 
     function make_r(r_val)
-        set   = Settings(dim; base..., r=r_val)
-        ocp   = Ocp(dim, par, set)
-        fun   = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp)
-        sooc = build_sooc(ocp, fun, JuMPBackend(; discretization=:trapz); problem_name="r_test_ct")
+        set   = (; base..., cost_scale=r_val)
+        data   = ProblemData(dim, par; set...)
+        fun   = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data)
+        sooc = build_sooc(data, fun, JuMPBackend(; discretization=:trapz); problem_name="r_test_ct")
         solve!(sooc; print_iter=false)
         return sooc
     end
@@ -965,37 +873,36 @@ end
     # Test across all collocations and single-step schemes
     schemes = [:euler, :euler_implicit, :trapz, :gaussradau, :gausslegendre, :gaussradau_backward]
 
-    par = (σ=0.5, T=1.0, η=0.1)
-    dim = Dimensions(N=21, ns=2, nξ=0, nu=1, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=4)
+    par = (; σ=0.5, T=1.0, η=0.1)
+    dim = Dimensions(N=21, nx=2, nξ=0, nu=1, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=4)
 
-    function dyn2(s, u, t, ξ, xᵣ; ocp)
+    function dyn2(s, u, t, p)
         x1, x2 = s[1], s[2]
         f = [-x1 + u[1], -2.0*x2 + 0.1*x1^2]
         G = [0.1 0.0; 0.0 0.1]
         return f, G
     end
 
-    function cost2(s, u, t, ξ, xᵣ; ocp)
+    function cost2(s, u, t, p)
         ℓ = 0.5 * u[1]^2 + s[1]^2 + s[2]^2
         ϕ = s[1]^2 + 2.0*s[2]^2
         return ℓ, ϕ, 0.0, 0.0
     end
 
-    function out2(s, t, ξ; ocp)
+    function out2(s, t, p)
         return s, 0.1 * diagm(ones(2))
     end
 
-    set = Settings(dim;
-        s0=[0.5, -0.2], umin=[-5.0], umax=[5.0],
-        smin=[-10.0, -10.0], smax=[10.0, 10.0],
-        Q=diagm([1.0, 1.0]), Qf=diagm([2.0, 2.0]), R=[0.5;;],
-        P0=1e-3*diagm(ones(2)), T=1.0)
+    set = (;
+        x0=[0.5, -0.2], u_min=[-5.0], u_max=[5.0],
+        x_min=[-10.0, -10.0], x_max=[10.0, 10.0],
+        P0=1e-3*diagm(ones(2)))
 
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dyn2, cost2, out2, ocp)
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(dyn2, cost2, out2, data)
 
     for disc in schemes
-        soffc = build_soffc(ocp, fun, JuMPBackend(; discretization=disc);
+        soffc = build_soffc(data, fun, JuMPBackend(; discretization=disc);
                             problem_name="exact_lqg_$(disc)")
 
         # 1. build_iniguess with :ode_exact
@@ -1019,33 +926,33 @@ end
 @testset "SOOC control guess falls back to the continuous ODE" begin
     # The second trapezoidal step for x' = x² has no real solution on this grid.
     # The continuous solution x(t) = 1/(1-t) is finite over the full horizon.
-    dim = Dimensions(N=3, ns=1, nu=1, nw=1)
-    ocp = Ocp(dim, (;), Settings(dim; T=0.75, s0=[1.0]))
-    dyn(s, u, t, ξ, xr; ocp) = ([s[1]^2], [0.1;;])
-    cost(s, u, t, ξ, xr; ocp) = (s[1]^2 + u[1]^2, s[1]^2)
-    sooc = build_sooc(ocp, build_funcs(dyn, cost, ocp), JuMPBackend(discretization=:trapz))
+    dim = Dimensions(N=3, nx=1, nu=1, nw=1)
+    data = ProblemData(dim, (;); T=0.75, x0=[1.0])
+    dyn(s, u, t, p) = ([s[1]^2], [0.1;;])
+    cost(s, u, t, p) = (s[1]^2 + u[1]^2, s[1]^2)
+    sooc = build_sooc(data, build_funcs(dyn, cost, data), JuMPBackend(discretization=:trapz))
     @test_logs (:warn, r"Scheme-exact mean integration diverged for trapz") match_mode=:any build_iniguess(sooc, 0.0)
     @test sooc.ini.x[1, :] ≈ 1 ./ (1 .- sooc.ini.t) rtol=1e-5
 end
 
 @testset "Initial Guess Bounds Clamping and Rodas5P / ode_exact parity" begin
-    par = (T=1.0,)
-    dim = Dimensions(N=21, ns=2, nξ=0, nu=1, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=4)
+    par = (; T=1.0)
+    dim = (; N=21, nx=2, nu=1, ny=2, nw=2, Nmeshes=5, Nnodes=4)
 
-    function dyn(s, u, t, ξ, xᵣ; ocp)
+    function dyn(s, u, t, p)
         # Drift moves state rapidly positive
         f = [s[1] + 10.0 * u[1], s[2] + 5.0 * u[1]]
         G = [0.2 0.0; 0.0 0.2]
         return f, G
     end
 
-    function cost(s, u, t, ξ, xᵣ; ocp)
+    function cost(s, u, t, p)
         ℓ = 0.5 * u[1]^2 + s[1]^2 + s[2]^2
         ϕ = s[1]^2 + s[2]^2
         return ℓ, ϕ, 0.0, 0.0
     end
 
-    function out(s, t, ξ; ocp)
+    function out(s, t, p)
         return s, 0.1 * diagm(ones(2))
     end
 
@@ -1057,19 +964,16 @@ end
     cmin_b = [-0.05, -0.05, -0.05]
     cmax_b = [0.05, 0.05, 0.05]
 
-    set = Settings(dim;
-        s0=[0.0, 0.0], umin=umin_b, umax=umax_b,
-        smin=smin_b, smax=smax_b,
-        cmin=cmin_b, cmax=cmax_b,
-        Q=diagm([1.0, 1.0]), Qf=diagm([1.0, 1.0]), R=[1.0;;],
-        P0=1e-3 * diagm(ones(2)), T=1.0)
+    set = (;
+        x0=[0.0, 0.0], u_min=umin_b, u_max=umax_b,
+        x_min=smin_b, x_max=smax_b,
+        P0=1e-3 * diagm(ones(2)))
 
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dyn, cost, out, ocp)
+    prob = build_problem(; dim, par, set..., dynamics=dyn, costs=cost, outputs=out)
 
     # Test both :ode (Rodas5P) and :ode_exact paths
     for m in (:ode, :ode_exact)
-        sooc = build_sooc(ocp, fun, JuMPBackend(; discretization=:trapz))
+        sooc = build_sooc(prob; P_min=CT.vech2symm(cmin_b), P_max=CT.vech2symm(cmax_b))
         # Provide control far outside bounds
         build_iniguess(sooc, [100.0]; method=m)
 
@@ -1093,7 +997,8 @@ end
         end
 
         # 4. SOFFC build_iniguess
-        soffc = build_soffc(ocp, fun, JuMPBackend(; discretization=:trapz))
+        soffc = build_soffc(prob; P_min=CT.vech2symm(cmin_b), P_max=CT.vech2symm(cmax_b),
+            S_min=CT.vech2symm(cmin_b), S_max=CT.vech2symm(cmax_b))
         build_iniguess(soffc, [100.0]; method=m)
 
         for j in 1:size(soffc.ini.p, 2)
@@ -1110,26 +1015,25 @@ end
 # ============================================================
 
 @testset "Chance bounds and iniguess pipeline" begin
-    dim = Dimensions(N=11, ns=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    dim = Dimensions(N=11, nx=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
     par = (;)
-    set = Settings(dim;
-        s0=[0.0, 0.0], umin=[-1.0], umax=[1.0],
-        smin=[-5.0, -5.0], smax=[5.0, 5.0],
-        Q=diagm([1.0, 1.0]), Qf=diagm([1.0, 1.0]), R=[1.0;;],
+    set = (;
+        x0=[0.0, 0.0], u_min=[-1.0], u_max=[1.0],
+        x_min=[-5.0, -5.0], x_max=[5.0, 5.0],
         P0=1e-3 * diagm(ones(2)), T=1.0)
 
-    dyn(s, u, t, ξ, xr; ocp) = ([s[2]; u[1]], [0.0; 0.1;;])
-    cost(s, u, t, ξ, xr; ocp) = (u[1]^2 + s[1]^2, s[1]^2, 0.0, 0.0)
-    out(s, t, ξ; ocp) = ([s[1]], [0.05;;])
+    dyn(s, u, t, p) = ([s[2]; u[1]], [0.0; 0.1;;])
+    cost(s, u, t, p) = (u[1]^2 + s[1]^2, s[1]^2, 0.0, 0.0)
+    out(s, t, p) = ([s[1]], [0.05;;])
 
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(dyn, cost, out, ocp)
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(dyn, cost, out, data)
 
     # 1. From the backend (JuMPBackend(; chance_bounds))
-    soffc1 = build_soffc(ocp, fun, JuMPBackend(; chance_bounds=true))
+    soffc1 = build_soffc(data, fun, JuMPBackend(; chance_bounds=true))
     @test soffc1.chance_bounds == true
 
-    soffc2 = build_soffc(ocp, fun, JuMPBackend(; chance_bounds=:state))
+    soffc2 = build_soffc(data, fun, JuMPBackend(; chance_bounds=:state))
     @test soffc2.chance_bounds == :state
 
     soffc2.chance_bounds = false
@@ -1151,14 +1055,14 @@ end
 end
 
 @testset "is_solved and uncomputed Σ" begin
-    par = (σ=1.0, T=1.0, η=1.0)
-    dim = Dimensions(N=21, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
-    set = Settings(dim; s0=[0.5], umin=[-10, 0], umax=[10, 10], smin=[-10.0], smax=[10.0],
-                   Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)))
-    ocp = Ocp(dim, par, set)
-    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, ocp)
+    par = (; σ=1.0, T=1.0, η=1.0)
+    dim = Dimensions(N=21, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
+    set = (; x0=[0.5], u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
+                   )
+    data = ProblemData(dim, par; set...)
+    fun = build_funcs(_bc_dynamics, _bc_costs, _bc_outputs, data)
     b   = JuMPBackend(; discretization=:trapz)
-    det = build_det(ocp, fun, b);  soffc = build_soffc(ocp, fun, b)
+    det = build_det(data, fun, b);  soffc = build_soffc(data, fun, b)
     @test !is_solved(det) && !is_solved(soffc)            # before the first solve!
     solve!(det; init=0.0, print_iter=false)
     @test is_solved(det)
@@ -1173,16 +1077,16 @@ end
     # ϕ = s² + s⁴ around a mean at 0: the NLP sees Qf(0) = 1 (the s⁴ curvature vanishes
     # there). The default estimate must match the NLP cost; the original cost adds
     # exactly E[s_N⁴] on the same sampled paths (the running cost u² is quadratic, ū = 0).
-    par = (σ=0.5, η=0.1, T=1.0)
-    dim = Dimensions(N=101, ns=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
-    set = Settings(dim; s0=[0.0], smin=[-10.0], smax=[10.0], P0=fill(0.04, 1, 1), Q=zeros(1, 1), Qf=ones(1, 1), R=ones(1, 1))
-    ocp = Ocp(dim, par, set)
-    q_dyn(s, u, t, ::Any, ::Any; ocp) = ([u[1]], (G = zeros(typeof(t), 1, 1); G[1, 1] = ocp.par.σ; G))
-    q_costs(s, u, ::Any, ξ, ::Any; ocp) = (u[1]^2, s[1]^2 + s[1]^4)
-    q_outs(s, ::Any, ::Any; ocp) = ([s[1]], (H = zeros(eltype(s), 1, 1); H[1, 1] = ocp.par.η; H))
-    fun = build_funcs(q_dyn, q_costs, q_outs, ocp)
-    det = build_det(ocp, fun, JuMPBackend(; discretization=:trapz));  solve!(det; init=0.0, print_iter=false)
-    so  = build_soffc(ocp, fun, JuMPBackend(; discretization=:trapz)); solve!(so; init=det.sol, print_iter=false)
+    par = (; σ=0.5, η=0.1, T=1.0)
+    dim = Dimensions(N=101, nx=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    set = (; x0=[0.0], x_min=[-10.0], x_max=[10.0], P0=fill(0.04, 1, 1), )
+    data = ProblemData(dim, par; set...)
+    q_dyn(s, u, t, p) = ([u[1]], (G = zeros(typeof(t), 1, 1); G[1, 1] = p.σ; G))
+    q_costs(s, u, ::Any, p) = (u[1]^2, s[1]^2 + s[1]^4)
+    q_outs(s, t, p) = ([s[1]], (H = zeros(eltype(s), 1, 1); H[1, 1] = p.η; H))
+    fun = build_funcs(q_dyn, q_costs, q_outs, data)
+    det = build_det(data, fun, JuMPBackend(; discretization=:trapz));  solve!(det; init=0.0, print_iter=false)
+    so  = build_soffc(data, fun, JuMPBackend(; discretization=:trapz)); solve!(so; init=det.sol, print_iter=false)
     @test is_solved(so)
     Random.seed!(7); t1 = Traj(so; n=4000); c_def, cost_std = simulate!(t1, so)
     Random.seed!(7); t2 = Traj(so; n=4000); c_true, _ = simulate!(t2, so; cost_approx=false)

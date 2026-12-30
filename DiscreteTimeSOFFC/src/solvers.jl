@@ -39,7 +39,7 @@ option go, verbatim, in the backend's `kwargs` (applied last, so they win).
 # Backend
 
 The optional positional `backend` defaults to `x.backend`, i.e. the backend given
-to `build_*(ocp, fun, backend)` (default `JuMPBackend()`); passing one replaces
+to `build_*(prob, backend)` (default `JuMPBackend()`); passing one replaces
 `x.backend`, e.g. `solve!(soffc, JuMPBackend(soffc.backend; optim=:madnlp))`. A change of
 `optim`/`linear_solver`/`kwargs` (or of the options below) re-attaches the
 optimizer without rebuilding the model; a change of `helper_path` or
@@ -49,7 +49,7 @@ optimizer without rebuilding the model; a change of `helper_path` or
 
 | Keyword | Default | Description |
 |---------|---------|-------------|
-| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `umin`/`umax` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
+| `init` | `nothing` | Starting point of this solve: `nothing` = the current guess `x.ini` as it is, or on a first solve the default control guess (random within `u_min`/`u_max` when both are finite, else `0`; for a `Soffc`, completed by an LQG solve); `:file` = the saved solution of this problem (`iniguess/*.jld2`, see `save_inifile`; for a `Soffc`, else its SOOC/Det file completed by an LQG solve); a previous solution (`deter.sol`, `sooc.sol`, `soffc.sol`) or a control guess (scalar, `(u0, uf)`, vector, matrix), as `build_iniguess(x, init)` (for a `Soffc`, completed by an LQG solve). Ignored by `iterative = true` once `x` has a solution |
 | `tol` | `1e-6` | Solver convergence tolerance |
 | `max_iter` | `500` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
@@ -98,10 +98,13 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     kwargs...)
     isnothing(λ) || 0 <= λ <= 1 || throw(ArgumentError("λ must be in [0, 1], got $λ."))
     opts = SolveOptions(; kwargs...)
-    chance_bounds = _chance_bounds(backend)
+    bilevel = !isnothing(λ) || bilevel_approx
+    bilevel && !isempty(soffc.matrix_bounds) && throw(ArgumentError(
+        "Matrix bounds require the complete SOFFC formulation. Remove λ and bilevel_approx or omit the bounds."))
+    chance_bounds = _covariance_mode(soffc.matrix_bounds, _chance_bounds(backend))
     # The SOOC layer of the bi-level approximation has no closed-loop
     # covariance to tighten its bounds with: it would silently use the plain bounds.
-    (!isnothing(λ) || bilevel_approx) && _chance_any(chance_bounds) &&
+    bilevel && _chance_any(chance_bounds) &&
         throw(ArgumentError("solve!(::Soffc): chance_bounds = $(repr(chance_bounds)) is not supported by the " *
                             "bi-level approximation (λ / bilevel_approx); solve the complete SOFFC problem, " *
                             "or use a backend with chance_bounds = false."))
@@ -121,36 +124,39 @@ end
 # Backend and starting point of a solve: record the backend, then apply `init`
 # (unless `iterative` restarts from an existing solution). A problem without a
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
-function _prepare!(prob, backend::AbstractBackend, init, opts::SolveOptions)
-    prob.solved = false   # until this solve! converges (see is_solved)
-    prob.backend = backend
-    if opts.iterative && !isnan(prob.cost)
+function _prepare!(formulation, backend::AbstractBackend, init, opts::SolveOptions)
+    if get(formulation.mod.ext, :revision, formulation.data.revision) != formulation.data.revision
+        reset_model!(formulation)
+    end
+    formulation.solved = false   # until this solve! converges (see is_solved)
+    formulation.backend = backend
+    if opts.iterative && !isnan(formulation.cost)
         init === nothing ||
             @info "iterative = true: starting from the previous solution (init = $(init isa Symbol ? repr(init) : nameof(typeof(init))) ignored)."
     elseif init === :file
-        update_iniguess(prob)
+        update_iniguess(formulation)
     elseif init isa Symbol
         error("solve!: unknown init = $(repr(init)) (expected nothing, :file, a solution or a control guess).")
     elseif init !== nothing
-        build_iniguess(prob, init)
+        build_iniguess(formulation, init)
     end
-    _has_iniguess(prob) || build_iniguess(prob, _default_uguess(prob.ocp))
+    _has_iniguess(formulation) || build_iniguess(formulation, _default_uguess(formulation.data))
     return nothing
 end
 
 # `iterative = true` restarts from the previous solution. When the model has to be
 # rebuilt (a structural option changed), that solution — not
-# the older `prob.ini` — is the guess the new model is built from.
-function _guess_from_solution!(prob, opts::SolveOptions)
-    opts.iterative && !isnan(prob.cost) && build_iniguess(prob, prob.sol)
+# the older `formulation.ini` — is the guess the new model is built from.
+function _guess_from_solution!(formulation, opts::SolveOptions)
+    opts.iterative && !isnan(formulation.cost) && build_iniguess(formulation, formulation.sol)
     return nothing
 end
 
 # Record whether the solve converged (see `is_solved`). With print_iter = false the
 # solver prints nothing: also report an unsuccessful solve.
-function _record_status!(prob, model::JuMP.Model, opts::SolveOptions, name::AbstractString)
-    prob.solved = JuMP.is_solved_and_feasible(model)
-    opts.print_iter || prob.solved ||
+function _record_status!(formulation, model::JuMP.Model, opts::SolveOptions, name::AbstractString)
+    formulation.solved = JuMP.is_solved_and_feasible(model)
+    opts.print_iter || formulation.solved ||
         @warn "$name: the solver stopped with $(JuMP.termination_status(model)) " *
               "(primal status $(JuMP.primal_status(model))); the stored solution is its last iterate."
     return nothing
@@ -175,10 +181,10 @@ solve!(soffc; init=deter.sol)
 is_solved(soffc) || error("SOFFC did not converge")
 ```
 """
-is_solved(prob::Union{Det,Sooc,Soffc}) = prob.solved
+is_solved(formulation::Union{Det,Sooc,Soffc}) = formulation.solved
 
-# Whether `prob` has an initial guess (none from build_* until the first solve!)
-_has_iniguess(prob) = prob.ini !== nothing
+# Whether `formulation` has an initial guess (none from build_* until the first solve!)
+_has_iniguess(formulation) = formulation.ini !== nothing
 
 # Warm start from the previous solution of the model (all variables but the parameters)
 function _start_from_previous!(model)
@@ -190,14 +196,14 @@ function _start_from_previous!(model)
 end
 
 # Σℓ + ϕ along a mean trajectory
-function _mean_cost(ocp, fun, x, u, ts)
-    (; N) = ocp.dim
-    (; ref) = ocp.set
-    T = ocp.T
+function _mean_cost(data, fun, sol)
+    (; N) = data.dim
+    (; x, u, T) = sol
+    ts = sol.t
     dt = T / (N - 1)
-    par = get_par_array(ocp.par)
-    cost = sum(fun.ℓ_fun(x[:, i], u[:, i], ts[i], _xr(fun, ref, x[:, i], ts[i], T), dt, par) for i in 1:N-1)
-    return cost + fun.ϕ_fun(x[:, end], ts[end], _xr(fun, ref, x[:, end], ts[end], T), par)
+    par = _trajectory_parameters(data.par, T)
+    cost = sum(fun.ℓ_fun(x[:, i], u[:, i], ts[i], x[:, i], dt, par) for i in 1:N-1)
+    return cost + fun.ϕ_fun(x[:, end], ts[end], x[:, end], par)
 end
 
 #--------------------------------------------
@@ -228,7 +234,7 @@ function _solve_det!(det::Det, b::JuMPBackend, opts::SolveOptions)
     if JuMP.is_solved_and_feasible(model) && opts.save_inifile
         saveload(get_filename(det); xopt, uopt, tsopt)
     end
-    det.sol = DetSolution(xopt, uopt, tsopt, det.ocp.T)
+    det.sol = DetSolution(xopt, uopt, tsopt, det.data.T)
     compute_cost!(det)
     return nothing
 end
@@ -241,7 +247,7 @@ function _update_det_model!(det::Det, opts::SolveOptions)
         JuMP.set_start_value.(model[:x], det.ini.x)
         JuMP.set_start_value.(model[:u], det.ini.u)
     end
-    JuMP.set_parameter_value.(model[:params], get_par_array(det.ocp.par))
+    JuMP.set_parameter_value.(model[:params], get_par_array(det.data.par))
     return nothing
 end
 
@@ -251,7 +257,7 @@ end
 `deter.cost = Σℓ + ϕ` along `deter.sol`.
 """
 function compute_cost!(det::Det)
-    det.cost = _mean_cost(det.ocp, det.fun, det.sol.x, det.sol.u, det.sol.t)
+    det.cost = _mean_cost(det.data, det.fun, det.sol)
     return nothing
 end
 
@@ -291,7 +297,7 @@ function _solve_sooc!(sooc::Sooc, b::JuMPBackend, opts::SolveOptions; chol::Bool
         saveload(get_filename(sooc); xopt, uopt, tsopt, popt)
     end
 
-    sooc.sol = SoocSolution(xopt, uopt, popt, tsopt, sooc.ocp.T)
+    sooc.sol = SoocSolution(xopt, uopt, popt, tsopt, sooc.data.T)
     compute_cost!(sooc)
     return nothing
 end
@@ -304,12 +310,12 @@ function _update_sooc_model!(sooc, opts::SolveOptions; chol)
         ini, fun = sooc.ini, sooc.fun
         JuMP.set_start_value.(model[:x], ini.x)
         JuMP.set_start_value.(model[:p],
-            (chol ? psd_to_chol(ini.p, sooc.ocp.par.ϵmin) : ini.p) ./ sooc.scale_p)
+            (chol ? psd_to_chol(ini.p, sooc.data.par.ϵmin) : ini.p) ./ sooc.scale_p)
         JuMP.set_start_value.(model[:u], ini.u)
         JuMP.set_start_value.(model[:a], sooc.helper_path == :tracing ? ini.a[fun.idxA_var, :] : ini.a)
         JuMP.set_start_value.(model[:g], sooc.helper_path == :tracing ? ini.g[fun.idxG_var, :] : ini.g)
     end
-    JuMP.set_parameter_value.(model[:params], get_par_array(sooc.ocp.par))
+    JuMP.set_parameter_value.(model[:params], get_par_array(sooc.data.par))
     return nothing
 end
 
@@ -320,21 +326,20 @@ end
 `sooc.sol` (whatever the weight `βsooc` of the optimised objective).
 """
 function compute_cost!(sooc::Sooc)
-    (; ocp, sol, fun) = sooc
-    (; ref) = ocp.set
-    (; N, nx) = ocp.dim
+    (; data, sol, fun) = sooc
+    (; N, nx) = data.dim
     (; Q_fun, Qf_fun, i_nnzQ, i_nnzQf) = fun
-    T = ocp.T
+    T = sol.T
     dt = T / (N - 1)
-    par = get_par_array(ocp.par)
+    par = _trajectory_parameters(data.par, T)
     x, u, ts = sol.x, sol.u, sol.t
 
-    cost = _mean_cost(ocp, fun, x, u, ts)
+    cost = _mean_cost(data, fun, sol)
     for i in 1:N-1
-        Q = vec2symm(Q_fun(x[:, i], u[:, i], ts[i], _xr(fun, ref, x[:, i], ts[i], T), dt, par), nx, i_nnzQ)
+        Q = vec2symm(Q_fun(x[:, i], u[:, i], ts[i], x[:, i], dt, par), nx, i_nnzQ)
         cost += tr(Q * vech2symm(sol.p[:, i]))
     end
-    Qf = vec2symm(Qf_fun(x[:, end], ts[end], _xr(fun, ref, x[:, end], ts[end], T), par), nx, i_nnzQf)
+    Qf = vec2symm(Qf_fun(x[:, end], ts[end], x[:, end], par), nx, i_nnzQf)
     sooc.cost = cost + tr(Qf * vech2symm(sol.p[:, end]))
     return nothing
 end
@@ -480,20 +485,28 @@ end
 #---------- SOFFC: bi-level approximation ---
 #--------------------------------------------
 
-# Open-loop problem of the bi-level approximation. It has its own Ocp (same
-# dimensions and settings, parameters synchronised with soffc.ocp at each solve)
-# so that the weights βsooc/βlqg never leak into soffc.ocp. Created on the first
+# Open-loop problem of the bi-level approximation. It has its own ProblemData (same
+# dimensions and settings, parameters synchronised with soffc.data at each solve)
+# so that the weights βsooc/βlqg never leak into soffc.data. Created on the first
 # bi-level solve, with the current SOFFC guess as its (open-loop) guess.
 function _bilevel_sooc!(soffc::Soffc)
     if soffc.sooc === nothing
-        (; dim, par, set) = soffc.ocp
+        (; dim) = soffc.data
         TY = eltype(soffc.sol.x)
-        soffc.sooc = Sooc{TY}(soffc.problem_name, Ocp(dim, par, set), soffc.fun,
-            JuMP.Model(), nothing, SoocSolution(dim; T=soffc.ocp.T), TY(NaN), false,
-            soffc.backend, false, soffc.helper_path, false, ones(TY, dim.nc))
+        soffc.sooc = Sooc{TY}(soffc.problem_name, deepcopy(soffc.data), soffc.fun,
+            JuMP.Model(), nothing, SoocSolution(dim; T=soffc.data.T), TY(NaN), false,
+            soffc.backend, false, soffc.helper_path, false, ones(TY, dim.nc), (;))
         _sync_bilevel_guess!(soffc)
     end
-    return soffc.sooc
+    # Bi-level solves can leave the outer JuMP model empty. Check the inner
+    # model independently and refresh its inputs before constructing a guess.
+    inner, outer = soffc.sooc, soffc.data
+    inner.data.revision == outer.revision || reset_model!(inner)
+    inner.data.bounds = outer.bounds
+    inner.data.par = outer.par
+    inner.data.T_min, inner.data.T_max = outer.T_min, outer.T_max
+    inner.data.revision = outer.revision
+    return inner
 end
 
 # Open-loop guess of the bi-level SOOC from the current SOFFC guess
@@ -509,7 +522,7 @@ function _solve_soffc_lambda!(soffc, b, opts, λ; chol, fix_λ, sync_guess::Bool
 
     βsooc = 1.0 - λ
     βlqg = fix_λ ? 1.0 : λ
-    sooc.ocp.par = update_par(soffc.ocp.par; βsooc, βlqg)
+    sooc.data.par = update_par(soffc.data.par; βsooc, βlqg)
 
     # The λ-weighted open-loop solve is not a SOOC solution of the problem: it is
     # never written to the SOOC warm-start file, whatever `save_inifile` says.
@@ -519,7 +532,7 @@ function _solve_soffc_lambda!(soffc, b, opts, λ; chol, fix_λ, sync_guess::Bool
     soffc.lqg = build_lqg(sooc)          # delay-augmented when par.δ > 0
     solve!(soffc.lqg)                     # no chance_bounds on this path (rejected by solve!)
 
-    cost = _mean_cost(sooc.ocp, sooc.fun, sooc.sol.x, sooc.sol.u, sooc.sol.t) + soffc.lqg.cost
+    cost = _mean_cost(sooc.data, sooc.fun, sooc.sol) + soffc.lqg.cost
     isfinite(cost) || error("Non-finite bi-level cost at λ=$λ.")
     _store_bilevel_solution!(soffc, sooc, cost, λ)
     @info "Solved with βsooc=$(βsooc), βlqg=$(βlqg). Total cost for λ=$λ: $cost"
@@ -555,7 +568,7 @@ end
 # soffc.sol/cost/λ from the bi-level solution; with delays the LQG is augmented
 # and p, s hold its current-state block (σ = nothing: no chance_bounds here).
 function _store_bilevel_solution!(soffc, sooc, cost, λ)
-    nx = soffc.ocp.dim.nx
+    nx = soffc.data.dim.nx
     lqg = soffc.lqg
     blk(M) = M[1:nx, 1:nx]
     popt = mat_to_vech(blk.(lqg.P⁻))
@@ -573,7 +586,7 @@ end
 #--------------------------------------------
 
 function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscale)
-    _check_no_delay(soffc.ocp.par)
+    _check_no_delay(soffc.data.par)
     helper_path = _effective_helper_path(b, soffc.fun)
 
     # chol, chance_bounds, helper_path and autoscale are baked into the model's
@@ -603,7 +616,7 @@ end
 
 function _update_soffc_model!(soffc, opts::SolveOptions; chol)
     model = soffc.mod
-    ϵmin = soffc.ocp.par.ϵmin
+    ϵmin = soffc.data.par.ϵmin
     chance_bounds = soffc.chance_bounds
 
     if opts.iterative
@@ -623,16 +636,16 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         # Divide by the scale frozen at the last build
         JuMP.set_start_value.(model[:s], (chol ? psd_to_chol(ini.s, ϵmin) : ini.s) ./ soffc.scale_s)
         JuMP.set_start_value.(model[:p], (chol ? psd_to_chol(ini.p, ϵmin) : ini.p) ./ soffc.scale_p)
-        _chance_any(chance_bounds) && JuMP.set_start_value.(model[:σ],
+        _chance_any(chance_bounds) && !isnothing(ini.σ) && JuMP.set_start_value.(model[:σ],
             (chol ? psd_to_chol(_σ_start(ini.σ), ϵmin) : _σ_start(ini.σ)) ./ soffc.scale_p)
     end
 
-    JuMP.set_parameter_value.(model[:params], get_par_array(soffc.ocp.par))
+    JuMP.set_parameter_value.(model[:params], get_par_array(soffc.data.par))
     return nothing
 end
 
 function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
-    N = soffc.ocp.dim.N
+    N = soffc.data.dim.N
     chance_bounds = soffc.chance_bounds
 
     xopt = Array(JuMP.value.(model[:x]))
@@ -661,14 +674,11 @@ function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
             Kopt, Lopt, sopt, popt, σopt=σsave, isSoffc=true)
     end
 
-    soffc.sol = SoffcSolution(xopt, uopt, popt, sopt, σopt, tsopt, soffc.ocp.T)
+    soffc.sol = SoffcSolution(xopt, uopt, popt, sopt, σopt, tsopt, soffc.data.T)
 
     # The complete model's LQG quantities (delay-free, sized nx)
-    soffc.lqg = build_lqg(soffc.ocp, soffc.fun, xopt, uopt, tsopt; δ=0.0)
+    soffc.lqg = build_lqg(soffc.data, soffc.fun, xopt, uopt, tsopt; δ=0.0)
     for i in 1:N
-        soffc.lqg.A[i] .= Array(JuMP.value.(model[:A][i]))
-        soffc.lqg.B[i] .= Array(JuMP.value.(model[:B][i]))
-        soffc.lqg.G[i] .= Array(JuMP.value.(model[:G][i]))
         soffc.lqg.L[i] .= Array(JuMP.value.(model[:L][:, :, i]))
         soffc.lqg.K[i] .= Array(JuMP.value.(model[:K][:, :, i]))
         soffc.lqg.S[i] .= Array(JuMP.value.(model[:S][i]))

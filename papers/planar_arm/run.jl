@@ -13,49 +13,38 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
+using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 
 # Set path to store the results (iniguess & figures)
 set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
-# Build compiled user-defined functions
-#backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing) # Slower backend
+include("params.jl")
+include("dynamics.jl")
+include("costs.jl")
+include("outputs.jl")
+include("settings.jl")
+include("figures.jl")
 
-using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
-backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
+backend = ExaBackend(linear_solver=:sweeps)
+# backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
-#--------------------------
-# User-defined parameters 
-#--------------------------
-
-problem_name = "planar_arm"
-
-include("dynamics.jl") # Define the dynamics, f and G
-include("outputs.jl") # Define the outputs, g and H
-include("costs.jl") # Define the costs, integral and terminal
-include("params.jl") # Define the tunable (scalar) parameters
-include("settings.jl") # Define the overall settings
-include("figures.jl") # Define functions to plot the results
-
-# Define the dimensions of the optimal control problem SOFFC
-dim = Dimensions(N=376, ns=18, nu=6, ny=2, nw=8)
-
-# Create the parameters
+# x = [q (2), q̇ (2), activations (6), excitations (6), delayed angles (2)]
+dim = (; N=376, nx=18, nu=6, ny=2, nw=8)
 par = build_params()
-
-# Define the settings 
 set = build_settings(dim, par)
 
-# general struct for optimal control problem
-ocp = Ocp(dim, par, set)
-
-fun = build_funcs(dynamics, costs, outputs, ocp)
+prob = build_problem(;
+    problem_name="planar_arm",
+    dim, par, dynamics, costs, outputs,
+    set...,
+)
 
 # Deterministic solution + LQG completion as initial guess
-#det = build_det(ocp, fun, backend; problem_name) # build deterministic problem
-#@time solve!(det; init=0.0) # solve deterministic problem with u=0.0 as initial guess
+#deter = build_det(prob, backend) # build deterministic problem
+#@time solve!(deter; init=0.0) # solve deterministic problem with u=0.0 as initial guess
 
-soffc = build_soffc(ocp, fun, backend; problem_name)
+soffc = build_soffc(prob, backend)
 
 soffc_opts = (;   # solve! options (see solve!)
     save_inifile=false,
@@ -70,7 +59,7 @@ results = []
 list_Apert = [0.0, 300.0] # NF or DF magnitude
 list_eta = [deg2rad(0.05), deg2rad(5.0)] # Observation noise magnitude
 
-init = :file # det.sol
+init = :file # deter.sol
 
 for eta in list_eta
 
@@ -85,7 +74,7 @@ for eta in list_eta
 
     set_par!(soffc; η=eta)
     path = @__DIR__
-    η = shorten(soffc.ocp.par.η)
+    η = shorten(prob.par.η)
 
     for Apert in list_Apert
 
@@ -99,10 +88,10 @@ for eta in list_eta
         @time solve!(soffc; soffc_opts..., init=init)
         is_solved(soffc) || error("Planar arm: SOFFC did not converge for Apert = $Apert, η = $eta.")
 
-        (; ns, nx, nc, nu, nw, nξ, N) = soffc.ocp.dim
+        (; nu, N) = prob.dim
 
         (; k0, k, b0, b, r1, r2, r3, r4, r5, r6, a1, a2, a3, a4, a5, a6, a7, a8,
-            lml01, lml02, lml03, lml04, lml05, lml06) = soffc.ocp.par
+            lml01, lml02, lml03, lml04, lml05, lml06) = prob.par
 
         # s = q₁, q₂, q̇₁, q̇₂, a₁, a₂, a₃, a₄, a₅, a₆, e₁, e₂, e₃, e₄, e₅, e₆, zq₁, zq₂
         aopt = soffc.sol.x[5:10, :]
@@ -115,7 +104,7 @@ for eta in list_eta
         Bu = [b0 * ones(nu) + diagm(b * ones(nu)) * aopt[:, j] for j = 1:(N-1)]
         jointstiffness = [A' * diagm(Ku[j]) * A for j = 1:(N-1)]
 
-        (; l₁, l₂) = soffc.ocp.par
+        (; l₁, l₂) = prob.par
         J(q₁, q₂) = [-l₂*sin(q₁ + q₂)-l₁*sin(q₁) -l₂*sin(q₁ + q₂); l₂*cos(q₁ + q₂)+l₁*cos(q₁) l₂*cos(q₁ + q₂)]
 
         q₁opt, q₂opt = soffc.sol.x[1, :], soffc.sol.x[2, :]
@@ -181,4 +170,4 @@ for eta in list_eta
 end
 
 plot_evolution()
-plot_trajectories(par, dim, results)
+plot_trajectories(prob.par, prob.dim, results)

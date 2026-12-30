@@ -5,22 +5,24 @@ backend = JuMPBackend(optim=:madnlp, helper_path=:tracing)
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = (mp=0.01,   # pole mass [kg]
-    mc=1.0,    # cart mass [kg]
-    l=0.5,    # pole half-length [m]
-    g=9.81,   # gravity [m/s²]
-    σ=0.01,  # motor-noise amplitude
-    η=0.01)   # observation-noise amplitude
+par = (;
+    mp = 0.01,  # pole mass [kg]
+    mc = 1.0,   # cart mass [kg]
+    l  = 0.5,   # pole half-length [m]
+    g  = 9.81,  # gravity [m/s²]
+    σ  = 0.01,  # motor-noise amplitude
+    η  = 0.01,  # observation-noise amplitude
+)
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
-# State:   s = [q, θ, q̇, θ̇]   (ns = 4)
+# State:   x = [q, θ, q̇, θ̇]   (nx = 4)
 # Control: u = [F]            (nu = 1)
 # Output:  y = [q, θ]         (ny = 2)
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
-    q, θ, q̇, θ̇ = s
+function dynamics(x, u, t, p)
+    (; mp, mc, l, g, σ) = p
+    q, θ, q̇, θ̇ = x
     D = mc + mp * sin(θ)^2
     q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
     θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
@@ -29,32 +31,24 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
     return f, G
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = s
-    ℓ = u' * R * u + (x - xᵣ)' * Q * (x - xᵣ)
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
-dim = Dimensions(N=101, ns=4, nu=1, nw=2)
+dim = (; N=101, nx=4, nu=1, nw=2)
 
-set = Settings(dim;
-    umin=[-50.0], umax=[50.0],
-    smin=[-10.0, -2π, -50.0, -50.0],
-    smax=[10.0, 2π, 50.0, 50.0],
-    Q=diagm([0.0, 6.0, 0.3, 0.3]),
-    Qf=diagm([0.0, 6.0, 0.3, 0.3]),
-    R=[0.5;;],
-    s0=zeros(4), P0=1e-4 * eye(4),    # initial state covariance 
+prob = build_problem(;
+    problem_name, dim, par, dynamics, costs,
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0],
+    x_max=[10.0, 2π, 50.0, 50.0],
+    x0=zeros(4), P0=1e-4 * eye(4),    # initial state covariance
     T=3.0,
-    ref=(t, tf) -> [0.0, π, 0.0, 0.0])   # target: upright pole at rest
+)
 
-ocp = Ocp(dim, par, set)
-fun = build_funcs(dynamics, costs, ocp)
-
-sooc = build_sooc(ocp, fun, backend; problem_name)
+sooc = build_sooc(prob, backend)
 
 solve!(sooc; init=0.5)
 

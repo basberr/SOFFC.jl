@@ -1,20 +1,21 @@
 # From the repository root, julia --project=. ContinuousTimeSOFFC/test/test_exa_reduced.jl
 module ExaReducedTests
 using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 import Serialization
 const CT = ContinuousTimeSOFFC
 const CTE = ContinuousTimeSOFFCExa
 const ext = Base.get_extension(CT, :ContinuousTimeSOFFCExaExt)
 
-drift(s,u,t,ξ,xr;ocp) = ([u[1]-0.2s[1]], fill(0.1+0.02u[1],1,1))
-cost(s,u,t,ξ,xr;ocp) = (5*(s[1]-xr[1])^2 + 0.5u[1]^2 + 1, 50*(s[1]-1)^2)
-sensor(s,t,ξ;ocp) = ([s[1]], fill(ocp.par.η + 0.01s[1],1,1))
+drift(s,u,t, p) = ([u[1]-0.2s[1]], fill(0.1+0.02u[1],1,1))
+cost(s,u,t, p) = (5*(s[1]-t/p.T)^2 + 0.5u[1]^2 + 1, 50*(s[1]-1)^2)
+sensor(s,t, p) = ([s[1]], fill(p.η + 0.01s[1],1,1))
 function setup(;free=false, r=1.0, costs=cost)
-    d = Dimensions(N=21,ns=1,nu=1,nw=1,ny=1,nn=1)
-    bounds = free ? (;Tmin=0.5,Tmax=4.0) : (;)
-    settings = Settings(d; umin=[-10.], umax=[10.], s0=[0.], P0=fill(0.01,1,1),
-        T=1.5, ref=(t,T)->[t/T], r, bounds...)
-    o = Ocp(d,(η=0.2,),settings)
+    d = Dimensions(N=21,nx=1,nu=1,nw=1,ny=1,nn=1)
+    bounds = free ? (;T_min=0.5,T_max=4.0) : (;)
+    settings = (; u_min=[-10.], u_max=[10.], x0=[0.], P0=fill(0.01,1,1),
+        T=1.5, cost_scale=r, bounds...)
+    o = ProblemData(d, (η=0.2,); settings...)
     o,build_funcs(drift,costs,sensor,o)
 end
 
@@ -184,7 +185,7 @@ function check_reduced()
     end
     @testset "Cost on unequal moment grids" begin
         # Mean-only penalties contribute to the value but leave Q unchanged.
-        extra(s,u,t,ξ,xr;ocp) = (cost(s,u,t,ξ,xr;ocp)..., s[1]^2, 2s[1]^2)
+        extra(s,u,t, p) = (cost(s,u,t, p)..., s[1]^2, 2s[1]^2)
         om,fm = setup(r=2.0, costs=extra)
         substeps = repeat([2,1,3,4],5)
         prob = build_sooc(om,fm,ExaBackend(b;kwargs=(;substeps)))
@@ -233,7 +234,7 @@ function check_restarts()
         start = CTE.build_iniguess(p, nodes; method)
         @test start.x ≈ det.ini.x atol=1e-8
         @test start.u ≈ (method === :full_kkt ? det.ini.u[:,2:end] : ext._midpoint_controls(det.ini))
-        det.ocp.set.umax[1] = 0.1
+        det.data.bounds.u_max[1] = 0.1
         solve!(det; iterative=true, opts...)
         @test is_solved(det) && det.engine.engine !== old
         # Node interpolation clips endpoints. Check the actual NLP variables.

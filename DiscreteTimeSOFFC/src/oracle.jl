@@ -3,21 +3,20 @@
 #
 # Node variable layout  [x(nx) | u(nu) | xnext(nx) | [a(nnzA)] | [b(nnzB)] | [g(nnzG)] | [c(nnzC)] | [h(nnzH)] | ℓ(1)]
 # Node residuals (all = 0), canonical order — see _node_residuals:
-#   r_xnext :  xnext_j − f(x_j, u_j, t_j, xr_j, dt, p)       (nx rows)
-#   r_a *   :  a_j   − A_nz(x_j, u_j, t_j, xr_j, dt, p)      (nnzA rows, optional)
-#   r_b *   :  b_j   − B_nz(x_j, u_j, t_j, xr_j, dt, p)      (nnzB rows, optional)
-#   r_g *   :  g_j   − G_nz(x_j, u_j, t_j, xr_j, dt, p)      (nnzG rows, optional)
+#   r_xnext :  xnext_j − f(x_j, u_j, t_j, x_j, dt, p)       (nx rows)
+#   r_a *   :  a_j   − A_nz(x_j, u_j, t_j, x_j, dt, p)      (nnzA rows, optional)
+#   r_b *   :  b_j   − B_nz(x_j, u_j, t_j, x_j, dt, p)      (nnzB rows, optional)
+#   r_g *   :  g_j   − G_nz(x_j, u_j, t_j, x_j, dt, p)      (nnzG rows, optional)
 #   r_c *   :  c_j   − C_fun(x_j, t_j, dt, p)                (nnzC rows, optional)
 #   r_h *   :  h_j   − H_fun(x_j, t_j, dt, p)                (nnzH rows, optional)
-#   r_ℓ     :  ℓ_j   − ℓ_fun(x_j, u_j, t_j, xr_j, dt, p)     (1 row)
+#   r_ℓ     :  ℓ_j   − ℓ_fun(x_j, u_j, t_j, x_j, dt, p)     (1 row)
 #
 # All rows of a node come from ONE call of a compiled residual map (see
 # _node_residuals); the Jacobian and the Hessian w.r.t. (x, u) are both sparse
 # AD of that call.
 #
-# With `fun.xref_mean`, every residual is evaluated with xᵣ = x_j (the node's mean
-# state): AD then returns the derivatives of the NLP constraints as they are
-# (total, through xᵣ), while A_nz itself stays the partial ∂f/∂x at fixed xᵣ.
+# Passing the same state as x and x̄ gives the total derivative of each
+# residual. The local Jacobian A still holds x̄ fixed.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,9 +121,8 @@ _oracle_node_vars(x, u, y, a, b, g, c, h, ℓ) = reduce(vcat,
 # compile time from the argument types).
 _node_map(maps, a, b) = a === nothing ? maps.det : b === nothing ? maps.sooc : maps.soffc
 
-function _node_residuals(fun::Funcs, a, b, x_, u_, t_k, xr_k, dt, p)
-    fun.xref_mean && (xr_k = x_)   # reference = the mean state itself
-    return _node_map(fun.oracle_fun, a, b)(x_, u_, t_k, xr_k, dt, p)
+function _node_residuals(fun::Funcs, a, b, x_, u_, t_k, dt, p)
+    return _node_map(fun.oracle_fun, a, b)(x_, u_, t_k, x_, dt, p)
 end
 
 # AD targets over the stacked xu vector: the residuals F (Jacobian) and the
@@ -132,9 +130,9 @@ end
 # reflects the latest _refresh_concrete!(). The constraint is r = z_helper − F,
 # linear in z_helper, so ∂r/∂xu = −∂F/∂xu and ∇²(μ'r) = −∇²(μ'F): negated at fill time.
 function _make_node_ad_targets(fun::Funcs, a, b, params_vals, nx, dt_buf)
-    residuals_xu_ad = (xu, t_k, xr_k) -> _node_residuals(fun, a, b,
-        view(xu, 1:nx), view(xu, nx+1:length(xu)), t_k, xr_k, dt_buf[1], params_vals)
-    lagrangian_xu = (xu, t_k, xr_k, mu_k) -> dot(mu_k, residuals_xu_ad(xu, t_k, xr_k))
+    residuals_xu_ad = (xu, t_k) -> _node_residuals(fun, a, b,
+        view(xu, 1:nx), view(xu, nx+1:length(xu)), t_k, dt_buf[1], params_vals)
+    lagrangian_xu = (xu, t_k, mu_k) -> dot(mu_k, residuals_xu_ad(xu, t_k))
     return residuals_xu_ad, lagrangian_xu
 end
 
@@ -193,14 +191,13 @@ end
 # _oracle_hess_structure).
 #
 # Runtime state: _refresh_concrete!() updates params_vals, dt_buf, the time
-# grid t_concrete, and the reference matrix xr_concrete (T may be a JuMP
 # parameter). It is called at the top of ALL THREE callbacks — the refresh is
 # O(npar + N·nx), trivial compared to one derivative sweep, and removes any
 # dependence on solver callback ordering.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
-                                    t_concrete, xr_concrete, params, par_idx, ref,
+                                    t_concrete, params, par_idx,
                                     xnext, a, b, g, c, h, ℓ_cost;
                                     x_ref=nothing, u_ref=nothing)
     x = model[:x]; u = model[:u]
@@ -209,7 +206,6 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
     idx, n_vars_node, n_cons_node = _oracle_index_ranges(fun, nx, nu, a, b, g, c, h)
     (; ix, iu, i_helper) = idx
 
-    xr_cols     = [@view(xr_concrete[:, k]) for k in 1:N]
     params_vals = JuMP.parameter_value.(params)
     dt_buf      = [dt_concrete]
     has_T       = haskey(par_idx, :T)
@@ -221,7 +217,6 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
         dt_buf[1] = T_val / (N - 1)
         for j in 1:N
             t_concrete[j]      = (j-1) * dt_buf[1]
-            xr_concrete[:, j] .= ref(t_concrete[j], T_val)
         end
     end
 
@@ -230,22 +225,22 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
     residuals_xu_ad, lagrangian_xu = _make_node_ad_targets(fun, a, b, params_vals, nx, dt_buf)
 
     # ── AD preparation at a nondegenerate reference point ───────────────────
-    x_ref  = something(x_ref, Vector{Float64}(xr_cols[1]))
+    x_ref  = something(x_ref, zeros(nx))
     u_ref  = something(u_ref, zeros(nu))
     xu_ref = vcat(Float64.(x_ref), Float64.(u_ref))
 
-    t_ref = t_concrete[1]; xr_ref = xr_cols[1]; mu_nom = zeros(n_cons_node)
+    t_ref = t_concrete[1]; mu_nom = zeros(n_cons_node)
 
     jac_prep, backend_jac   = _oracle_prepare(DI.prepare_jacobian, residuals_xu_ad, copy(xu_ref),
-                                              DI.Constant(t_ref), DI.Constant(xr_ref))
+                                              DI.Constant(t_ref))
     hess_prep, backend_hess = _oracle_prepare(DI.prepare_hessian, lagrangian_xu, copy(xu_ref),
-                                              DI.Constant(t_ref), DI.Constant(xr_ref), DI.Constant(mu_nom);
+                                              DI.Constant(t_ref), DI.Constant(mu_nom);
                                               strict=Val(false))
 
     J_ad_buf = DI.jacobian(residuals_xu_ad, jac_prep, backend_jac, copy(xu_ref),
-                            DI.Constant(t_ref), DI.Constant(xr_ref))
+                            DI.Constant(t_ref))
     H_sp_buf = DI.hessian(lagrangian_xu, hess_prep, backend_hess, copy(xu_ref),
-                           DI.Constant(t_ref), DI.Constant(xr_ref), DI.Constant(mu_nom))
+                           DI.Constant(t_ref), DI.Constant(mu_nom))
 
     @assert size(J_ad_buf) == (n_cons_node, nxu) "node residual layout drifted: AD rows must cover all residuals"
 
@@ -272,7 +267,6 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
     # Per-chunk scratch: nodes are independent so eval_f/jac/hess run in parallel.
     # Each spawned task owns one chunk (cid) and mutates only replica[cid], so no
     # two tasks ever touch the same DI prep / output buffer. params_vals / dt_buf /
-    # t_concrete / xr_cols are refreshed single-threaded before each parallel region.
     nchunks    = min(Threads.nthreads(), N)
     jac_preps  = _per_thread(jac_prep,  nchunks)
     hess_preps = _per_thread(hess_prep, nchunks)
@@ -287,7 +281,7 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
             Threads.@spawn for k in krange
                 z_k = @view Z[(k-1)*n_vars_node+1 : k*n_vars_node]
                 x_k = @view z_k[ix]; u_k = @view z_k[iu]
-                F = _node_residuals(fun, a, b, x_k, u_k, t_concrete[k], xr_cols[k], dt, params_vals)
+                F = _node_residuals(fun, a, b, x_k, u_k, t_concrete[k], dt, params_vals)
                 ro = (k-1)*n_cons_node
                 @views ret[ro+1 : ro+n_cons_node] .= z_k[i_helper] .- F
             end
@@ -309,7 +303,7 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
                 off = (k-1) * n_jac_node
 
                 DI.jacobian!(residuals_xu_ad, J_ad_buf_t, jac_prep_t, backend_jac, xu_buf_t,
-                             DI.Constant(t_concrete[k]), DI.Constant(xr_cols[k]))
+                             DI.Constant(t_concrete[k]))
                 @views J_flat[off+1 : off+nnz_ad] .= .-J_ad_buf_t.nzval
                 @views J_flat[off+nnz_ad+1 : off+n_jac_node] .= 1.0
             end
@@ -328,7 +322,7 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
                 @views xu_buf_t[1:nx] .= z_k[ix]
                 @views xu_buf_t[nx+1:nxu] .= z_k[iu]
                 DI.hessian!(lagrangian_xu, H_sp_buf_t, hess_prep_t, backend_hess, xu_buf_t,
-                            DI.Constant(t_concrete[k]), DI.Constant(xr_cols[k]), DI.Constant(mu_k))
+                            DI.Constant(t_concrete[k]), DI.Constant(mu_k))
                 base = (k-1) * n_hess_node
                 nzv  = H_sp_buf_t.nzval
                 for cnt in 1:n_hess_node
@@ -362,18 +356,16 @@ end
 # only at the reference point (unlike the node oracle above, whose declared
 # pattern comes from value-agnostic tracing).
 #
-# _refresh_phi!() (params, terminal time, terminal reference — T may be a JuMP
-# parameter) is called in all three callbacks; the AD reference point defaults
-# to the terminal reference state rather than zero (pass x_ref to override).
+# All three callbacks refresh parameter values and terminal time independently.
+# AD setup uses the terminal state of the initial guess, or zeros if x_ref is omitted.
 # ─────────────────────────────────────────────────────────────────────────────
-function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, xr_N, params, par_idx, ref, ϕ_cost;
+function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, params, par_idx, ϕ_cost;
                                        x_ref=nothing)
     x = model[:x]; nx = size(x, 1)
     iϕ = nx + 1
 
     params_vals = JuMP.parameter_value.(params)
     t_N_buf     = [t_N]
-    xr_N_buf    = copy(xr_N)
     has_T       = haskey(par_idx, :T)
     T_fixed     = t_N
 
@@ -381,21 +373,18 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, xr_N, params, par
         map!(JuMP.parameter_value, params_vals, params)
         T_val      = has_T ? params_vals[par_idx[:T]] : T_fixed
         t_N_buf[1] = T_val
-        xr_N_buf  .= ref(T_val, T_val)
     end
 
-    # xref_mean: the terminal reference is the terminal mean state itself
-    xrϕ(x_, xr) = fun.xref_mean ? x_ : xr
-    residuals_xϕ(xϕ, t_k, xr_k) = [fun.ϕ_fun(@view(xϕ[1:nx]), t_k, xrϕ(@view(xϕ[1:nx]), xr_k), params_vals)]
-    lagrangian_xϕ(xϕ, t_k, xr_k, mu_k) = dot(mu_k, residuals_xϕ(xϕ, t_k, xr_k))
+    residuals_xϕ(xϕ, t_k) = [fun.ϕ_fun(@view(xϕ[1:nx]), t_k, @view(xϕ[1:nx]), params_vals)]
+    lagrangian_xϕ(xϕ, t_k, mu_k) = dot(mu_k, residuals_xϕ(xϕ, t_k))
 
     backend = DI.AutoForwardDiff()
-    x_refϕ  = something(x_ref, Vector{Float64}(xr_N))
+    x_refϕ  = something(x_ref, zeros(nx))
     xϕ_ref  = vcat(Float64.(x_refϕ), 0.0)
     jac_prep  = DI.prepare_jacobian(residuals_xϕ, backend, copy(xϕ_ref),
-                                     DI.Constant(t_N), DI.Constant(xr_N))
+                                     DI.Constant(t_N))
     hess_prep = DI.prepare_hessian(lagrangian_xϕ, backend, copy(xϕ_ref),
-                                    DI.Constant(t_N), DI.Constant(xr_N), DI.Constant([1.0]);
+                                    DI.Constant(t_N), DI.Constant([1.0]);
                                     strict=Val(false))
 
     jac_struct  = Tuple{Int,Int}[(1, col) for col in 1:nx]; push!(jac_struct, (1, iϕ))
@@ -405,20 +394,20 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, xr_N, params, par
 
     xϕ_buf   = zeros(nx + 1)
     J_ad_buf = DI.jacobian(residuals_xϕ, jac_prep, backend, copy(xϕ_ref),
-                            DI.Constant(t_N), DI.Constant(xr_N))
+                            DI.Constant(t_N))
     H_buf    = DI.hessian(lagrangian_xϕ, hess_prep, backend, copy(xϕ_ref),
-                           DI.Constant(t_N), DI.Constant(xr_N), DI.Constant([1.0]))
+                           DI.Constant(t_N), DI.Constant([1.0]))
 
     eval_f!(ret, Z) = begin
         _refresh_phi!()
-        ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), t_N_buf[1], xrϕ(@view(Z[1:nx]), xr_N_buf), params_vals)
+        ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), t_N_buf[1], @view(Z[1:nx]), params_vals)
     end
 
     eval_jac!(J_flat, Z) = begin
         _refresh_phi!()
         xϕ_buf .= Z
         DI.jacobian!(residuals_xϕ, J_ad_buf, jac_prep, backend, xϕ_buf,
-                     DI.Constant(t_N_buf[1]), DI.Constant(xr_N_buf))
+                     DI.Constant(t_N_buf[1]))
         for cnt in 1:nx; J_flat[cnt] = -J_ad_buf[1, cnt]; end
         J_flat[nx+1] = 1.0
     end
@@ -427,7 +416,7 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, xr_N, params, par
         _refresh_phi!()
         xϕ_buf .= Z
         DI.hessian!(lagrangian_xϕ, H_buf, hess_prep, backend, xϕ_buf,
-                    DI.Constant(t_N_buf[1]), DI.Constant(xr_N_buf), DI.Constant(mu_k))
+                    DI.Constant(t_N_buf[1]), DI.Constant(mu_k))
         for cnt in eachindex(hess_i_vec); H_flat[cnt] = -H_buf[hess_i_vec[cnt], hess_j_vec[cnt]]; end
     end
 

@@ -2,13 +2,14 @@
 # Run from the repository root with julia --project=. ContinuousTimeSOFFC/test/runtests_exa.jl
 using Test
 using ContinuousTimeSOFFC
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 using ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
-    (; σ) = ocp.par
-    (; nx, nw) = ocp.dim
+function dynamics(s, u, t, p)
+    (; σ) = p
+    nx, nw = length(s), 1
     f = zeros(typeof(t), nx)
     f[1] = u[1] - u[2] * s[1] + s[1]
     G = zeros(typeof(t), nx, nw)
@@ -16,17 +17,13 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
     return f, G
 end
 
-function costs(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = x' * Q * x + u' * R * u
-    ϕ = x' * Qf * x
-    return ℓ, ϕ
+function costs(x, u, t, p)
+    return sum(abs2, x) + sum(abs2, u), sum(abs2, x)
 end
 
-function outputs(s, t, ξ; ocp)
-    (; η) = ocp.par
-    (; ny, nn) = ocp.dim
+function outputs(s, t, p)
+    (; η) = p
+    ny = nn = 1
     g = zeros(typeof(t), ny)
     g[1] = s[1]
     H = zeros(typeof(t), ny, nn)
@@ -36,14 +33,14 @@ function outputs(s, t, ξ; ocp)
 end
 
 const problem_name = "toy_problem_exa"
-par = (σ = 1.0, T = 1.0, η = 1.0)
-dim = Dimensions(N=201, ns=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
-set = Settings(dim; umin=[-10, 0], umax=[10, 10], s0=[1.0],
-    Q=diagm(ones(dim.nx)), Qf=diagm(ones(dim.nx)), symb=(:T,))
-ocp = Ocp(dim, par, set)
+par = (; σ = 1.0, T = 1.0, η = 1.0)
+dim = Dimensions(N=201, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
+set = (; u_min=[-10, 0], u_max=[10, 10], x0=[1.0],
+    symb=(:T,))
+data = ProblemData(dim, par; set...)
 
 backend = ExaBackend()
-fun = build_funcs(dynamics, costs, outputs, ocp)   # backend-agnostic: serves JuMP and Exa
+fun = build_funcs(dynamics, costs, outputs, data)   # backend-agnostic: serves JuMP and Exa
 
 relerr(a, b) = norm(a - b) / max(norm(b), 1e-12)
 
@@ -56,10 +53,10 @@ relerr(a, b) = norm(a - b) / max(norm(b), 1e-12)
 end
 
 const SO = (print_iter=false, tol=1e-9)   # solve! options shared by all solves below
-mk(b) = build_soffc(ocp, fun, b; problem_name)
+mk(b) = build_soffc(data, fun, b; problem_name)
 
 @testset "ExaBackend_SOOC" begin
-    mku(b) = build_sooc(ocp, fun, b; problem_name)
+    mku(b) = build_sooc(data, fun, b; problem_name)
     ref = mku(JuMPBackend());  solve!(ref; SO...)
     exa = mku(backend);   solve!(exa, backend; SO...)
     @show ref.cost exa.cost
@@ -81,7 +78,7 @@ mk(b) = build_soffc(ocp, fun, b; problem_name)
     @test exa.cost ≈ exa2.cost rtol = 1e-7
 
     # deterministic problem
-    mkd(b) = build_det(ocp, fun, b; problem_name)
+    mkd(b) = build_det(data, fun, b; problem_name)
     ref_d = mkd(JuMPBackend());  solve!(ref_d; SO...)
     exa_d = mkd(backend);   solve!(exa_d; SO...)
     @test exa_d.cost ≈ ref_d.cost rtol = 1e-5
@@ -141,7 +138,7 @@ end
 
     # Exa started from a Det solution leaves no Σ guess (ini.σ === nothing): a later
     # JuMP solve of the same problem must start without it, not crash
-    det = build_det(ocp, fun, JuMPBackend(; discretization=:euler_implicit); problem_name)
+    det = build_det(data, fun, JuMPBackend(; discretization=:euler_implicit); problem_name)
     solve!(det; SO...)
     e2j = mk(backend);  solve!(e2j; init=det.sol, SO...)
     @test e2j.ini.σ === nothing
@@ -150,12 +147,12 @@ end
     @test is_solved(e2j)
     @test isnothing(e2j.exa_stats) && isnothing(e2j.engine)
 
-    # s0: free (NaN) components are pinned to the guess; a box on the others still errors
+    # x0: free (NaN) components are pinned to the guess; a box on the others still errors
     Ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
-    dim2 = Dimensions(N=11, ns=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
-    mk_ocp2(lo, hi) = Ocp(dim2, par, Settings(dim2; s0min=lo, s0max=hi))
-    @test Ext._exa_data(mk_ocp2([NaN, 0.4], [NaN, 0.4]), "s0mix"; x0_fill=[0.1, 0.5]).x0 ≈ [0.1, 0.4]
-    @test_throws ErrorException Ext._exa_data(mk_ocp2([NaN, 0.3], [NaN, 0.7]), "s0mix"; x0_fill=[0.1, 0.5])
+    dim2 = Dimensions(N=11, nx=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
+    mk_data2(lo, hi) = ProblemData(dim2, par; x0_min=lo, x0_max=hi)
+    @test Ext._exa_data(ProblemData(dim2, par; x0=[NaN, 0.4]), "s0mix"; x0_fill=[0.1, 0.5]).x0 ≈ [0.1, 0.4]
+    @test_throws ErrorException Ext._exa_data(mk_data2([-Inf, 0.3], [Inf, 0.7]), "s0mix"; x0_fill=[0.1, 0.5])
 end
 
 # ---------------- Mass-matrix dynamics (cartpole of runtests.jl) ----------------
@@ -163,8 +160,8 @@ end
 const par_cp = (mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=1e-2)
 
 # Explicit cartpole dynamics — no mass matrix (M⁻¹ already applied)
-function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
+function dyn_cp_explicit(s, u, t, p)
+    (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
     f = [q̇;
@@ -179,8 +176,8 @@ function dyn_cp_explicit(s, u, t, ξ, xᵣ; ocp)
 end
 
 # Mass-matrix cartpole dynamics — M(x)ẋ = f_rhs + G_rhs·w
-function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
-    (; mp, mc, l, g, σ) = ocp.par
+function dyn_cp_mm(s, u, t, p)
+    (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = s
     D = mc + mp * sin(θ)^2
     f = [q̇;
@@ -198,33 +195,29 @@ function dyn_cp_mm(s, u, t, ξ, xᵣ; ocp)
     return f, G, M
 end
 
-function costs_cp(s, u, t, ξ, xᵣ; ocp)
-    (; Q, Qf, R) = ocp.set
-    x = vcat(s, ξ)
-    ℓ = u' * R * u + (x - xᵣ)' * Q * (x - xᵣ)
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
-    return ℓ, ϕ
+function costs_cp(x, u, t, p)
+    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
+    return q + 0.5 * u[1]^2, q
 end
 
-function outputs_cp(s, t, ξ; ocp)
-    (; η) = ocp.par
+function outputs_cp(s, t, p)
+    (; η) = p
     return s[1:2], η * [1.0 0.0; 0.0 1.0]
 end
 
 @testset "ExaBackend_MassMatrix" begin
-    # One Ocp per Funcs: build_funcs writes the nnz counts into `dim`.
-    new_ocp() = begin
-        dim_cp = Dimensions(N=51, ns=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
-        set_cp = Settings(dim_cp;
-            umin=[-50.0], umax=[50.0],
-            smin=[-10.0, -2π, -50.0, -50.0], smax=[10.0, 2π, 50.0, 50.0],
-            Q=diagm([0.0, 6.0, 0.3, 0.3]), Qf=diagm([0.0, 6.0, 0.3, 0.3]), R=[0.5;;],
-            s0=zeros(4), P0=1e-4 * diagm(ones(4)),
-            T=3.0, Tmin=3.0, Tmax=3.0, ref=(t, T) -> [0.0, π, 0.0, 0.0])
-        Ocp(dim_cp, par_cp, set_cp)
+    # One ProblemData per Funcs: build_funcs writes the nnz counts into `dim`.
+    new_data() = begin
+        dim_cp = Dimensions(N=51, nx=4, nξ=0, nu=1, ny=2, nw=4, nn=2)
+        set_cp = (;
+            u_min=[-50.0], u_max=[50.0],
+            x_min=[-10.0, -2π, -50.0, -50.0], x_max=[10.0, 2π, 50.0, 50.0],
+        x0=zeros(4), P0=1e-4 * diagm(ones(4)),
+            T=3.0, T_min=3.0, T_max=3.0)
+        ProblemData(dim_cp, par_cp; set_cp...)
     end
     mk_cp(dyn, b=JuMPBackend()) = begin
-        o = new_ocp()
+        o = new_data()
         fun = build_funcs(dyn, costs_cp, outputs_cp, o)
         build_soffc(o, fun, b; problem_name="cartpole_exa_test")
     end
@@ -233,7 +226,7 @@ end
     ref = mk_cp(dyn_cp_mm)
     exa = mk_cp(dyn_cp_mm, backend)
     exa_ex = mk_cp(dyn_cp_explicit, backend)
-    mku_cp(s) = build_sooc(s.ocp, s.fun, s.backend; problem_name="cartpole_exa_test")
+    mku_cp(s) = build_sooc(s.data, s.fun, s.backend; problem_name="cartpole_exa_test")
     ru, eu, eeu = mku_cp(ref), mku_cp(exa), mku_cp(exa_ex)
     solve!(ru; init=0.0, SO...); solve!(eu, backend; init=0.0, SO...); solve!(eeu, backend; init=0.0, SO...)
     @test exa.fun.has_massmatrix
@@ -244,8 +237,8 @@ end
     @test eu.cost ≈ ru.cost rtol = 1e-5
     @test eeu.cost ≈ eu.cost rtol = 1e-6
     # mass-matrix Det: JuMP (:oracle, with A/G helper blocks) vs Exa
-    rd = build_det(ref.ocp, ref.fun, ref.backend); solve!(rd; init=0.0, SO...)
-    ed = build_det(exa.ocp, exa.fun, exa.backend); solve!(ed; init=0.0, SO...)
+    rd = build_det(ref.data, ref.fun, ref.backend); solve!(rd; init=0.0, SO...)
+    ed = build_det(exa.data, exa.fun, exa.backend); solve!(ed; init=0.0, SO...)
     @test ed.cost ≈ rd.cost rtol = 1e-5
 
     # SOFFC: O(dt) Riccati-scheme gap (see above), coarse grid here (N = 51)
@@ -256,22 +249,20 @@ end
 end
 
 # ---------------- Free horizon: reference depending on T ----------------
-# Exa passes its horizon variable to the maps as `p.tf`, so xᵣ = ref(t, T) is
-# traced on the optimized T (as JuMP's ref(t, T_var)), not on the guess.
-
-dyn_ft(s, u, t, ξ, xᵣ; ocp) = ([u[1] - 0.2 * s[1]], fill(0.1 + zero(t), 1, 1))
-function costs_ft(s, u, t, ξ, xᵣ; ocp)
-    ℓ = 5 * (s[1] - xᵣ[1])^2 + 0.5 * u[1]^2 + 1.0   # + 1: time cost, T strictly inside the box
+# The tracking target uses the trial horizon on both backends.
+dyn_ft(s, u, t, p) = ([u[1] - 0.2 * s[1]], fill(0.1 + zero(t), 1, 1))
+function costs_ft(s, u, t, p; target=t/p.T)
+    ℓ = 5 * (s[1] - target)^2 + 0.5 * u[1]^2 + 1.0   # + 1: time cost, T strictly inside the box
     ϕ = 50 * (s[1] - 1.0)^2
     return ℓ, ϕ
 end
 
 @testset "ExaBackend_FreeTime_Ref" begin
     function solve_ft(ref, b)
-        d = Dimensions(N=101, ns=1, nξ=0, nu=1, nw=1)
-        o = Ocp(d, (σ=0.0,), Settings(d; umin=[-10.0], umax=[10.0], s0=[0.0],
-            T=1.5, Tmin=0.5, Tmax=4.0, ref=ref))
-        det = build_det(o, build_funcs(dyn_ft, costs_ft, o), b)
+        d = Dimensions(N=101, nx=1, nξ=0, nu=1, nw=1)
+        o = ProblemData(d, (σ=0.0,); u_min=[-10.0], u_max=[10.0], x0=[0.0],
+            T=1.5, T_min=0.5, T_max=4.0)
+        det = build_det(o, build_funcs(dyn_ft, (s,u,t,p) -> costs_ft(s,u,t,p; target=ref(t,p.T)[1]), o), b)
         solve!(det; init=0.5, SO...)
         return det
     end
@@ -286,15 +277,15 @@ end
 end
 
 @testset "ExaBackend_FixedTime_TfParameter" begin
-    dyn(s, u, t, ξ, xᵣ; ocp) = ([ocp.par.tf * u[1] + ocp.par.bias], [zero(t);;])
-    dim = Dimensions(N=11, ns=1, nξ=0, nu=1, nw=1)
-    set = Settings(dim; s0=[0.0], umin=[-4.0], umax=[4.0],
-        T=1.0, Tmin=1.0, Tmax=1.0, ref=(t, T) -> [t / T])
-    ocp = Ocp(dim, (tf=2.0, bias=0.1), set)
-    fun = build_funcs(dyn, costs_ft, ocp)
+    dyn(s, u, t, p) = ([p.tf * u[1] + p.bias], [zero(t);;])
+    dim = Dimensions(N=11, nx=1, nξ=0, nu=1, nw=1)
+    set = (; x0=[0.0], u_min=[-4.0], u_max=[4.0],
+        T=1.0, T_min=1.0, T_max=1.0)
+    data = ProblemData(dim, (tf=2.0, bias=0.1); set...)
+    fun = build_funcs(dyn, costs_ft, data)
 
-    jump = build_det(ocp, fun, JuMPBackend(); problem_name="fixed_time_tf")
-    exa = build_det(ocp, fun, ExaBackend(); problem_name="fixed_time_tf")
+    jump = build_det(data, fun, JuMPBackend(); problem_name="fixed_time_tf")
+    exa = build_det(data, fun, ExaBackend(); problem_name="fixed_time_tf")
     solve!(jump; init=0.0, SO...)
     solve!(exa; init=0.0, SO...)
 
@@ -306,37 +297,37 @@ end
 # ---------------- Mean-only costs: 4-tuple (ℓ, ϕ, ℓ_mean, ϕ_mean) ----------------
 # ℓ_mean/ϕ_mean are costed along the mean only (not in Q, R, Qf), with both backends.
 
-function costs_mean(s, u, t, ξ, xᵣ; ocp)
-    ℓ, ϕ = costs(s, u, t, ξ, xᵣ; ocp)
+function costs_mean(s, u, t, p)
+    ℓ, ϕ = costs(s, u, t, p)
     return ℓ, ϕ, 2.0 * s[1]^4, 3.0 * s[1]^4      # non-quadratic, mean-only
 end
 
 @testset "ExaBackend_MeanCosts" begin
-    fun4 = build_funcs(dynamics, costs_mean, outputs, ocp)
+    fun4 = build_funcs(dynamics, costs_mean, outputs, data)
     @test fun4.user_fun.has_cost_mean && !fun.user_fun.has_cost_mean
     # SOFFC: Exa's S-flow is evaluated one node later than JuMP's, an O(dt) gap
     # (≈2e-4 relative here, at the η, T left by the ExaBackend_SOFFC testset)
     for (build, rtol) in ((build_det, 1e-5), (build_sooc, 1e-5), (build_soffc, 1e-3))
-        jmp = build(ocp, fun4; problem_name);             solve!(jmp; SO...)
-        exa = build(ocp, fun4, backend; problem_name);    solve!(exa; SO...)
-        ref = build(ocp, fun; problem_name);              solve!(ref; SO...)   # 2-tuple costs
+        jmp = build(data, fun4; problem_name);             solve!(jmp; SO...)
+        exa = build(data, fun4, backend; problem_name);    solve!(exa; SO...)
+        ref = build(data, fun; problem_name);              solve!(ref; SO...)   # 2-tuple costs
         @test exa.cost ≈ jmp.cost rtol = rtol
         @test relerr(exa.sol.u, jmp.sol.u) < 1e-2
         @test abs(jmp.cost - ref.cost) > 1e-3 * abs(ref.cost)             # the mean terms act
     end
     # Q, R come from ℓ alone: identical with and without the mean terms
-    p = ContinuousTimeSOFFC.get_par_array(ocp.par)
-    x, u, t, xr = [0.7], [0.3, 0.2], 0.1, [0.0]
-    @test fun4.Q_fun(x, u, t, xr, p) ≈ fun.Q_fun(x, u, t, xr, p)
-    @test fun4.R_fun(x, u, t, xr, p) ≈ fun.R_fun(x, u, t, xr, p)
+    p = ContinuousTimeSOFFC.get_par_array(data.par)
+    x, u, t, x̄ = [0.7], [0.3, 0.2], 0.1, [0.0]
+    @test fun4.Q_fun(x, u, t, x̄, p) ≈ fun.Q_fun(x, u, t, x̄, p)
+    @test fun4.R_fun(x, u, t, x̄, p) ≈ fun.R_fun(x, u, t, x̄, p)
 end
 
 @testset "ExaBackend mixed cost is opt-in and is scored in rollouts" begin
-    ds = Dimensions(N=5, ns=1, nu=1, nw=1, ny=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([u[1]], [0.2;;])
-    cst(s, u, t, ξ, xr; ocp) = ((s[1] + u[1])^2 + u[1]^2, s[1]^2)
-    out(s, t, ξ; ocp) = (copy(s), [1.0;;])
-    cfg = Ocp(ds, (;), Settings(ds; T=1.0, s0=[0.0], P0=[0.1;;]))
+    ds = Dimensions(N=5, nx=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, p) = ([u[1]], [0.2;;])
+    cst(s, u, t, p) = ((s[1] + u[1])^2 + u[1]^2, s[1]^2)
+    out(s, t, p) = (copy(s), [1.0;;])
+    cfg = ProblemData(ds, (;); T=1.0, x0=[0.0], P0=[0.1;;])
     sf = build_soffc(cfg, build_funcs(dyn, cst, out, cfg), ExaBackend())
     solve!(sf; init=0.0, SO...)
     @test is_solved(sf)
@@ -360,15 +351,14 @@ end
 end
 
 @testset "ExaBackend updates sensor parameters and the initial state together" begin
-    ds = Dimensions(N=9, ns=1, nu=1, nw=1, ny=1)
-    dyn(s, u, t, ξ, xr; ocp) = ([1 + u[1]], [0.01;;])
-    function cst(s, u, t, ξ, xr; ocp)
-        err = s[1] - ocp.par.initial - t
+    ds = Dimensions(N=9, nx=1, nu=1, nw=1, ny=1)
+    dyn(s, u, t, p) = ([1 + u[1]], [0.01;;])
+    function cst(s, u, t, p)
+        err = s[1] - p.initial - t
         return err^2 + u[1]^2, err^2
     end
-    out(s, t, ξ; ocp) = (copy(s), [s[1] + ocp.par.offset;;])
-    cfg = Ocp(ds, (initial=1.0, offset=-0.98),
-        Settings(ds; T=1.0, s0=p -> [p.initial], P0=[0.001;;]))
+    out(s, t, p) = (copy(s), [s[1] + p.offset;;])
+    cfg = ProblemData(ds, (initial=1.0, offset=-0.98); T=1.0, x0=p -> [p.initial], P0=[0.001;;])
     sf = build_soffc(cfg, build_funcs(dyn, cst, out, cfg), ExaBackend())
     solve!(sf; init=0.0, SO...)
     @test is_solved(sf)
@@ -386,7 +376,7 @@ end
     P = (σ=1.0, η=1.0, T=1.0)                      # the testsets above change them
     init = [0.0, 1.0]  # The nominal drift is zero at this control.
     function run(b; f=fun)
-        s = build_soffc(ocp, f, b; problem_name)
+        s = build_soffc(data, f, b; problem_name)
         set_par!(s; P...)
         solve!(s; init, SO...)
         return s
@@ -413,7 +403,7 @@ end
     e1 = cov.engine.engine
     set_par!(cov; η=0.5);  solve!(cov; iterative=true, SO...)
     @test cov.engine.engine === e1
-    cold = build_soffc(ocp, fun, ExaBackend(formulation=:covariance); problem_name)
+    cold = build_soffc(data, fun, ExaBackend(formulation=:covariance); problem_name)
     set_par!(cold; P..., η=0.5);  solve!(cold; init, SO...)
     @test cov.cost ≈ cold.cost rtol = 1e-7
 
@@ -431,8 +421,8 @@ end
     @test relerr(gains(n1, :K), gains(ctg, :K)) < 1e-5
     # a state-dependent H: K = P C' E[HHᵀ]⁻¹ with E[HHᵀ] ≥ HHᵀ (here C = 1)
     Hx(s, η) = η * (1 + s^2)
-    outputs_x(s, t, ξ; ocp) = ([s[1]], fill(Hx(s[1], ocp.par.η), 1, 1))
-    fun_x = build_funcs(dynamics, costs, outputs_x, ocp)
+    outputs_x(s, t, p) = ([s[1]], fill(Hx(s[1], p.η), 1, 1))
+    fun_x = build_funcs(dynamics, costs, outputs_x, data)
     n0x = run(ExaBackend(formulation=:covariance); f=fun_x)
     n1x = run(ExaBackend(formulation=:covariance, noise_order=1); f=fun_x)
     @test is_solved(n0x) && is_solved(n1x)
@@ -442,4 +432,20 @@ end
     @test all(<=(1 + 1e-12), ratio(n1x)) && minimum(ratio(n1x)) < 1 - 1e-6
     @test_throws ArgumentError ExaBackend(noise_order=1, formulation=:cost_to_go)
     @test_throws ArgumentError ExaBackend(backend; noise_order=1, formulation=:cost_to_go)
+end
+
+@testset "Bridge callback domains and unsupported features" begin
+    args = (; dim=(; N=5, nx=1, nu=1, nw=1), T=1.0, x0=[1.0],
+        u_min=[2.0], u_max=[4.0],
+        dynamics=(x,u,t,p) -> ([log(u[1]-1)], [one(t);;], [one(t)+one(t);;]),
+        costs=(x,u,t,p) -> (log(u[1]-1), t*x[1], u[1]^2, t^2))
+    prob = build_problem(; args...)
+    ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
+    maps = ext._exa_maps(prob.data, prob.fun)
+    @test maps.M(Float32[1], 1f0) isa Matrix{Float32}
+    @test maps.phi(Float32[2], 1f0) === 2f0
+    @test maps.phi_mean(Float32[1], 2f0) === 4f0
+    @test_throws ArgumentError build_sooc(prob, ExaBackend(); P_max=[1.0;;])
+    mean_prob = build_problem(; args..., costs=(x,u,t,p,x̄) -> ((x[1]-x̄[1])^2 + u[1]^2, x[1]^2))
+    @test_throws ArgumentError ext._exa_maps(mean_prob.data, mean_prob.fun)
 end

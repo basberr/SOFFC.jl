@@ -50,7 +50,7 @@ function plot_conditions(conds, soffc; tgw=deg2rad(2.5), labels=COND_LABELS, col
             (; θ0, θf) = par
 
             # BL: no torque, all trials are unperturbed; otherwise split by ξ (last state: 1 pushed, 0 unpushed)
-            nξ = soffc.ocp.dim.nξ
+            nξ = soffc.data.dim.nξ
             ξ = vec(sum(x[end-nξ+1:end, 1, :]; dims=1))
             perturbed = par.Apert != 0
             iu = perturbed ? findall(iszero, ξ) : collect(1:traj.n)
@@ -115,8 +115,8 @@ end
 function plot_deviation(conds, soffc; cf=nothing, window=(-0.150, 0.200), labels=COND_LABELS[2:4], colors=COND_COLORS[2:4],
     dperts=[0.3, 0.6, 0.9])
 
-    (; ref, T) = (; ref=soffc.ocp.set.ref, T=soffc.ocp.par.T)
-    nξ = soffc.ocp.dim.nξ
+    T = soffc.sol.T
+    nξ = soffc.data.dim.nξ
     # muscle torque of a set of trials (time × trials), muscle equilibrium θᵣ along the reference
     function τm(x, par, θr)
         aΣ = x[3, :, :] .+ x[4, :, :]
@@ -141,7 +141,7 @@ function plot_deviation(conds, soffc; cf=nothing, window=(-0.150, 0.200), labels
             iu, ip = split_pushed(traj, nξ)
             tp = 1000 .* (t .- par.tpert)
             w = wms[1] .<= tp .<= wms[2]
-            θr = [ref(tk, T)[1] for tk in t]
+            θr = [wrist_target(tk, soffc.data.par)[1] for tk in t]
             for (j, pnl) in enumerate(panels)
                 D = pnl[2](x[:, :, ip], par, θr) .- mean(pnl[2](x[:, :, iu], par, θr); dims=2) # pushed - mean unpushed
                 m, s = vec(mean(D; dims=2)), vec(std(D; dims=2))
@@ -163,7 +163,7 @@ function plot_deviation(conds, soffc; cf=nothing, window=(-0.150, 0.200), labels
         # push τₑ on the torque panel (same for all conditions once aligned on the onset): the muscles oppose it
         par1 = conds[2].par
         tl = range(window..., length=401)
-        lines!(axs[end], 1000 .* tl, [externaltorque(τ + par1.tpert, [1.0], par1) for τ in tl], color=:gray40, linewidth=1.0)
+        lines!(axs[end], 1000 .* tl, [externaltorque(τ + par1.tpert, 1.0, par1) for τ in tl], color=:gray40, linewidth=1.0)
         linkxaxes!(axs...)
         xlims!(axs[1], wms...)
         for (j, s) in enumerate(("A", "B", "C"))
@@ -193,8 +193,8 @@ function plot_deviation_act(conds, soffc; cf=nothing, window=(-0.150, 0.200), la
     act in (:a, :e, :u, :tau) || error("act must be :a, :e, :u or :tau")
     # bands: :se = standard error of Δ = mean(pushed) − mean(unpushed) (independent groups), :sd = SD of the pushed trials
     spread in (:se, :sd) || error("spread must be :se or :sd")
-    nξ = soffc.ocp.dim.nξ
-    (; ref, T) = (; ref=soffc.ocp.set.ref, T=soffc.ocp.par.T)
+    nξ = soffc.data.dim.nξ
+    T = soffc.sol.T
     function τk(tr, idx, par, θr, k)
         (; kn, ks, kd) = par
         a, θ, θ̇ = tr.xs[2+k, :, idx], tr.xs[1, :, idx], tr.xs[2, :, idx]
@@ -233,7 +233,7 @@ function plot_deviation_act(conds, soffc; cf=nothing, window=(-0.150, 0.200), la
             iu, ip = split_pushed(traj, nξ)
             tp = 1000 .* (t .- par.tpert)
             w = wms[1] .<= tp .<= wms[2]
-            θr = [ref(tk, T)[1] for tk in t] # muscle equilibrium along the reference
+            θr = [wrist_target(tk, soffc.data.par)[1] for tk in t] # muscle equilibrium along the reference
             for (j, pnl) in enumerate(panels)
                 Yp, Yu = pnl[2](traj, ip, par, θr), pnl[2](traj, iu, par, θr)
                 D = Yp .- mean(Yu; dims=2) # pushed - mean unpushed
@@ -271,7 +271,7 @@ end
 function plot_outcomes(conds, soffc; cf=nothing, hw=deg2rad(2.5), dwin=0.3, labels=COND_LABELS, colors=COND_COLORS,
     dperts=[0.3, 0.6, 0.9])
 
-    nξ = soffc.ocp.dim.nξ
+    nξ = soffc.data.dim.nξ
     # success rate [%] (final position within ±hw of θf) of the unpushed (pushed=false) or pushed trials of a simulation
     function rate(p, θf; pushed=true)
         x = p.traj.xs

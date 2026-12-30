@@ -1,7 +1,7 @@
 """
     AbstractParams
 
-Supertype of the scalar-parameter container of an [`Ocp`](@ref) (`ocp.par`), built
+Supertype of the scalar-parameter container of a `Problem` (`prob.par`), built
 from the user's `NamedTuple` and changed with [`set_par!`](@ref).
 """
 abstract type AbstractParams end
@@ -11,195 +11,36 @@ abstract type AbstractParams end
 #---------------------------------------#
 
 """
-    Dimensions(; N, ns, nξ=0, nu, ny=0, nw, nn=ny, Nmeshes=N, Nnodes=1)
+    Dimensions(; N, nx, nu, nw=0, ny=0, nn=ny, nξ=0, Nmeshes=N, Nnodes=1)
 
-Hold all integer dimensions of the optimal control problem.
-
-| Field           | Meaning |
-|-----------------|---------|
-| `N`             | number of time/collocation grid points |
-| `ns`            | physical state dimension |
-| `nξ`            | external uncertainty dimension |
-| `nx`            | augmented state `ns + nξ` |
-| `nu`            | control dimension |
-| `nc`            | lower-triangular elements of the `nx × nx` covariance |
-| `ny`            | observation dimension |
-| `nw`            | motor-noise dimension |
-| `nn`            | observation-noise dimension (must equal `ny`) |
-| `Nmeshes`       | number of collocation mesh intervals |
-| `Nnodes`        | collocation nodes per mesh interval |
+Declare the total state dimension `nx`, grid size `N`, controls `nu`, process
+noise `nw`, observations `ny` and observation noise `nn`. Optional `nξ` labels
+the last state components as uncertain parameters. Use `dim.idx_s` and
+`dim.idx_ξ` to select the two blocks. Both are already included in `nx`.
 """
 struct Dimensions
     N::Int
-
-    ns::Int
-    nξ::Int
     nx::Int
     nu::Int
-    nc::Int
-    ny::Int
     nw::Int
+    ny::Int
     nn::Int
-
+    nξ::Int
+    ns::Int
+    nc::Int
+    idx_s::UnitRange{Int}
+    idx_ξ::UnitRange{Int}
     Nmeshes::Int
     Nnodes::Int
 
-    function Dimensions(; N, ns, nξ=0, nu, ny=0, nw, nn=ny, Nmeshes=N, Nnodes=1)
-
-        @assert N >= 2    "N must be at least 2 (the grid needs one interval)"
-        @assert ny == nn  "ny must equal nn"
-
-        nx, nc = get_dims(ns, nξ)
-
-        return new(N, ns, nξ, nx, nu, nc, ny, nw, nn, Nmeshes, Nnodes)
-    end
-end
-
-#---------------------------------------#
-#-------------- Settings ---------------#
-#---------------------------------------#
-
-"""
-    Settings(dim; kwargs...) -> Settings
-
-Problem-level settings: bounds, initial/final states, disturbance statistics,
-reference trajectory, and quadratic cost matrices.
-
-All keyword arguments are optional; sensible defaults are supplied for every field.
-
-# Keyword arguments
-
-| Keyword | Default | Description |
-|---------|---------|-------------|
-| `umin`, `umax` | `-Inf`, `Inf` | Control bounds (length `nu`) |
-| `smin`, `smax` | `±Inf` | Physical-state bounds (length `ns`) |
-| `ξmin`, `ξmax` | `±Inf` | External-uncertainty bounds (length `nξ`) |
-| `cmin`, `cmax` | `±Inf` | Element bounds (vech format) applied to both the covariance `P` and the SOFFC cost-to-go `S` (and `Σ`); the diagonal is floored at 0 (`ϵmin` with `chol`). With `chol = true` the bounds apply to the entries of the Cholesky factors |
-| `s0` | `nothing` | Fix initial physical state (sets `s0min = s0max = s0`). Use `NaN` entries to leave individual dimensions free. Mutually exclusive with `s0min`/`s0max`. |
-| `s0min`, `s0max` | `±Inf` | Box constraint on initial physical state. Either a fixed `Vector` or a function `(par) -> Vector` of the tunable parameters (updates live via `set_par!`, no rebuild needed) |
-| `P0` | `1e-6 I` | Initial state covariance (`ns × ns`). Fixed `Matrix` or `(par) -> Matrix` |
-| `sf` | `nothing` | Fix terminal physical state. Mutually exclusive with `sfmin`/`sfmax`. |
-| `sfmin`, `sfmax` | `±Inf` | Box constraint on terminal physical state. Fixed `Vector` or `(par) -> Vector` |
-| `μ` | `0` | Mean of `ξ`. Fixed `Vector{nξ}` or `(par) -> Vector{nξ}` |
-| `Σ` | `1e-6I` | Covariance of `ξ`. Fixed `Matrix{nξ,nξ}` or `(par) -> Matrix{nξ,nξ}` |
-| `ref` | `(t,T) -> 0` | Reference trajectory: `(t, T) -> Vector{nx}`, or `Vector{ns}` when `nξ > 0` and `Q` or `Qf` was given as `ns×ns` (zero-padded to `nx`) |
-| `r` | `1.0` | Global cost rescaling factor (multiplies `ℓ`, `ϕ`, `Q`, `Qf`, `R`) |
-| `Q` | `0` | Running state-cost matrix (`nx × nx`, or `ns × ns`: zero-padded) |
-| `Qf` | `0` | Terminal state-cost matrix (`nx × nx`, or `ns × ns`: zero-padded) |
-| `R` | `I` | Control-cost matrix (`nu × nu`) |
-| `symb` | `()` | Tuple of parameter `Symbol`s used in auto-generated file names |
-| `T` | `NaN` | Final time (can also be set in `Params`; `Params` takes priority) |
-| `Tmin`, `Tmax` | `NaN` | Time-horizon bounds for free-time optimisation |
-
-`s0min`, `s0max`, `sfmin`, `sfmax`, `P0`, `μ`, `Σ` may each be given as either
-a fixed value or a function `(par) -> value` of the full tunable-parameter
-struct (as passed to `dynamics`/`costs`/`outputs`). Function-valued fields
-are re-evaluated automatically whenever `set_par!` updates `par` — no JuMP
-model rebuild needed for the affected constraint *values* (which constraint
-*type* gets built — equality vs. box — is still decided once, from the
-`par` values at build time).
-"""
-mutable struct Settings{TY<:Real,
-                        TR<:Function,
-                        TS<:Tuple{Vararg{Symbol}}}
-
-    umin::Vector{TY};  umax::Vector{TY}   # control bounds
-    smin::Vector{TY};  smax::Vector{TY}   # physical-state bounds
-    ξmin::Vector{TY};  ξmax::Vector{TY}   # disturbance-state bounds
-    cmin::Vector{TY};  cmax::Vector{TY}   # covariance-element bounds
-
-    s0min::Union{Vector{TY},Function};  s0max::Union{Vector{TY},Function}   # initial physical state box (equal = fixed, ±Inf = free); or (par) -> Vector
-    P0::Union{Matrix{TY},Function}                                          # initial state covariance; or (par) -> Matrix
-    sfmin::Union{Vector{TY},Function};  sfmax::Union{Vector{TY},Function}   # terminal physical state box; or (par) -> Vector
-
-    μ::Union{Vector{TY},Function}     # mean of ξ:            fixed Vector, or (par) -> Vector
-    Σ::Union{Matrix{TY},Function}     # covariance of ξ:       fixed Matrix, or (par) -> Matrix
-    ref::TR           # reference trajectory: (t, T) -> Vector{nx}
-
-    r::TY             # global cost re-scaling factor
-    Q::Matrix{TY}     # running state-cost matrix
-    Qf::Matrix{TY}    # terminal state-cost matrix
-    R::Matrix{TY}     # control-cost matrix
-
-    symb::TS          # parameter symbols used for file-naming
-    T::TY             # final time (may be defined in Params, with priority there)
-    Tmin::TY
-    Tmax::TY
-
-    function Settings(dim::Dimensions;
-                      umin=nothing, umax=nothing,
-                      smin=nothing, smax=nothing,
-                      ξmin=nothing, ξmax=nothing,
-                      cmin=nothing, cmax=nothing,
-                      s0=nothing,   s0min=nothing, s0max=nothing,
-                      P0=nothing,
-                      sf=nothing,   sfmin=nothing, sfmax=nothing,
-                      μ=nothing, Σ=nothing, ref::TR=nothing,
-                      r=1.0,
-                      Q=nothing,    Qf=nothing,   R=nothing,
-                      symb=nothing, T=nothing, Tmin=nothing, Tmax=nothing) where {TR<:Union{Nothing,Function}}
-
-        (; ns, nx, nξ, nc, nu) = dim
-
-        umin = something(umin, fill(-Inf, nu))
-        umax = something(umax, fill( Inf, nu))
-        smin = something(smin, fill(-Inf, ns))
-        smax = something(smax, fill( Inf, ns))
-        ξmin = something(ξmin, fill(-Inf, nξ))
-        ξmax = something(ξmax, fill( Inf, nξ))
-        cmin = something(cmin, fill(-Inf, nc))
-        cmax = something(cmax, fill( Inf, nc))
-        if !isnothing(s0)
-            (!isnothing(s0min) || !isnothing(s0max)) && error("Provide either s0 or s0min/s0max, not both.")
-            s0min = s0;  s0max = s0
-        end
-        s0min = something(s0min, fill(-Inf, ns))
-        s0max = something(s0max, fill( Inf, ns))
-        P0    = something(P0,    1e-6 * eye(ns))
-        if !isnothing(sf)
-            (!isnothing(sfmin) || !isnothing(sfmax)) && error("Provide either sf or sfmin/sfmax, not both.")
-            sfmin = sf;  sfmax = sf
-        end
-        sfmin = something(sfmin, fill(-Inf, ns))
-        sfmax = something(sfmax, fill( Inf, ns))
-        μ    = something(μ,    zeros(nξ))
-        Σ    = something(Σ,    1e-6 * eye(nξ))
-        Q    = something(Q,    zeros(nx, nx))
-        Qf   = something(Qf,   zeros(nx, nx))
-        R    = something(R,    eye(nu))
-        # Q/Qf given on the physical state only (ns×ns) are zero-padded to nx×nx,
-        # each independently; the reference is then given on s too (Vector{ns}).
-        pad_s = false
-        if nξ > 0
-            pad = M -> [M zeros(ns, nξ); zeros(nξ, nx)]
-            size(Q)  == (ns, ns) && (Q  = pad(Q);  pad_s = true)
-            size(Qf) == (ns, ns) && (Qf = pad(Qf); pad_s = true)
-        end
-        if pad_s
-            ref_inner = something(ref, (_...) -> zeros(ns))
-            ref = let ri = ref_inner; (args...) -> vcat(ri(args...), zeros(nξ)) end
-        else
-            ref = something(ref, (_...) -> zeros(nx))
-        end
-        size(Q) == (nx, nx) || error("Q must be $(nx)×$(nx) (or $(ns)×$(ns), zero-padded); got $(size(Q)).")
-        size(Qf) == (nx, nx) || error("Qf must be $(nx)×$(nx) (or $(ns)×$(ns), zero-padded); got $(size(Qf)).")
-        symb = something(symb, ())
-        T    = something(T,    NaN)
-        Tmin = something(Tmin, NaN)
-        Tmax = something(Tmax, NaN)
-
-        # Float64, not derived from a user-supplied field: bounds like s0min
-        # default to fill(-Inf, ns), so any field could be handed integers by
-        # the user (e.g. umin=[-5,0]) while still requiring a float type here.
-        TY = Float64
-        # Integer or structured input (s0 = [0, 0], P0 = 1e-2I(2)) is accepted: arrays
-        # are converted to dense Float64; function-valued fields are kept as they are.
-        fl(v) = v isa Function ? v : v isa AbstractVector ? Vector{Float64}(v) : Matrix{Float64}(v)
-        umin, umax, smin, smax, ξmin, ξmax, cmin, cmax = fl.((umin, umax, smin, smax, ξmin, ξmax, cmin, cmax))
-        s0min, s0max, P0, sfmin, sfmax, μ, Σ, Q, Qf, R = fl.((s0min, s0max, P0, sfmin, sfmax, μ, Σ, Q, Qf, R))
-        return new{TY, typeof(ref), typeof(symb)}(
-            umin, umax, smin, smax, ξmin, ξmax, cmin, cmax,
-            s0min, s0max, P0, sfmin, sfmax, μ, Σ, ref, r, Q, Qf, R, symb, T, Tmin, Tmax)
+    function Dimensions(; N, nx, nu, nw=0, ny=0, nn=ny, nξ=0, Nmeshes=N, Nnodes=1)
+        N >= 2 && nx > 0 && nu > 0 && nw >= 0 && ny >= 0 ||
+            throw(ArgumentError("Require N ≥ 2, nx and nu positive, nw and ny nonnegative"))
+        Nmeshes >= 1 && Nnodes >= 1 || throw(ArgumentError("Nmeshes and Nnodes must be positive"))
+        nn == ny || throw(DimensionMismatch("Expected nn = ny, got $nn and $ny"))
+        0 <= nξ <= nx || throw(ArgumentError("Expected 0 ≤ nξ ≤ nx"))
+        ns = nx - nξ
+        new(N, nx, nu, nw, ny, nn, nξ, ns, nx * (nx + 1) ÷ 2, 1:ns, ns+1:nx, Nmeshes, Nnodes)
     end
 end
 
@@ -375,7 +216,7 @@ SoffcSolution(dim::Dimensions; T=1.0, N=dim.N) =
     Funcs
 
 Runtime-generated functions compiled from the symbolic problem description.
-All functions are built by `build_funcs` and should not be constructed manually.
+All functions are built by `build_problem` and should not be constructed manually.
 
 The boolean field `has_massmatrix` is set to `true` when the user `dynamics`
 function returns a 3-tuple `(f_rhs, G_rhs, M)`; downstream builders use it to
@@ -383,7 +224,7 @@ auto-switch `helper_path` to `:oracle` (the tracing path cannot represent the
 implicit dynamics ``M(x)\\,dx = f_{\\text{rhs}}\\,dt + G_{\\text{rhs}}\\,dw``).
 
 `oracle_fun = (; det, sooc, soffc)` holds the node residual maps of the `:oracle`
-path, one per problem kind, `(x, u, t, xr, p) -> [f; A?; B?; G?; C?; H?; ℓ]` (see
+path, one per problem kind, `(x, u, t, x̄, p) -> [f; A?; B?; G?; C?; H?; ℓ]` (see
 `_node_residuals`): one cse'd compiled function each for standard dynamics, an
 `MMResidual` (one factorisation of the SPD mass sub-block per call) for
 mass-matrix dynamics. `soffc` is `nothing` without outputs.
@@ -395,9 +236,9 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
                      TIH <: Union{Function, Nothing}, TIR <: Union{Function, Nothing},
                      TOracle}
 
-    f_fun::TF       # drift:            (x, u, t, xᵣ, p) -> Vector
-    g_fun::TO       # observation:      (x, t, p)        -> Vector; Nothing when outputs not provided
-    G_fun::TG       # diffusion matrix: (x, u, t, xᵣ, p) -> Vector (nzval)
+    f_fun::TF       # drift:            (x, u, t, x̄, p) -> Vector
+    g_fun::TO       # observation:      (x, t, x̄, p)        -> Vector; Nothing when outputs not provided
+    G_fun::TG       # diffusion matrix: (x, u, t, x̄, p) -> Vector (nzval)
 
     A_fun::TA       # ∂f/∂x nzval
     B_fun::TB       # ∂f/∂u nzval
@@ -440,9 +281,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
 
     has_massmatrix::Bool # Whether dynamics are provided through a mass-matrix implicit expression
 
-    # Whether the reference xᵣ is the mean state x̄ (build_funcs keyword `xref_mean`):
-    # the maps keep xᵣ as an argument and every call site passes x̄ for it (see `_xr`).
-    xref_mean::Bool
+    uses_mean::Bool      # True if any user callback accepts the nominal mean state x̄
 
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
@@ -460,7 +299,11 @@ struct Params{T <: NamedTuple} <: AbstractParams
 end
 
 # Extend methods for the Wrapper type Params
-Base.getproperty(p::Params, s::Symbol) = getproperty(getfield(p, :data), s)
+function Base.getproperty(p::Params, s::Symbol)
+    s === :T && !haskey(p, :T) && throw(ArgumentError(
+        "Free time p.T is a decision variable and cannot be used in a bound or P0 function"))
+    return getproperty(getfield(p, :data), s)
+end
 Base.haskey(p::Params, s::Symbol) = haskey(getfield(p, :data), s)
 Base.keys(p::Params) = keys(getfield(p, :data))
 Base.iterate(p::Params, state...) = iterate(getfield(p, :data), state...)
@@ -468,82 +311,29 @@ Base.length(p::Params) = length(getfield(p, :data))
 Base.propertynames(p::Params) = propertynames(getfield(p, :data))
 
 #---------------------------------------#
-#---------------- Ocp ------------------#
-#---------------------------------------#
-"""
-    Ocp(dim, par, set)
+# Validated inputs shared by a Problem and the formulations built from it.
+mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
+    dim::Dimensions              # Grid size and model dimensions
+    par::P                       # Current parameters, including the horizon T
+    bounds::B                    # Resolved state/control limits, endpoint values and limits, and P0
+    bounds_orig::D               # Original user inputs (arrays, functions or nothing)
 
-Top-level container for an optimal control problem: dimensions, tunable
-parameters, and settings.
-"""
-mutable struct Ocp{TParams<:AbstractParams, TSet<:Settings}
-    dim::Dimensions
-    par::TParams
-    set::TSet
+    # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
+    # Equal limits fix T at par.T. Otherwise T is a decision variable with initial guess par.T.
+    T_min::Float64
+    T_max::Float64
 
-    # Main user-centred constructor
-    function Ocp(dim::Dimensions, user_par::NamedTuple, set::TSet) where {TSet<:Settings}
+    symb::Tuple{Vararg{Symbol}}  # Parameters whose values appear in warm-start filenames
+    cost_scale::Float64          # Positive multiplier for the entire objective
 
-        if haskey(user_par, :T) && hasproperty(set, :T) && !isnan(set.T)
-            @warn "Time horizon :T is defined in both Params and Settings. Using the tunable value from Params."
-        end
-
-        # Tmin / Tmax are structural bounds — they belong in Settings, not Params
-        for s in (:Tmin, :Tmax)
-            haskey(user_par, s) && error("`:$s` must be defined in Settings, not Params. " *
-                                        "Use Settings(dim; Tmin=..., Tmax=...) instead.")
-        end
-
-        set_has_free_time = hasproperty(set, :Tmin) && hasproperty(set, :Tmax) &&
-                        !isnan(set.Tmin) && !isnan(set.Tmax) && set.Tmin < set.Tmax
-        if set_has_free_time && haskey(user_par, :T)
-            error("Free-time mode is active (Tmin=$(set.Tmin), Tmax=$(set.Tmax) in Settings) " *
-                "but `:T` is defined in Params. Move `:T` to Settings as the initial guess: " *
-                "Settings(dim; T=..., Tmin=..., Tmax=...).")
-        end
-
-        # Required parameters for solvers - can be overridden by the user
-        required_par = (ϵmin = 1e-6, κ = 1.645)
-
-        # Integer values become Float64 (Bool flags are kept): Params keeps its field
-        # types, so set_par!(…; k=15.5) on an Int k would throw an InexactError
-        par = map(v -> v isa Integer && !(v isa Bool) ? Float64(v) : v, merge(required_par, user_par))
-
-        par_struct = Params(par) # convert NamedTuple to struct Params <: AbstractParams
-
-        return new{typeof(par_struct), TSet}(dim, par_struct, set)
-    end
-
-    # Second constructor from dim, par and set structs
-    function Ocp(dim::Dimensions, par::TParams, set::TSet) where {TParams <: AbstractParams, TSet<:Settings}
-        return new{TParams, TSet}(dim, par, set)
-    end
-    
+    # set_par! increments this counter when bounds, κ or ϵmin change.
+    # Each JuMP model records its revision at build time and is rebuilt on mismatch.
+    revision::Int
 end
 
-function Base.getproperty(ocp::Ocp, s::Symbol)
-    if s === :par; return getfield(ocp, :par) end
-    if s === :set; return getfield(ocp, :set) end
-    if s === :dim; return getfield(ocp, :dim) end
-
-    p     = getfield(ocp, :par)
-    s_obj = getfield(ocp, :set)
-
-    # par has priority for everything
-    haskey(p, s) && return getproperty(p, s)
-
-    # set: return the value unless it is NaN for an optional bound field
-    if hasproperty(s_obj, s)
-        val = getproperty(s_obj, s)
-        # Tmin/Tmax are optional: NaN means "not set by user" → fall through to default
-        (s === :Tmin || s === :Tmax) && val isa Real && isnan(val) || return val
-    end
-
-    # Default: Tmin/Tmax fall back to T (→ fixed-time mode)
-    s === :Tmin && return getproperty(ocp, :T)
-    s === :Tmax && return getproperty(ocp, :T)
-
-    error("Parameter :$s not found in Params or Settings.")
+function Base.getproperty(data::ProblemData, name::Symbol)
+    name === :T && return getfield(data, :par).T
+    return getfield(data, name)
 end
 
 #---------------------------------------#
@@ -740,7 +530,7 @@ SOFFC initial guess (`build_iniguess(soffc, deter.sol)`).
 mutable struct Det{TY<:Real}
     problem_name::String
 
-    ocp::Ocp
+    data::ProblemData
     fun::Funcs
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
@@ -773,7 +563,7 @@ problem. Built by `build_sooc`; results in `sooc.sol.x/u/p` and `sooc.cost`.
 mutable struct Sooc{TY<:Real}
     problem_name::String
 
-    ocp::Ocp
+    data::ProblemData
     fun::Funcs
     mod::JuMP.Model
     engine::Any   # ExaBackend: cached ContinuousTimeSOFFCExa engine (for `iterative = true`), else nothing
@@ -794,6 +584,7 @@ mutable struct Sooc{TY<:Real}
     scale_p::Vector{TY}       # variable-facing scale for `p`
 
     colloc::Union{Nothing, OrthogonalCollocation}
+    matrix_bounds::NamedTuple
 end
 
 #---------------------------------------#
@@ -874,7 +665,7 @@ The `chance` field holds diagnostics for the last Exa chance solve and is `nothi
 mutable struct Soffc{TY<:Real}
     problem_name::String
 
-    ocp::Ocp
+    data::ProblemData
     fun::Funcs
     lqg::Union{Nothing,Lqg}
     mod::JuMP.Model
@@ -899,6 +690,7 @@ mutable struct Soffc{TY<:Real}
     scale_s::Vector{TY}       # variable-facing scale for `s`
 
     colloc::Union{Nothing, OrthogonalCollocation}
+    matrix_bounds::NamedTuple
 end
 
 #---------------------------------------#
@@ -941,8 +733,8 @@ mutable struct Traj{TY<:Real}
     costs::Vector{TY}
 
     function Traj(soffc::Soffc; n::Int=100)
-        (; N, nx, nu) = soffc.ocp.dim
-        T = soffc.ocp.T
+        (; N, nx, nu) = soffc.data.dim
+        T = soffc.data.T
 
         t = collect(range(0.0, T; length=N))
         return new{eltype(t)}(
@@ -959,8 +751,8 @@ mutable struct Traj{TY<:Real}
 
     # Deterministic (noise-free) simulation: a single trajectory, see simulate!(traj, det)
     function Traj(det::Det)
-        (; N, nx, nu) = det.ocp.dim
-        t = collect(range(0.0, det.ocp.T; length=N))
+        (; N, nx, nu) = det.data.dim
+        t = collect(range(0.0, det.data.T; length=N))
         TY = eltype(t)
         return new{TY}(
             1, t,
@@ -975,8 +767,8 @@ mutable struct Traj{TY<:Real}
     end
 
     function Traj(sooc::Sooc; n::Int=100)
-        (; N, nx, nu) = sooc.ocp.dim
-        T = sooc.ocp.T
+        (; N, nx, nu) = sooc.data.dim
+        T = sooc.data.T
 
         t = collect(range(0.0, T; length=N))
         TY = eltype(t)

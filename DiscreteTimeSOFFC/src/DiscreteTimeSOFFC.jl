@@ -3,6 +3,7 @@ module DiscreteTimeSOFFC
 using RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 using LinearAlgebra
+import Random
 using DataInterpolations, Distributions
 using Statistics: mean, std
 import JuMP, Symbolics
@@ -56,11 +57,10 @@ end
 export set_directories
 
 #--- Exports ---#
-export AbstractParams, Parameters
-export CompiledProblem, build_problem
-export Dimensions, Settings, Iniguess, Funcs, Ocp, Det, Sooc, Lqg, Soffc, Traj
+export Problem, build_problem
+export Iniguess, Funcs, Det, Sooc, Lqg, Soffc, Traj
 export AbstractSolution, DetSolution, SoocSolution, SoffcSolution
-export build_funcs, build_det, build_sooc, build_lqg, build_iniguess, build_soffc
+export build_det, build_sooc, build_lqg, build_iniguess, build_soffc
 export solve!, is_solved, reset_model!, simulate!, compute_cost!
 export eye, blkdiag, shorten, idiag, vech, unvech, saveload, get_filename, set_par!, diagm
 

@@ -7,11 +7,11 @@
 #   dΣ/dt = (A − BL)Σ + Σ(A − BL)ᵀ + P Cᵀ(HHᵀ)⁻¹ C P,   Σ(0) = 0
 function estimate_cov(soffc)
     lqg = deepcopy(soffc.lqg)   # leave the stored solution untouched
-    (; nx) = soffc.ocp.dim
+    (; nx) = soffc.data.dim
     lqg.Σ = [zeros(nx, nx) for _ in lqg.tspan]
     disc = lqg.discretization
     colloc = ContinuousTimeSOFFC.is_colloc(disc) ?
-             ContinuousTimeSOFFC.OrthogonalCollocation(soffc.ocp.dim.Nnodes, soffc.ocp.dim.Nmeshes; type=disc) :
+             ContinuousTimeSOFFC.OrthogonalCollocation(soffc.data.dim.Nnodes, soffc.data.dim.Nmeshes; type=disc) :
              nothing
     err = ContinuousTimeSOFFC.solve_discrete_Σ!(lqg, colloc)
     err > 1e-8 && @warn "Σ solve residual $err"
@@ -44,48 +44,24 @@ end
 #           with a small noise: C = I, H = ηf I (Proposition 7). Its closed-loop part
 #           is u = L(x − m), of spread tr(L(Σ + P)Lᵀ) → tr(LΣLᵀ) as ηf → 0.
 
-# Full information (limit δ → ∞): y = x + ηf·n
-function outputs_fullinfo(s, t, ξ; ocp)
-    (; ns, ny, nn) = ocp.dim
-    (; ηf) = ocp.par
-    g = zeros(typeof(t), ny)
-    g .= 1.0s[1:ns]
-    H = zeros(typeof(t), ny, nn)
-    for i in 1:ny
-        H[i, i] = ηf
-    end
-    return g, H
-end
-
-# Full observation (light grey sweep): the delayed position channels of `outputs` with
-# the same noise η1/√δ, η2/√δ, plus the undelayed position and velocity with ηp/√δ, ηv/√δ
-#   y = (θ, θ̇, z_prop, z_vis) + diag(ηp, ηv, η1, η2)/√δ · n
-function outputs_fullobs(s, t, ξ; ocp)
-    (; ny, nn) = ocp.dim
-    (; ηp, ηv, η1, η2, δ) = ocp.par
-    g = zeros(typeof(t), ny)
-    g .= 1.0s[1:4]
-    H = zeros(typeof(t), ny, nn)
-    H[1, 1] = ηp / sqrt(δ) # pos.
-    H[2, 2] = ηv / sqrt(δ) # vel.
-    H[3, 3] = η1 / sqrt(δ) # pos. proprioception
-    H[4, 4] = η2 / sqrt(δ) # pos. vision
-    return g, H
-end
-
-# SOFFC on the same plant and cost as `ocp`, observing the whole state (ny = ns) through
+# SOFFC on the same plant and cost as `prob`, observing the whole state (ny = ns) through
 # `outputs_fun`, with the extra parameters `extra` (tunable with set_par!)
-function build_soffc_fullstate(ocp, backend, outputs_fun, problem_name; extra...)
-    (; N, ns, nu, nw) = ocp.dim
-    dim_f = Dimensions(; N, ns, nu, ny=ns, nw)
-    par_f = merge(build_params(), NamedTuple(extra))
-    ocp_f = Ocp(dim_f, par_f, build_settings(dim_f, par_f))
-    fun_f = build_funcs(dynamics, costs, outputs_fun, ocp_f)
-    return build_soffc(ocp_f, fun_f, backend; problem_name)
+function build_soffc_fullstate(prob::Problem, backend, outputs_fun, problem_name; extra...)
+    (; N, ns, nu, nw) = prob.dim
+    dim = (; N, nx=ns, nu, ny=ns, nw)
+    par = merge(build_params(), NamedTuple(extra))
+    set = build_settings(dim, par)
+
+    full_prob = build_problem(;
+        problem_name,
+        dim, par, dynamics, costs, outputs=outputs_fun,
+        set...,
+    )
+    return build_soffc(full_prob, backend)
 end
 
 """
-    sweep_fullobs(ocp, sooc, backend, options, list_δ; ηp=deg2rad(5), ηv=deg2rad(5), filename=nothing)
+    sweep_fullobs(prob, sooc, backend, options, list_δ; ηp=deg2rad(5), ηv=deg2rad(5), filename=nothing)
 
 The δ sweep of the evolution figure with full observation (`outputs_fullobs`): the
 delayed position channels with the same noise as the main model (η1/√δ, η2/√δ), plus
@@ -93,9 +69,9 @@ the undelayed position and velocity with noise ηp/√δ [rad] and ηv/√δ [ra
 metrics as the main sweep, saved to `filename` (`list_*` names) if given.
 Failed solves are recorded in `list_solved` and leave gaps in the metrics.
 """
-function sweep_fullobs(ocp, sooc, backend, options, list_δ;
+function sweep_fullobs(prob::Problem, sooc, backend, options, list_δ;
     ηp=deg2rad(5.0), ηv=deg2rad(5.0), filename=nothing)
-    soffc_f = build_soffc_fullstate(ocp, backend, outputs_fullobs, "inverted_forearm_fullobs"; ηp, ηv)
+    soffc_f = build_soffc_fullstate(prob, backend, outputs_fullobs, "inverted_forearm_fullobs"; ηp, ηv)
     n = length(list_δ)
     r = (; list_δ=collect(list_δ), ηp, ηv, list_unorm_ol=fill(NaN, n), list_unorm_cl=fill(NaN, n),
         list_Lnorm=fill(NaN, n), list_Lpos=fill(NaN, n), list_costs=fill(NaN, n), list_solved=falses(n))
@@ -119,21 +95,21 @@ function sweep_fullobs(ocp, sooc, backend, options, list_δ;
 end
 
 """
-    compute_limits(ocp, sooc, backend, options; ηf=1e-6, filename=nothing)
+    compute_limits(prob, sooc, backend, options; ηf=1e-6, filename=nothing)
 
 Reference values of the evolution figure: the SOOC limit (δ → 0) from the solved
 `sooc`, and the full-information limit (δ → ∞) from a SOFFC run on the same plant
 and cost observing the whole state with noise `ηf`. Saved to `filename` if given
 and the full-information solve converged. The limits are `nothing` if it failed.
 """
-function compute_limits(ocp, sooc, backend, options; ηf=1e-6, filename=nothing)
+function compute_limits(prob::Problem, sooc, backend, options; ηf=1e-6, filename=nothing)
     # δ → 0: open-loop SOOC
     uol = sooc.sol.u
     unorm_ol_sooc = mean(norm(uol[:, k]) for k in axes(uol, 2))
     cost_sooc = sooc.cost
 
     # δ → ∞: full information
-    soffc_f = build_soffc_fullstate(ocp, backend, outputs_fullinfo, "inverted_forearm_fullinfo"; ηf)
+    soffc_f = build_soffc_fullstate(prob, backend, outputs_fullinfo, "inverted_forearm_fullinfo"; ηf)
     # no NLP scaling here: with H = ηf I (HHᵀ ~ 1e-12) the gradient-based scaling makes
     # MadNLP stop at a locally infeasible point (cost 2.46 > SOOC cost)
     solve!(soffc_f; merge(options, (; nlp_scaling=false))..., init=sooc.sol)

@@ -20,9 +20,9 @@ costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
 outputs(x, t, p) = (copy(x), [p.η;;])
 
 prob = build_problem(;
-    dim = Dimensions(N=51, ns=1, nu=1, ny=1, nw=1),
-    par = Parameters(σ=0.1, η=0.05),
-    set = Settings(T=1.0, s0=[1.0]),
+    dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
+    par = (; σ=0.1, η=0.05),
+    T = 1.0, x0 = [1.0],
     dynamics, costs, outputs,
 )
 
@@ -71,8 +71,8 @@ covariance = build_soffc(prob, feedback)
 solve!(covariance; init=soffc.sol)
 ```
 
-For free duration, `ref(t, tf)` receives the trial horizon, so reserve the
-parameter name `tf`. Read the optimized duration from `soffc.sol.T`.
+For free duration, `p.T` gives the trial horizon in the model callbacks.
+Reserve `tf` for the backend and read the optimized duration from `soffc.sol.T`.
 When comparing unconstrained cost-to-go solutions, full KKT evaluates
 the backward Riccati flow one node later than JuMP's implicit Euler
 scheme. Expect differences of order `dt` on a finite grid.
@@ -151,7 +151,7 @@ constrained = ExaBackend(
 
 Event maps receive the augmented mean state `x = [s; ξ]` and physical
 time. They may take a third argument for the parameter named tuple.
-State boxes include `smin/smax` and `ξmin/ξmax`. Terminal `sfmin/sfmax`
+State boxes `x_min` and `x_max` cover the full state. Terminal bounds `xf_min` and `xf_max`
 constrain the mean. See [state chance constraints](chance.md) for the
 probability model and solver choices.
 

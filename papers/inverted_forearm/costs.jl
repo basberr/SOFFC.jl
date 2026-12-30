@@ -1,17 +1,14 @@
-#############################################
-###         Cost functions                ###
-#############################################
+# Stabilise the forearm at the upright equilibrium.
+function costs(x, u, t, p)
+    # Track angle and angular velocity. The two sensory states are unpenalised.
+    xᵣ = [0.0, 0.0]
+    Δx = x[1:2] - xᵣ
 
-function costs(s, u, t, ξ, xᵣ; ocp)
+    Q = Diagonal([10.0, 1.0])
+    R = I
 
-    (; set) = ocp
-
-    (; Q, Qf, R) = set
-
-    x = vcat(s, ξ)
-
-    ℓ = (x - xᵣ)' * Q * (x - xᵣ) + u' * R * u
-    ϕ = (x - xᵣ)' * Qf * (x - xᵣ)
+    ℓ = Δx' * Q * Δx + u' * R * u
+    ϕ = 0.0
 
     return ℓ, ϕ
 end

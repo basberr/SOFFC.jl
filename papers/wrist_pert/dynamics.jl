@@ -2,29 +2,28 @@
 ###         Dynamics functions            ###
 #############################################
 
-function dynamics(s, u, t, ξ, xᵣ; ocp)
+function dynamics(x, u, t, par)
     # ds = f(s,u,t,ξ)dt + G(s,u,t)dw
     # returns f and G
 
-    (; dim, par) = ocp
-    (; nx, nξ, nw) = dim
+    nx, nw = length(x), 7
     (; J, b, σₐ, σₘ, ρ_prop, ρ_vis, ω, γa, γe) = par
 
     # Unpack arguments
-    θ, θ̇, a₁, a₂, e₁, e₂, θ_prop, θ_vis, θ̇_prop = s
+    θ, θ̇, a₁, a₂, e₁, e₂, θ_prop, θ_vis, θ̇_prop = x
 
     # Saturated muscle input ∈ (0, 1): the command after feedback stays in range (the plan has u ∈ [0, 1])
     u₁, u₂ = sat(u[1]), sat(u[2])
 
     # External disturbance
-    τₑ = externaltorque(t, ξ, par)
+    τₑ = externaltorque(t, x[end], par)
 
     # Muscle torque
-    τₘ = muscletorque(s, xᵣ, par)
+    τₘ = muscletorque(x, wrist_target(t, par), par)
 
     # Drift term
-    f = zeros(typeof(t), nx)
-    f .= vcat(θ̇,
+    f = [
+        θ̇,
         (τₘ - b * θ̇ + τₑ) / J,
         (e₁ - a₁) / γa,
         (e₂ - a₂) / γa,
@@ -33,11 +32,11 @@ function dynamics(s, u, t, ξ, xᵣ; ocp)
         (θ - θ_prop) / ρ_prop,
         (θ - θ_vis) / ρ_vis,
         (θ̇ - θ̇_prop) / ρ_prop, # delayed proprioceptive velocity (spindle-like), same lag as the position
-        zeros(nξ) # external random force field
-    )
+        0.0, # the push indicator stays constant
+    ]
 
     # Diffusion term (noise on the command, entering ė through 1/γe like the command itself)
-    G = zeros(typeof(t), nx, nw)
+    G = zeros(eltype(x), nx, nw)
     G[5, 1] = σₐ / γe # additive noise at control level
     G[5, 2] = σₘ * u₁ / γe # multiplicative noise at control level
     G[6, 3] = σₐ / γe # additive noise at control level
@@ -67,7 +66,7 @@ const PULSE_SMOOTH = 0.005 # edge smoothing of the push (s), in the planning mod
 
 function externaltorque(t, ξ, par)
     (; tpert, Apert) = par
-    τₑ = ξ[1] * Apert / 2 * (tanh((t - tpert) / PULSE_SMOOTH) - tanh((t - (tpert + PULSE_WIDTH)) / PULSE_SMOOTH)) # external disturbance torque
+    τₑ = ξ * Apert / 2 * (tanh((t - tpert) / PULSE_SMOOTH) - tanh((t - (tpert + PULSE_WIDTH)) / PULSE_SMOOTH)) # external disturbance torque
     return τₑ
 end
 
@@ -93,3 +92,6 @@ function minjerk_asym(x0, xf, t, tf; a=2, b=3)
     ẋ = (xf - x0) / tf * τ^a * (1 - τ)^b / B
     return x, ẋ
 end
+
+# Desired position and velocity also determine the muscle equilibrium.
+wrist_target(t, p) = minjerk_asym(p.θ0, p.θf, t, p.Tr; a=2.5, b=9)
