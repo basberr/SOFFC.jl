@@ -8,12 +8,14 @@ backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing,
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = Parameters(mp=0.01,   # pole mass [kg]
-    mc=1.0,    # cart mass [kg]
-    l=0.5,    # pole half-length [m]
-    g=9.81,   # gravity [m/s²]
-    σ=0.01,  # motor-noise amplitude
-    η=0.01)   # observation-noise amplitude
+par = (;
+    mp = 0.01,  # pole mass [kg]
+    mc = 1.0,   # cart mass [kg]
+    l  = 0.5,   # pole half-length [m]
+    g  = 9.81,  # gravity [m/s²]
+    σ  = 0.01,  # motor-noise amplitude
+    η  = 0.01,  # observation-noise amplitude
+)
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
@@ -40,7 +42,7 @@ end
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
-dim = Dimensions(N=301, nx=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=51, Nnodes=5)
+dim = (; N=301, nx=4, nu=1, ny=2, nw=2, Nmeshes=51, Nnodes=5)
 
 prob = build_problem(;
     problem_name, dim, par, dynamics, costs, outputs,

@@ -177,7 +177,7 @@ JuMP tightens each finite bound by $\kappa$ marginal standard deviations.
 For a Gaussian marginal, $\kappa = 1.645$ gives approximately 95% coverage
 on one side or 90% in a central interval. State chance bounds apply to all
 finite entries of `x_min` and `x_max`, including uncertain parameters.
-To restrict them to the physical state, set limits only on `dim.idx_s`
+To restrict them to the physical state, set limits only on `prob.dim.idx_s`
 and leave the remaining entries at `-Inf` and `Inf`.
 
 The control and state bounds use the following marginal approximations.

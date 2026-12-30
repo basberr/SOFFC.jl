@@ -1,5 +1,21 @@
 # Model and solver options
 
+## Dimensions and parameters
+
+Pass ordinary named tuples to [`build_problem`](@ref). For example,
+`dim = (; N=51, nx=2, nu=1, nw=1)` declares two states, one control and one
+process noise source. Only `N`, `nx` and `nu` are required. The counts `nw`,
+`ny` (observations) and `nξ` (uncertain parameters at the end of `x`) default
+to zero. Callback sizes must match these counts.
+Continuous-time collocation also accepts positive `Nmeshes` and `Nnodes`, defaulting to `N` and `1`.
+
+When migrating a model, read derived fields such as `prob.dim.ns`,
+`prob.dim.idx_ξ` and `prob.dim.nn` from the constructed problem.
+The observation noise dimension `nn` always equals `ny`.
+
+Supply scalar parameters as `par = (; σ=0.1)`. For a model without user
+parameters, omit `par` or pass `(;)` or `nothing`.
+
 ## Parameter-dependent settings
 
 Pass arrays or functions of `p` for `x0`, `xf`, `P0` and state, endpoint
@@ -7,7 +23,7 @@ or control bounds. For example, the cartpole can have a tunable force limit.
 
 ```julia
 prob = build_problem(; dim, dynamics, costs, outputs,
-    par=merge(par, (u_max=50.0,)), T=1.0, x0=zeros(dim.nx),
+    par=(; par..., u_max=50.0), T=1.0, x0=zeros(dim.nx),
     u_min=p -> fill(-p.u_max, dim.nu), u_max=p -> fill(p.u_max, dim.nu))
 set_par!(prob; u_max=40.0)
 ```
@@ -230,7 +246,7 @@ Chance solves rebuild the events on each call, including iterative solves.
 
 ## Probabilistic constraint tightening with JuMP
 
-The default margin is `κ=1.645`. Set `κ=2.0` in `Parameters(...)` to
+The default margin is `κ=1.645`. Set `κ=2.0` in `par` to
 tighten each selected bound by two standard deviations of the closed-loop
 state or control.
 

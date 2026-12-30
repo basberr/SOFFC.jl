@@ -11,8 +11,8 @@ The state is `x = [q, θ, q̇, θ̇]`. Define the tracking target and weights in
 ```julia
 using ContinuousTimeSOFFC
 
-dim = Dimensions(N=101, nx=4, nu=1, ny=2, nw=4)
-par = Parameters(mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=0.01)
+dim = (; N=101, nx=4, nu=1, ny=2, nw=4)
+par = (; mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.05, η=0.01)
 function dynamics(x, u, t, p)
     (; mp, mc, l, g, σ) = p
     q, θ, q̇, θ̇ = x

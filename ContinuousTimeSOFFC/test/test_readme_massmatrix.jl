@@ -7,12 +7,7 @@ backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:oracle, 
 const problem_name = "cartpole_continuous"
 
 # Scalar problem parameters
-par = (mp=0.01,
-    mc=1.0,
-    l=0.5,
-    g=9.81,
-    σ=0.01,
-    η=0.01)
+par = (; mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
 
 function dynamics(x, u, t, p)
     (; mp, mc, l, g, σ) = p
@@ -48,7 +43,7 @@ function outputs(x, t, p)
     return g, H
 end
 
-dim = Dimensions(N=301, nx=4, nξ=0, nu=1, ny=2, nw=2, Nmeshes=40, Nnodes=10)
+dim = (; N=301, nx=4, nu=1, ny=2, nw=2, Nmeshes=40, Nnodes=10)
 prob = build_problem(;
     problem_name, dim, par, dynamics, costs, outputs,
     u_min=[-50.0], u_max=[50.0],

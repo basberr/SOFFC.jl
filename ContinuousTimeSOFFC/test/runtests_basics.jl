@@ -2,7 +2,7 @@ using Test
 using LinearAlgebra
 using Random, Statistics
 using ContinuousTimeSOFFC
-import ContinuousTimeSOFFC: ProblemData, build_funcs
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 import JuMP
 
 # Alias for brevity — avoids polluting Main with internal symbols
@@ -509,7 +509,7 @@ end
 @testset "Parameter utilities" begin
     dim = Dimensions(N=5, nx=3, nξ=1, nu=1, ny=2, nw=1, nn=2)
     set = (; T=1.0, symb=(:mass,))
-    par = (mass=1.0,)
+    par = (; mass=1.0)
     data = ProblemData(dim, par; set...)
 
     arr = CT.get_par_array(data.par)
@@ -676,7 +676,7 @@ end
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
 
-    par  = (σ=1.0, T=1.0, η=1.0)
+    par  = (; σ=1.0, T=1.0, η=1.0)
     dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
     base = (u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
             symb=(:T,))
@@ -720,7 +720,7 @@ end
 @testset "Collocation – only controls of no collocation point are pinned" begin
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     # Nnodes = 1: forward Radau is implicit Euler, one collocation point per mesh.
     # Its mesh left ends (k ≥ 2) are the previous mesh's collocation point, so
     # only u at t = 0 is free; pinning every left end made u constant.
@@ -749,7 +749,7 @@ end
     # The cost pulls s to 0, so the mean sits on x_min = 0.4 and the noise pushes about
     # half of the samples below it: fix_bounds must keep the state (recorded, and as
     # integrated) inside the box, which clamping only the f/G argument did not.
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     dim = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     set = (; x0=[0.5], x_min=[0.4], x_max=[10.0], u_min=[-10, 0], u_max=[10, 10],
                    )
@@ -838,7 +838,7 @@ end
     using Logging: global_logger, ConsoleLogger, Warn
     global_logger(ConsoleLogger(stderr, Warn))
 
-    par  = (σ=1.0, T=1.0, η=1.0)
+    par  = (; σ=1.0, T=1.0, η=1.0)
     dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1, Nmeshes=10, Nnodes=5)
     base = (x0=[0.5], u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
             symb=(:T,))
@@ -873,7 +873,7 @@ end
     # Test across all collocations and single-step schemes
     schemes = [:euler, :euler_implicit, :trapz, :gaussradau, :gausslegendre, :gaussradau_backward]
 
-    par = (σ=0.5, T=1.0, η=0.1)
+    par = (; σ=0.5, T=1.0, η=0.1)
     dim = Dimensions(N=21, nx=2, nξ=0, nu=1, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=4)
 
     function dyn2(s, u, t, p)
@@ -936,8 +936,8 @@ end
 end
 
 @testset "Initial Guess Bounds Clamping and Rodas5P / ode_exact parity" begin
-    par = (T=1.0,)
-    dim = Dimensions(N=21, nx=2, nξ=0, nu=1, ny=2, nw=2, nn=2, Nmeshes=5, Nnodes=4)
+    par = (; T=1.0)
+    dim = (; N=21, nx=2, nu=1, ny=2, nw=2, Nmeshes=5, Nnodes=4)
 
     function dyn(s, u, t, p)
         # Drift moves state rapidly positive
@@ -1055,7 +1055,7 @@ end
 end
 
 @testset "is_solved and uncomputed Σ" begin
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     dim = Dimensions(N=21, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     set = (; x0=[0.5], u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
                    )
@@ -1077,7 +1077,7 @@ end
     # ϕ = s² + s⁴ around a mean at 0: the NLP sees Qf(0) = 1 (the s⁴ curvature vanishes
     # there). The default estimate must match the NLP cost; the original cost adds
     # exactly E[s_N⁴] on the same sampled paths (the running cost u² is quadratic, ū = 0).
-    par = (σ=0.5, η=0.1, T=1.0)
+    par = (; σ=0.5, η=0.1, T=1.0)
     dim = Dimensions(N=101, nx=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
     set = (; x0=[0.0], x_min=[-10.0], x_max=[10.0], P0=fill(0.04, 1, 1), )
     data = ProblemData(dim, par; set...)

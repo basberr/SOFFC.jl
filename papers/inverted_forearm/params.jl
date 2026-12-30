@@ -4,7 +4,8 @@
 
 function build_params()
 
-    return (m5pound=2.26796185,
+    return (;
+        m5pound=2.26796185,
         grav=9.81,
         le=0.35,
         lc=0.21,

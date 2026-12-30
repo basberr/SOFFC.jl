@@ -1,7 +1,22 @@
 # Public model construction and validation, shared by every formulation.
 
-"""Declare tunable numeric parameters as a named tuple, e.g. `Parameters(σ=0.1)`."""
-Parameters(; kwargs...) = (; kwargs...)
+function _parse_dim(dim)
+    dim isa NamedTuple || throw(ArgumentError("dim must be a NamedTuple, e.g. (; N=51, nx=2, nu=1)"))
+    required = (:N, :nx, :nu)
+    allowed = (required..., :nw, :ny, :nξ)
+    for key in required
+        haskey(dim, key) || throw(ArgumentError("Missing required dimension `$key`"))
+    end
+    for (key, value) in pairs(dim)
+        key in allowed || throw(ArgumentError("Unknown dimension `$key`. Expected one of $allowed"))
+        value isa Integer && !(value isa Bool) || throw(ArgumentError("Dimension `$key` must be an integer"))
+    end
+    return Dimensions(; dim...)
+end
+
+_normalize_par(par::NamedTuple) = par
+_normalize_par(::Nothing) = (;)
+_normalize_par(par) = throw(ArgumentError("par must be a NamedTuple, e.g. (; σ=0.1), or nothing"))
 
 """A compiled model shared by the deterministic, SOOC and SOFFC formulations."""
 struct Problem{D<:ProblemData,F<:Funcs}
@@ -133,9 +148,18 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
 end
 
 """
-    build_problem(; dim, dynamics, costs, outputs=nothing, par=Parameters(), problem_name="", ...)
+    build_problem(; dim, dynamics, costs, outputs=nothing, par=(;), problem_name="", ...)
 
-Compile a model once. Supply `T` directly or in `par`. Use `x0`, `xf` for fixed
+Compile a model once. Supply `dim` as a named tuple with integer entries
+`N` (grid size), `nx` (total states) and `nu` (controls). Declare `nw` for
+process noise and `ny` for observations. Both default to zero. Optional
+`nξ=0` labels the last state components as uncertain parameters.
+Read the validated dimensions and derived fields `ns`, `nn=ny`, `nc`,
+`idx_s` and `idx_ξ` from `prob.dim`.
+
+Pass tunable scalar parameters as a named tuple, e.g. `par=(; σ=0.1)`.
+Omit `par` or pass `(;)` or `nothing` for a parameter-free model.
+Supply `T` directly or in `par`. Use `x0`, `xf` for fixed
 endpoints (NaN entries are free), or paired `x0_min`, `x0_max`, `xf_min`, `xf_max`.
 State and control bounds (`x_min`, `x_max`, `u_min`, `u_max`), endpoint values and
 initial covariance `P0` accept arrays or functions of the current parameters.
@@ -147,9 +171,9 @@ Define `dynamics(x,u,t,p)` returning `f` when `nw=0`, `(f,G)` or `(f,G,M)`, and
 any callback for mean-dependent models. Local derivatives hold it fixed.
 Set `cost_scale` to multiply the entire cost (default 1). Use `p.T` for the horizon. Compilation options include `cse` and `symbolic_simplify`, plus `filter_exact` and `semi_implicit`.
 """
-function build_problem(; dim::Dimensions, dynamics, costs, outputs=nothing,
-    par=Parameters(), problem_name::String="", cse=true, symbolic_simplify=false, filter_exact=false, semi_implicit=false, kwargs...)
-    data = ProblemData(dim, par; kwargs...)
+function build_problem(; dim, dynamics, costs, outputs=nothing,
+    par=(;), problem_name::String="", cse=true, symbolic_simplify=false, filter_exact=false, semi_implicit=false, kwargs...)
+    data = ProblemData(_parse_dim(dim), _normalize_par(par); kwargs...)
     fun = build_funcs(dynamics, costs, outputs, data; cse, symbolic_simplify, filter_exact, semi_implicit)
     return Problem(problem_name, data, fun)
 end

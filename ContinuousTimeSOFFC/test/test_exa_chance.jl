@@ -1,7 +1,7 @@
 module ExaChanceTests
 
 using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
-import ContinuousTimeSOFFC: ProblemData, build_funcs
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 const ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
 
 # Only position is observed. Both process and observation noise depend on the plan.

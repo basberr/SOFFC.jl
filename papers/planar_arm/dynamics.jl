@@ -20,33 +20,34 @@ function dynamics(x, u, t, par)
     q̈₁, q̈₂ = q̈
 
     # Drift
-    f = zeros(typeof(t), nx)
-    f[1] = q̇₁
-    f[2] = q̇₂
-    f[3] = q̈₁
-    f[4] = q̈₂
+    f = [
+        q̇₁,
+        q̇₂,
+        q̈₁,
+        q̈₂,
 
-    f[5] = (e₁ - a₁) / γ
-    f[6] = (e₂ - a₂) / γ
-    f[7] = (e₃ - a₃) / γ
-    f[8] = (e₄ - a₄) / γ
-    f[9] = (e₅ - a₅) / γ
-    f[10] = (e₆ - a₆) / γ
+        (e₁ - a₁) / γ,
+        (e₂ - a₂) / γ,
+        (e₃ - a₃) / γ,
+        (e₄ - a₄) / γ,
+        (e₅ - a₅) / γ,
+        (e₆ - a₆) / γ,
 
-    f[11] = (u₁ - e₁) / γ
-    f[12] = (u₂ - e₂) / γ
-    f[13] = (u₃ - e₃) / γ
-    f[14] = (u₄ - e₄) / γ
-    f[15] = (u₅ - e₅) / γ
-    f[16] = (u₆ - e₆) / γ
+        (u₁ - e₁) / γ,
+        (u₂ - e₂) / γ,
+        (u₃ - e₃) / γ,
+        (u₄ - e₄) / γ,
+        (u₅ - e₅) / γ,
+        (u₆ - e₆) / γ,
 
-    f[17] = (q₁ - zq₁) / ρ
-    f[18] = (q₂ - zq₂) / ρ
+        (q₁ - zq₁) / ρ,
+        (q₂ - zq₂) / ρ,
+    ]
 
     # Diffusion
-    G = zeros(typeof(t), nx, nw)
+    G = zeros(eltype(x), nx, nw)
     for k = 11:16
-        G[k, k-10] = σₐ + σₘ * ũ[k-10] # additive noise
+        G[k, k-10] = σₐ + σₘ * ũ[k-10] # additive and signal-dependent noise
     end
     G[17, 7] = ω1 # additional noise on the observed delayed position
     G[18, 8] = ω2 # additional noise on the observed delayed position
@@ -297,14 +298,14 @@ end
 
 function find_a0(q0, q̇0, dim, par)
 
-    (; nu, nξ, nx) = dim
+    (; nu) = dim
 
     function my_obj(a)
         return sum(a .^ 2)
     end
 
     function my_con(a)
-        x = vcat(q0, q̇0, a..., zeros(nξ), zeros(nx))
+        x = vcat(q0, q̇0, a, a, q0)  # Same initial state as in build_settings
         tau0 = muscletorque(x, zeros(nu), par)
         return tau0
     end

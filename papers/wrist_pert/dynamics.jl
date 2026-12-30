@@ -22,8 +22,8 @@ function dynamics(x, u, t, par)
     τₘ = muscletorque(x, wrist_target(t, par), par)
 
     # Drift term
-    f = zeros(typeof(t), nx)
-    f .= vcat(θ̇,
+    f = [
+        θ̇,
         (τₘ - b * θ̇ + τₑ) / J,
         (e₁ - a₁) / γa,
         (e₂ - a₂) / γa,
@@ -32,11 +32,11 @@ function dynamics(x, u, t, par)
         (θ - θ_prop) / ρ_prop,
         (θ - θ_vis) / ρ_vis,
         (θ̇ - θ̇_prop) / ρ_prop, # delayed proprioceptive velocity (spindle-like), same lag as the position
-        0.0 # external random force field
-    )
+        0.0, # the push indicator stays constant
+    ]
 
     # Diffusion term (noise on the command, entering ė through 1/γe like the command itself)
-    G = zeros(typeof(t), nx, nw)
+    G = zeros(eltype(x), nx, nw)
     G[5, 1] = σₐ / γe # additive noise at control level
     G[5, 2] = σₘ * u₁ / γe # multiplicative noise at control level
     G[6, 3] = σₐ / γe # additive noise at control level

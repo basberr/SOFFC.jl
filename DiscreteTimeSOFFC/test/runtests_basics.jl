@@ -5,7 +5,7 @@ global_logger(ConsoleLogger(stderr, Warn))
 using LinearAlgebra
 using Random, Statistics
 using DiscreteTimeSOFFC
-import DiscreteTimeSOFFC: ProblemData, build_funcs
+import DiscreteTimeSOFFC: Dimensions, ProblemData, build_funcs
 
 @testset "Fixed endpoints and deferred SOFFC setup" begin
     dim = Dimensions(N=5, nx=1, nu=1, nw=1, ny=1)
@@ -104,7 +104,7 @@ function _bc_outputs(s, t, p)
 end
 
 @testset "BoundaryConditions – NLP" begin
-    par  = (σ=1.0, T=1.0, η=1.0)
+    par  = (; σ=1.0, T=1.0, η=1.0)
     dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     base = (u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
             symb=(:T,))
@@ -143,7 +143,7 @@ end
     # The cost pulls s to 0, so the mean sits on x_min = 0.4 and the noise pushes about
     # half of the samples below it. The state used by the dynamics was already clamped;
     # the record (and so the costs) must be too, including the last node.
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     dim = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     set = (; x0=[0.5], x_min=[0.4], x_max=[10.0], u_min=[-10, 0], u_max=[10, 10],
                    )
@@ -169,7 +169,7 @@ end
 end
 
 @testset "Global cost rescaling" begin
-    par  = (σ=1.0, T=1.0, η=1.0)
+    par  = (; σ=1.0, T=1.0, η=1.0)
     dim  = Dimensions(N=51, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     base = (x0=[0.5], u_min=[-10, 0], u_max=[10, 10], x_min=[-10.0], x_max=[10.0],
             symb=(:T,))
@@ -219,7 +219,7 @@ end
 # ============================================================
 
 @testset "Keyword errors" begin
-    par  = (σ=1.0, T=1.0, η=1.0)
+    par  = (; σ=1.0, T=1.0, η=1.0)
     dim  = Dimensions(N=11, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     set  = (; x0=[0.5], u_min=[-10, 0], u_max=[10, 10], )
     data  = ProblemData(dim, par; set...)
@@ -237,7 +237,7 @@ end
 end
 
 @testset "is_solved and uncomputed Σ" begin
-    par = (σ=1.0, T=1.0, η=1.0)
+    par = (; σ=1.0, T=1.0, η=1.0)
     dim = Dimensions(N=21, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
     set = (; x0=[0.5], u_min=[-10, 0], u_max=[10, 10], )
     data = ProblemData(dim, par; set...)
@@ -263,7 +263,7 @@ end
     # ϕ = s² + s⁴ around a mean at 0: the NLP sees Qf(0) = 1 (the s⁴ curvature vanishes
     # there). The default estimate must match the NLP cost; the original cost adds
     # exactly E[s_N⁴] on the same sampled paths (the running cost u² is quadratic, ū = 0).
-    par = (σ=0.5, η=0.1, T=1.0)
+    par = (; σ=0.5, η=0.1, T=1.0)
     dim = Dimensions(N=51, nx=1, nξ=0, nu=1, ny=1, nw=1, nn=1)
     set = (; x0=[0.0], P0=fill(0.04, 1, 1), )
     data = ProblemData(dim, par; set...)
@@ -283,7 +283,7 @@ end
 
 @testset "P⁻ ⪰ P⁺ and empirical Traj covariances" begin
     # 2-state linear double integrator with position-only observation (ny = 1 < nx = 2)
-    par = (σ = 0.2, T = 1.0, η = 0.1)
+    par = (; σ = 0.2, T = 1.0, η = 0.1)
     di_dyn(s, u, t, p) = (
         [s[1] + 0.05 * s[2], s[2] + 0.05 * u[1]],
         (G = zeros(typeof(t), 2, 1); G[2, 1] = p.σ; G)

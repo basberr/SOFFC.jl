@@ -3,7 +3,7 @@ using Random  # Autoscale_Invariance: fixed-seed perturbation
 
 using LinearAlgebra
 using DiscreteTimeSOFFC
-import DiscreteTimeSOFFC: ProblemData, build_funcs
+import DiscreteTimeSOFFC: Dimensions, ProblemData, build_funcs
 using JuMP
 
 # Keep any saved warm-start files (save_inifile=true) out of test/
@@ -38,9 +38,7 @@ function outputs(s, t, p)
     return g, H
 end
 
-par = (σ=1.0,
-    T=1.0,
-    η=1.0)
+par = (; σ = 1.0, T = 1.0, η = 1.0)
 
 
 println("------------- first series of tests -----------------")

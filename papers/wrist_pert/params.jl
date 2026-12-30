@@ -1,6 +1,6 @@
 # Scalar tunable parameters
-function create_params()
-    return (
+function build_params()
+    return (;
         # Specific parameters for the dynamics
         J=0.0055, # combined inertia (hand + handle) (kg·m²)
         b=0.02, # passive joint viscosity (N·m·s/rad)
@@ -42,5 +42,3 @@ function create_params()
     )
 
 end
-
-par = create_params()

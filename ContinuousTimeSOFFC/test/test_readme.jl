@@ -3,12 +3,14 @@ using ContinuousTimeSOFFC
 const problem_name = "cartpole"
 
 # ── Parameters ───────────────────────────────────────────────────────────────
-par = Parameters(mp = 0.01,   # pole mass [kg]
-       mc = 1.0,    # cart mass [kg]
-        l = 0.5,    # pole half-length [m]
-        g = 9.81,   # gravity [m/s²]
-        σ = 0.01,  # motor-noise amplitude
-        η = 0.01)   # observation-noise amplitude
+par = (;
+    mp = 0.01,  # pole mass [kg]
+    mc = 1.0,   # cart mass [kg]
+    l  = 0.5,   # pole half-length [m]
+    g  = 9.81,  # gravity [m/s²]
+    σ  = 0.01,  # motor-noise amplitude
+    η  = 0.01,  # observation-noise amplitude
+)
 
 # ── Problem functions ─────────────────────────────────────────────────────────
 #
@@ -24,7 +26,7 @@ function dynamics(x, u, t, p)
     q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
     θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
     f = [q̇, θ̇, q̈, θ̈]
-    G = [ 0 0; 0 0; σ*u[1]/D  0; 0  -σ*u[1]*cos(θ)/(l*D)]
+    G = [0 0; 0 0; σ*u[1]/D 0; 0 -σ*u[1]*cos(θ)/(l*D)]
     return f, G
 end
 
@@ -36,16 +38,16 @@ end
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
 # ── Dimensions and settings ───────────────────────────────────────────────────
-dim = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=2)
+dim = (; N=101, nx=4, nu=1, ny=2, nw=2)
 
 prob = build_problem(;
     problem_name, dim, par, dynamics, costs, outputs,
-    u_min = [-50.0], u_max = [50.0],
-    x_min = [-10.0, -2π, -50.0, -50.0],
-    x_max = [ 10.0,  2π,  50.0,  50.0],
-    x0   = zeros(4),
-    P0   = 1e-4 * eye(4),    # initial state covariance
-    T    = 3.0,
+    u_min=[-50.0], u_max=[50.0],
+    x_min=[-10.0, -2π, -50.0, -50.0],
+    x_max=[10.0, 2π, 50.0, 50.0],
+    x0=zeros(4),
+    P0=1e-4 * eye(4),    # initial state covariance
+    T=3.0,
 )
 
 deter = build_det(prob)

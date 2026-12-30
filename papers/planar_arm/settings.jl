@@ -1,5 +1,4 @@
 function build_settings(dim, par)
-
     (; nx, nu) = dim
     (; l₁, l₂) = par
 
@@ -13,7 +12,7 @@ function build_settings(dim, par)
 
     nq = 2 # number of degrees of freedom of the arm
 
-    # Initial & final states 
+    # Initial & final states
     cart0, cartf = arm_endpoints()
     q0 = inv_kin(cart0, (; l₁, l₂))
     q̇0 = zeros(nq)

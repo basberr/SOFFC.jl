@@ -57,9 +57,8 @@ end
 export set_directories
 
 #--- Exports ---#
-export AbstractParams, Parameters
 export Problem, build_problem
-export Dimensions, Iniguess, Funcs, Det, Sooc, Lqg, Soffc, Traj
+export Iniguess, Funcs, Det, Sooc, Lqg, Soffc, Traj
 export AbstractSolution, DetSolution, SoocSolution, SoffcSolution
 export build_det, build_sooc, build_lqg, build_iniguess, build_soffc
 export solve!, is_solved, reset_model!, simulate!, compute_cost!

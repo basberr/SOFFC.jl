@@ -68,8 +68,8 @@ outputs(x, t, p) = (copy(x), [p.η;;])
 
 prob = build_problem(;
     problem_name = "scalar",
-    dim = Dimensions(N=51, nx=1, nu=1, ny=1, nw=1),
-    par = Parameters(σ=0.1, η=0.05),
+    dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
+    par = (; σ=0.1, η=0.05),
     T = 1.0, x0 = [1.0],
     dynamics, costs, outputs,
 )
@@ -123,6 +123,11 @@ julia> include("inverted_forearm/run.jl")
 3. Open a script, e.g. `inverted_forearm/run.jl`, and run it with
    *Julia: Execute File in REPL* (the ▶ button at the top right of the editor).
    The figures appear in the plot pane and are also saved to the script's `figures/` folder.
+
+To build the model alone, run the beginning of each `run.jl` through the
+`build_problem` call. The grid and parameters are defined there. Bounds
+and initial conditions live in `settings.jl`. Use a separate Julia session
+for each example because the scripts share callback names.
 
 ## References
 

@@ -15,15 +15,15 @@ function dynamics(x, u, t, par)
     u₁, u₂ = ũ[1], ũ[2]
 
     # Drift term
-    f = zeros(typeof(t), nx)
-    f .= vcat(θ̇,
+    f = [
+        θ̇,
         (kn * (u₁ - u₂) - ks * (u₁ + u₂) * θ - kv * (u₁ + u₂) * θ̇ - visc * θ̇ - stiff * θ + k * sin(θ)) / J,
         (θ - zθ_prop) / ρ1, # observed variables
         (θ - zθ_vis) / ρ2, # observed variables
-    )
+    ]
 
     # Diffusion term
-    G = zeros(typeof(t), nx, nw) # 4 x 3 matrix ...
+    G = zeros(eltype(x), nx, nw) # 4 x 3 matrix ...
     # additive noise
     G[2, 1] = σₐ
     G[3, 2] = ω1 # additional noise on the observed delayed proprioception

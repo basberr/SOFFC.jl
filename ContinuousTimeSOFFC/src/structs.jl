@@ -36,6 +36,7 @@ struct Dimensions
     function Dimensions(; N, nx, nu, nw=0, ny=0, nn=ny, nξ=0, Nmeshes=N, Nnodes=1)
         N >= 2 && nx > 0 && nu > 0 && nw >= 0 && ny >= 0 ||
             throw(ArgumentError("Require N ≥ 2, nx and nu positive, nw and ny nonnegative"))
+        Nmeshes >= 1 && Nnodes >= 1 || throw(ArgumentError("Nmeshes and Nnodes must be positive"))
         nn == ny || throw(DimensionMismatch("Expected nn = ny, got $nn and $ny"))
         0 <= nξ <= nx || throw(ArgumentError("Expected 0 ≤ nξ ≤ nx"))
         ns = nx - nξ

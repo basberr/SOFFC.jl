@@ -1,6 +1,6 @@
 function build_settings(dim, par)
-
-    (; nu, ns) = dim
+    (; nu, nx, nξ) = dim
+    ns = nx - nξ
 
     (; θ0, θf) = par
 

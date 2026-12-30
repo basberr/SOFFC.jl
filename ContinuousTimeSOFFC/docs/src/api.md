@@ -3,11 +3,8 @@
 ## Problem setup
 
 ```@docs
-Dimensions
-Parameters
 build_problem
 Problem
-AbstractParams
 ```
 
 ## Choosing a formulation

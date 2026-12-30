@@ -27,7 +27,7 @@ using DiscreteTimeSOFFC
 const problem_name = "cartpole_discrete"
 
 # Scalar problem parameters
-par = Parameters(mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
+par = (; mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
 
 # Dynamics, costs, outputs
 function dynamics(x, u, t, p)
@@ -49,7 +49,7 @@ end
 
 outputs(x, t, p) = (x[1:2], p.η * eye(2))
 
-dim = Dimensions(N=101, nx=4, nξ=0, nu=1, ny=2, nw=2)
+dim = (; N=101, nx=4, nu=1, ny=2, nw=2)
 prob = build_problem(;
     problem_name, dim, par, dynamics, costs, outputs,
     T=1.0, x0=zeros(dim.nx), P0=1e-4 * eye(dim.nx),

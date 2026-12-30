@@ -12,40 +12,29 @@ using DiscreteTimeSOFFC
 set_directories(@__DIR__) # save inifiles in this directory
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
-#--------------------------
-# User-defined parameters
-#--------------------------
-
-# Build compiled user-defined functions
 backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
-const problem_name = "wrist_pert_disc"
-
-include("dynamics.jl") # Define the dynamics, f and G 
-include("outputs.jl") # Define the outputs, g and H 
-include("costs.jl") # Define the costs, integral and terminal
-include("params.jl") # Define the tunable (scalar) parameters
-include("settings.jl") # Define the overall settings
-include("figures.jl")  # Define the specific result figures for this problem
+include("params.jl")
+include("dynamics.jl")
+include("costs.jl")
+include("outputs.jl")
+include("settings.jl")
+include("figures.jl")
 isfile(joinpath(@__DIR__, "export_data.jl")) && include("export_data.jl") # CSV export of the figure data (needs CSV and DataFrames), optional
-
-#----- Define main structures -----#
-
-# Define the dimensions of the optimal control problem SOFFC
-# s = [θ, θ̇, a₁, a₂, e₁, e₂, θ_prop, θ_vis, θ̇_prop] (position sensed by proprioception and vision, velocity by proprioception only, same delays)
-# nξ = 1: ξ = 1 pushed, ξ = 0 unpushed
-dim = Dimensions(N=501, nx=10, nξ=1, nu=2, ny=3, nw=7);
-
-# Parameters (disturbance of the simulated condition)
-par = create_params()
 
 # push onsets (s) from t=0
 # Start-target exit of the reference and BL mean (137 ms) + the measured onset times 144/276/452 ms
 # from the start-target exit (see paper's Table)
 tpert = Dict(0.0 => 0.0, 0.3 => 0.28, 0.6 => 0.41, 0.9 => 0.59)
 
-prob = build_problem(; problem_name, dim, par, dynamics, costs, outputs,
-    build_settings(dim, par)...)
+# The last state is the push indicator ξ (1 if pushed, 0 otherwise).
+dim = (; N=501, nx=10, nξ=1, nu=2, ny=3, nw=7)
+par = build_params()
+prob = build_problem(;
+    problem_name="wrist_pert_disc",
+    dim, par, dynamics, costs, outputs,
+    build_settings(dim, par)...,
+)
 
 #---- Solve ----#
 options = (;
@@ -74,7 +63,7 @@ soffc = build_soffc(prob, backend);
 #------ Effect of timing (compare with exp data) ------#
 listdpert = [0.0, 0.3, 0.6, 0.9]
 # co-contraction is averaged over the whole trial, from 0 to T, as in run_continuous.jl
-const CC_WINDOW = (0.0, par.T)
+const CC_WINDOW = (0.0, prob.T)
 listCoCont, listCoContMax = Float64[], Float64[] # planned mean trajectory: mean and max co-contraction a₁ + a₂ in CC_WINDOW
 listCoContSim, listCoContMaxSim = Float64[], Float64[] # simulated trials: mean over CC_WINDOW and trials, mean of the per-trial max
 condres = [] # per condition (BL, Early, Mid, Late), each with its own plan: simulated trials (half unpushed, half pushed) and parameters
@@ -107,7 +96,7 @@ for (k, dpert) in enumerate(listdpert)
     # Traj struct to hold n simulated trajectories
     traj = Traj(soffc; n=NTRIALS)
     # Plot trajectories: half unperturbed (ξ = 0), half perturbed (ξ = 1)
-    ξ0 = zeros(dim.nξ, traj.n)
+    ξ0 = zeros(prob.dim.nξ, traj.n)
     ξ0[:, (traj.n÷2+1):end] .= 1.0
     simulate!(traj, soffc; ff_control=false, ξ0=ξ0, fix_bounds=true) # on the solver grid (dt = T/(N-1))
     # noise-free twins (one unpushed, one pushed): the response to the push without Monte-Carlo noise

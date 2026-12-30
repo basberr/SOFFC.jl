@@ -1,13 +1,45 @@
 import Random, JuMP
 using Test, LinearAlgebra, DiscreteTimeSOFFC
 
+@testset "Named tuple inputs" begin
+    dim = (; N=5, nx=2, nu=1)
+    args = (; T=1.0, dynamics=(x,u,t,p) -> [x[2], u[1]],
+        costs=(x,u,t,p) -> (sum(abs2, u), sum(abs2, x)))
+    prob = build_problem(; dim, args...)
+    @test prob.dim isa DiscreteTimeSOFFC.Dimensions
+    @test prob.dim.nw == prob.dim.ny == prob.dim.nn == prob.dim.nξ == 0
+    @test prob.dim.ns == 2 && prob.dim.nc == 3
+    @test prob.dim.idx_s == 1:2 && isempty(prob.dim.idx_ξ)
+    @test all(k -> k ∉ names(DiscreteTimeSOFFC), (:Dimensions, :Parameters, :AbstractParams))
+    for par in ((;), nothing)
+        other = build_problem(; dim, par, args...)
+        @test other.par == prob.par
+    end
+    for bad in (nothing, (5, 2, 1), prob.dim, (; nx=2, nu=1), (; N=5, nu=1),
+                (; N=5, nx=2), (; dim..., typo=1), (; dim..., nn=0),
+                (; dim..., N=5.0), (; dim..., nw=true))
+        @test_throws ArgumentError build_problem(; dim=bad, args...)
+    end
+    @test_throws ArgumentError build_problem(; dim, args..., par=Dict(:σ => 0.1))
+    @test_throws ArgumentError build_problem(; dim, args..., par=())
+    noisy(x,u,t,p) = ([x[2], u[1]], [0.0; 0.1;;])
+    observe(x,t,p) = ([x[1]], [1.0;;])
+    @test_throws DimensionMismatch build_problem(; dim, args..., dynamics=noisy)
+    @test_throws DimensionMismatch build_problem(; dim, args..., outputs=observe)
+    @test_throws DimensionMismatch build_problem(; dim=(; dim..., nw=2), args..., dynamics=noisy)
+    @test_throws DimensionMismatch build_problem(; dim=(; dim..., ny=2), args..., outputs=observe)
+    @test_throws DimensionMismatch build_problem(; dim=(; dim..., ny=1), args...,
+        outputs=(x,t,p) -> ([x[1]], ones(1,2)))
+    @test_throws ArgumentError build_problem(; dim=(; dim..., Nnodes=1), args...)
+end
+
 @testset "Public problem API" begin
-    dim = Dimensions(N=11, nx=2, nξ=1, nu=1, nw=1, ny=1)
+    dim = (; N=11, nx=2, nξ=1, nu=1, nw=1, ny=1)
     dynamics(x,u,t,p) = ([u[1] + x[2], 0.0], [p.σ; 0.0;;])
     costs(x,u,t,p) = error("The mean-aware signature should take precedence")
     costs(x,u,t,p,x̄) = ((x[1] - x̄[1])^2 + u[1]^2, (x[1] - t/p.T)^2)
     outputs(x,t,p,x̄) = ([x[1] - x̄[1]], [1.0;;])
-    args = (; dim, dynamics, costs, outputs, T=1.0, par=Parameters(σ=1))
+    args = (; dim, dynamics, costs, outputs, T=1.0, par=(; σ=1))
     initial = zeros(2)
     prob = build_problem(; args..., problem_name="toy", x0=initial,
         P0=p -> diagm([p.σ, 0.0]), u_min=[0.0], u_max=p -> [p.σ])
@@ -17,6 +49,7 @@ using Test, LinearAlgebra, DiscreteTimeSOFFC
     @test prob.T == prob.par.T == 1.0
     @test prob.cost_scale == 1.0
     @test prob.dim.idx_s == 1:1 && prob.dim.idx_ξ == 2:2
+    @test prob.dim.nn == prob.dim.ny == 1
     @test prob.x_min == fill(-Inf, 2)
     @test prob.x0_min == prob.x0_max == zeros(2)
     @test prob.u_max == [1.0]
@@ -56,12 +89,12 @@ using Test, LinearAlgebra, DiscreteTimeSOFFC
     @test_throws ArgumentError build_problem(; args..., costs=(x,u,t,p) -> (0.0, u[1]^2))
     @test_throws DimensionMismatch build_problem(; args..., outputs=(x,t,p)->(x,[1.0;;]))
     @test_throws ArgumentError build_problem(; args..., cost_scale=0.0)
-    @test_throws ArgumentError build_problem(; args..., par=(T=2.0, σ=1.0))
+    @test_throws ArgumentError build_problem(; args..., par=(; T=2.0, σ=1.0))
     broken(x,u,t,p) = error("error inside dynamics")
     @test_throws "error inside dynamics" build_problem(; args..., dynamics=broken)
     @test_throws DimensionMismatch build_sooc(prob; P_min=zeros(1,1))
     @test_throws ArgumentError build_soffc(prob; S_min=ones(2,2), S_max=zeros(2,2))
-    draw(values, idx, ξ0) = DiscreteTimeSOFFC._initial_sampler(dim, x, zeros(2,2), 2, values, idx, ξ0)
+    draw(values, idx, ξ0) = DiscreteTimeSOFFC._initial_sampler(prob.dim, x, zeros(2,2), 2, values, idx, ξ0)
     @test draw(nothing, nothing, [0.1 0.2])(nothing, 2) == [2.0, 0.2]
     @test draw([3.0], [1], nothing)(nothing, 1) == [3.0, 0.0]
     @test_throws ArgumentError draw([1.0], [1], [1.0])
@@ -70,7 +103,7 @@ using Test, LinearAlgebra, DiscreteTimeSOFFC
 end
 
 @testset "Parameter-free deterministic model" begin
-    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1), T=1.0,
+    prob = build_problem(; dim=(; N=9, nx=1, nu=1), T=1.0,
         dynamics=(x,u,t,p) -> [u[1]], costs=(x,u,t,p) -> (u[1]^2, 0.0),
         x0=[0.0], xf=[1.0])
     @test !prob.fun.uses_mean
@@ -81,8 +114,8 @@ end
 end
 
 @testset "Parameter updates and matrix bounds" begin
-    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, nw=1, ny=1), T=1.0,
-        par=Parameters(a=1.0), x0=p -> [p.a], P0=[0.01;;],
+    prob = build_problem(; dim=(; N=9, nx=1, nu=1, nw=1, ny=1), T=1.0,
+        par=(; a=1.0), x0=p -> [p.a], P0=[0.01;;],
         dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]),
         costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
         outputs=(x,t,p) -> (x, [1.0;;]))
@@ -110,10 +143,10 @@ end
 end
 
 @testset "Parameter validation and structural updates" begin
-    args = (; dim=Dimensions(N=6, nx=1, nu=1, ny=1), T=1.0,
+    args = (; dim=(; N=6, nx=1, nu=1, ny=1), T=1.0,
         dynamics=(x,u,t,p) -> [u[1]], costs=(x,u,t,p) -> (u[1]^2, x[1]^2),
         outputs=(x,t,p) -> (x, [1.0;;]), x0=p -> [p.a > 0 ? 1.0 : NaN])
-    prob = build_problem(; args..., par=(a=1.0,))
+    prob = build_problem(; args..., par=(; a=1.0))
     for invalid in ((ϵmin=0.0,), (κ=-1.0,), (κ=Inf,), (δ=-0.1,),)
         @test_throws ArgumentError build_problem(; args..., par=merge((a=1.0,), invalid))
         @test_throws ArgumentError set_par!(prob; a=0.0, invalid...)
@@ -137,7 +170,7 @@ end
 
 @testset "Active physical covariance limit" begin
     # P(T) = 0.01 + ∫u² dt. The unconstrained u = 1 exceeds the cap.
-    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, nw=1),
+    prob = build_problem(; dim=(; N=9, nx=1, nu=1, nw=1),
         T=1.0, x0=[0.0], P0=[0.01;;], dynamics=(x,u,t,p) -> ([u[1]], [u[1];;]),
         costs=(x,u,t,p) -> ((u[1]-1)^2, 0.0))
     q = build_sooc(prob; P_max=[0.26;;])
@@ -149,7 +182,7 @@ end
 end
 
 @testset "Mean-dependent dynamics and singular initial covariance" begin
-    args = (; dim=Dimensions(N=7, nx=2, nξ=1, nu=1, nw=1), T=1.0,
+    args = (; dim=(; N=7, nx=2, nξ=1, nu=1, nw=1), T=1.0,
         x0=[1.0, 0.0], P0=diagm([0.0, 0.01]),
         costs=(x,u,t,p,x̄) -> ((x[1]-x̄[1])^2 + u[1]^2, x[1]^2))
     dyn(x,u,t,p,x̄) = ([u[1] + x̄[1] - x[1], 0.0], [0.1; 0.0;;])
@@ -174,8 +207,8 @@ end
 end
 
 @testset "Bi-level model revision and delayed mean" begin
-    prob = build_problem(; dim=Dimensions(N=9, nx=1, nu=1, ny=1, nw=1),
-        T=1.0, par=(δ=0.25, a=1.0), x0=p -> [p.a], P0=[0.01;;],
+    prob = build_problem(; dim=(; N=9, nx=1, nu=1, ny=1, nw=1),
+        T=1.0, par=(; δ=0.25, a=1.0), x0=p -> [p.a], P0=[0.01;;],
         dynamics=(x,u,t,p) -> ([p.T*u[1]], [0.1;;]),
         costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
         outputs=(x,t,p,x̄) -> (x - x̄, [1.0;;]))

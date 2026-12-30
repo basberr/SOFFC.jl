@@ -13,38 +13,30 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
+using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 
 # Set path to store the results (iniguess & figures)
 set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 
-# Build compiled user-defined functions
-#backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing) # Slower backend
+include("params.jl")
+include("dynamics.jl")
+include("costs.jl")
+include("outputs.jl")
+include("settings.jl")
+include("figures.jl")
 
-using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
-backend = ExaBackend(linear_solver=:sweeps) # defaults to :blocktridiag for the inner solver
+backend = ExaBackend(linear_solver=:sweeps)
+# backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
-#--------------------------
-# User-defined parameters 
-#--------------------------
-
-problem_name = "planar_arm"
-
-include("dynamics.jl") # Define the dynamics, f and G
-include("outputs.jl") # Define the outputs, g and H
-include("costs.jl") # Define the costs, integral and terminal
-include("params.jl") # Define the tunable (scalar) parameters
-include("settings.jl") # Define the overall settings
-include("figures.jl") # Define functions to plot the results
-
-# Define the dimensions of the optimal control problem SOFFC
-dim = Dimensions(N=376, nx=18, nu=6, ny=2, nw=8)
-
-# Create the parameters
+# x = [q (2), q̇ (2), activations (6), excitations (6), delayed angles (2)]
+dim = (; N=376, nx=18, nu=6, ny=2, nw=8)
 par = build_params()
-
-prob = build_problem(; problem_name, dim, par, dynamics, costs, outputs,
-    build_settings(dim, par)...)
+prob = build_problem(;
+    problem_name="planar_arm",
+    dim, par, dynamics, costs, outputs,
+    build_settings(dim, par)...,
+)
 
 # Deterministic solution + LQG completion as initial guess
 #deter = build_det(prob, backend) # build deterministic problem
@@ -94,7 +86,7 @@ for eta in list_eta
         @time solve!(soffc; soffc_opts..., init=init)
         is_solved(soffc) || error("Planar arm: SOFFC did not converge for Apert = $Apert, η = $eta.")
 
-        (; ns, nx, nc, nu, nw, nξ, N) = prob.dim
+        (; nu, N) = prob.dim
 
         (; k0, k, b0, b, r1, r2, r3, r4, r5, r6, a1, a2, a3, a4, a5, a6, a7, a8,
             lml01, lml02, lml03, lml04, lml05, lml06) = prob.par
@@ -176,4 +168,4 @@ for eta in list_eta
 end
 
 plot_evolution()
-plot_trajectories(par, dim, results)
+plot_trajectories(prob.par, prob.dim, results)

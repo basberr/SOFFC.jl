@@ -2,7 +2,7 @@ using Test
 using Random  # Autoscale_Invariance: fixed-seed perturbation
 
 using ContinuousTimeSOFFC
-import ContinuousTimeSOFFC: ProblemData, build_funcs
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 using LinearAlgebra
 using Statistics
 using JuMP
@@ -39,9 +39,7 @@ function outputs(s, t, p)
     return g, H
 end
 
-par = ( σ = 1.0,
-        T = 1.0,
-        η = 1.0)
+par = (; σ = 1.0, T = 1.0, η = 1.0)
 
 println("------------- first series of tests -----------------")
 @testset "ToyProblem" begin

@@ -2,7 +2,7 @@
 # Run from the repository root with julia --project=. ContinuousTimeSOFFC/test/runtests_exa.jl
 using Test
 using ContinuousTimeSOFFC
-import ContinuousTimeSOFFC: ProblemData, build_funcs
+import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 using ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
@@ -33,7 +33,7 @@ function outputs(s, t, p)
 end
 
 const problem_name = "toy_problem_exa"
-par = (σ = 1.0, T = 1.0, η = 1.0)
+par = (; σ = 1.0, T = 1.0, η = 1.0)
 dim = Dimensions(N=201, nx=1, nξ=0, nu=2, ny=1, nw=1, nn=1)
 set = (; u_min=[-10, 0], u_max=[10, 10], x0=[1.0],
     symb=(:T,))
@@ -435,7 +435,7 @@ end
 end
 
 @testset "Bridge callback domains and unsupported features" begin
-    args = (; dim=Dimensions(N=5, nx=1, nu=1, nw=1), T=1.0, x0=[1.0],
+    args = (; dim=(; N=5, nx=1, nu=1, nw=1), T=1.0, x0=[1.0],
         u_min=[2.0], u_max=[4.0],
         dynamics=(x,u,t,p) -> ([log(u[1]-1)], [one(t);;], [one(t)+one(t);;]),
         costs=(x,u,t,p) -> (log(u[1]-1), t*x[1], u[1]^2, t^2))

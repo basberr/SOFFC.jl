@@ -44,40 +44,11 @@ end
 #           with a small noise: C = I, H = ηf I (Proposition 7). Its closed-loop part
 #           is u = L(x − m), of spread tr(L(Σ + P)Lᵀ) → tr(LΣLᵀ) as ηf → 0.
 
-# Full information (limit δ → ∞): y = x + ηf·n
-function outputs_fullinfo(s, t, par)
-    ns = ny = nn = length(s)
-    (; ηf) = par
-    g = zeros(typeof(t), ny)
-    g .= 1.0s[1:ns]
-    H = zeros(typeof(t), ny, nn)
-    for i in 1:ny
-        H[i, i] = ηf
-    end
-    return g, H
-end
-
-# Full observation (light grey sweep): the delayed position channels of `outputs` with
-# the same noise η1/√δ, η2/√δ, plus the undelayed position and velocity with ηp/√δ, ηv/√δ
-#   y = (θ, θ̇, z_prop, z_vis) + diag(ηp, ηv, η1, η2)/√δ · n
-function outputs_fullobs(s, t, par)
-    ny = nn = length(s)
-    (; ηp, ηv, η1, η2, δ) = par
-    g = zeros(typeof(t), ny)
-    g .= 1.0s[1:4]
-    H = zeros(typeof(t), ny, nn)
-    H[1, 1] = ηp / sqrt(δ) # pos.
-    H[2, 2] = ηv / sqrt(δ) # vel.
-    H[3, 3] = η1 / sqrt(δ) # pos. proprioception
-    H[4, 4] = η2 / sqrt(δ) # pos. vision
-    return g, H
-end
-
 # SOFFC on the same plant and cost as `prob`, observing the whole state (ny = ns) through
 # `outputs_fun`, with the extra parameters `extra` (tunable with set_par!)
 function build_soffc_fullstate(prob::Problem, backend, outputs_fun, problem_name; extra...)
     (; N, ns, nu, nw) = prob.dim
-    dim_f = Dimensions(; N, nx=ns, nu, ny=ns, nw)
+    dim_f = (; N, nx=ns, nu, ny=ns, nw)
     par_f = merge(build_params(), NamedTuple(extra))
     full_prob = build_problem(; problem_name, dim=dim_f, par=par_f, dynamics, costs,
         outputs=outputs_fun, build_settings(dim_f, par_f)...)

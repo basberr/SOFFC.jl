@@ -1,5 +1,5 @@
 function build_params()
-    return (
+    return (;
         # Anthropometric and muscle parameters
         m₁=1.59,
         m₂=1.44,
