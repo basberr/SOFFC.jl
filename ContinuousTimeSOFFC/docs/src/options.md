@@ -9,8 +9,7 @@ process noise source. Only `N`, `nx` and `nu` are required. The counts `nw`,
 to zero. Callback sizes must match these counts.
 Continuous-time collocation also accepts positive `Nmeshes` and `Nnodes`, defaulting to `N` and `1`.
 
-When migrating a model, read derived fields such as `prob.dim.ns`,
-`prob.dim.idx_ξ` and `prob.dim.nn` from the constructed problem.
+`prob.dim` includes derived fields such as `ns`, `idx_ξ` and `nn`.
 The observation noise dimension `nn` always equals `ny`.
 
 Supply scalar parameters as `par = (; σ=0.1)`. For a model without user
