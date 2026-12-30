@@ -4,7 +4,7 @@
 function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_ITER, tol, print_level,
         nlp_scaling, autoscale, warm_start, mu_init, x_guess, u_guess, tf_guess,
         P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub,
-        structural_restoration, structural_order, gain_start, sweep_dual_init, _chance, kwargs...)
+        structural_restoration, structural_order, gain_start, sweep_dual_init, _chance, _state_constraints, kwargs...)
     T = _eltype(e)
     tol = tol === nothing ? (T === Float32 ? 1e-4 : 1e-6) : float(tol)
     condensed_preset = isdefined(MadNLP, :CondensedPreset) &&
@@ -72,7 +72,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     scales = gmode === :recursion && gain !== nothing ? _START_SCALES : (1.0,)
     for (i, a) in enumerate(scales)
         try
-            model = Base.invokelatest(build_model, e; _chance, x_guess=xg, u_guess=ug, tf_guess=tf,
+            model = Base.invokelatest(build_model, e; _chance, _state_constraints, x_guess=xg, u_guess=ug, tf_guess=tf,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
                 L_guess=gain === nothing ? nothing : a .* gain, L_lb=L_lb, L_ub=L_ub)
             break
@@ -160,7 +160,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     # ordering (kktorder.jl; MA97's own METIS analysis is slow on these KKTs)
     pairing = nothing
     use_kkt_ordering = false
-    if lsym === :ma97 && structural_order && !haskey(kwargs, :ma97_order) &&
+    if isnothing(_state_constraints) && lsym === :ma97 && structural_order && !haskey(kwargs, :ma97_order) &&
        !haskey(kwargs, :kkt_ordering) &&
        (_has_kkt_ordering() && hsl_functional() || _structural_ma97_available())
         pairing = _try_kkt_pairing(e)
@@ -183,6 +183,12 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         :acceptable_tol => acc_tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
         :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
+    if !isnothing(_state_constraints)
+        # RelaxBound pins can generate multipliers of order μ / brf. Scaling
+        # by those multipliers can declare convergence with the initial barrier
+        # still active, leaving even unrelated state inequalities far from optimal.
+        opts[:s_max] = inv(brf)
+    end
     if ls === MadNLP.MumpsSolver
         merge!(opts, _MUMPS_DEFAULTS)
         if kkt_sys === MadNLP.SparseCondensedKKTSystem
@@ -231,7 +237,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     # intermediate_callback is kept inside
     # Device iterations use MadNLP's native restoration. The optional
     # problem-specific restoration needs a host trajectory and dense LAPACK.
-    if something(structural_restoration,cpu || isnothing(e.backend)) && e.hasP && (isnothing(_chance) || !_chance.native)
+    if isnothing(_state_constraints) && something(structural_restoration,cpu || isnothing(e.backend)) && e.hasP && (isnothing(_chance) || !_chance.native)
         opts[:intermediate_callback] = _Restorer(e,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
@@ -240,6 +246,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     # A parameter change alters no dimension, sparsity or bound: `resolve!`
     # reuses this model and solver.
     e.cache[] = (model=model, solver=ips, last=nothing, structure=_structure_snapshot(e.prob.data))
+    isnothing(_state_constraints) || (e.cache[] = merge(e.cache[], (;state_constraints=true)))
     isnothing(_chance) || (e.cache[] = merge(e.cache[], (;chance=_chance)))
     ips
 end

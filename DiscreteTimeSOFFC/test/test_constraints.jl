@@ -93,3 +93,137 @@ import JuMP
         @test form.sol.x[:] ≈ [0.0, 0.25, 1.0] atol=1e-5
     end
 end
+
+@testset "Nonlinear state chance constraints" begin
+    # The sensor carries no information. Var(x) = P₀ = 0.04 throughout,
+    # so the upper margin on x² is 2|x|*0.2 for κ = 1.
+    args = (; dim=(;N=6, nx=1, nu=1, ny=1, nw=1), T=1.0, x0=[0.0], P0=[0.04;;],
+        par=(; κ=1.0), dynamics=(x,u,t,p) -> ([u[1]], [0.0;;]),
+        costs=(x,u,t,p) -> ((u[1]-2)^2, 0.0), outputs=(x,t,p) -> ([0.0], [1.0;;]))
+    function constrained(chance_path, chance_terminal)
+        build_problem(; args..., path=(x,t,p) -> x[1]^2, path_max=1.0, chance_path,
+            terminal=(x,t,p) -> x[1], term_min=-1.0, term_max=1.0, chance_terminal)
+    end
+    for (path, term, endpoint) in ((false,false,1.0), (true,false,sqrt(1.04)-0.2),
+                                   (false,true,0.8), (true,true,0.8))
+        prob = constrained(path, term)
+        @test prob.chance_path === path && prob.chance_terminal === term
+        for build in (build_sooc, build_soffc)
+            q = build(prob)
+            solve!(q; init=0.5, print_iter=false, tol=1e-8)
+            @test is_solved(q)
+            @test q.sol.x[1,end] ≈ endpoint atol=1e-4
+        end
+    end
+    prob = constrained(true, true)
+    q = build_soffc(prob)
+    @test_throws ArgumentError solve!(q; λ=0.5)
+    set_par!(prob; κ=0.5)
+    solve!(q; init=0.5, print_iter=false, autoscale=true)
+    @test is_solved(q)
+    @test q.sol.x[1,end] ≈ 0.9 atol=1e-4
+    @test_throws ArgumentError build_problem(; args..., chance_path=:path)
+    @test_throws ArgumentError build_problem(; args..., chance_path=true)
+    @test_throws ArgumentError build_problem(; args..., chance_terminal=true)
+    @test_throws ArgumentError build_problem(; args..., path_max=1.0, chance_path=true)
+    @test_throws ArgumentError build_problem(; args..., term_max=1.0, chance_terminal=true)
+    @test_throws ArgumentError build_problem(; args..., chance_bounds=1)
+    bad = build_problem(; args..., path=(x,t,p) -> x[1], path_max=0.05, chance_path=true)
+    @test_throws ArgumentError solve!(build_soffc(bad))
+    @test_throws ArgumentError build_problem(; args..., terminal=(x,t,p) -> x[1],
+        term_min=1., term_max=1., chance_terminal=true)
+    for old in (:state, :control)
+        @test_throws ArgumentError build_problem(; args..., chance_bounds=old)
+        @test_throws ArgumentError JuMPBackend(; chance_bounds=old)
+    end
+    box = build_problem(; args..., x_max=[1.0], u_min=[-1.0], u_max=[1.5], chance_bounds=true)
+    @test build_soffc(box).chance_bounds
+    for build in (build_det, build_sooc, build_soffc)
+        q = build(box)
+        solve!(q; init=0.5, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,end] ≈ (build === build_det ? 1.0 : 0.8) atol=1e-4
+        @test all(v -> JuMP.lower_bound(v) == -1 && JuMP.upper_bound(v) == 1.5, q.mod[:u])
+        @test !haskey(q.mod, :σ_u)
+    end
+    # A change in the backend switch must rebuild an existing SOOC model.
+    q = build_sooc(build_problem(; args..., x_max=[1.0]))
+    for enabled in (false, true, false)
+        solve!(q, JuMPBackend(chance_bounds=enabled); init=0.5, print_iter=false)
+        @test is_solved(q)
+        @test q.sol.x[1,end] ≈ (enabled ? 0.8 : 1.0) atol=1e-4
+    end
+    set_par!(box; κ=0.0)
+    @test build_soffc(box).chance_bounds === false
+end
+
+@testset "Explicit actuator saturation" begin
+    @test 0 < saturation(-2.0) < 1e-4
+    @test 1-1e-4 < saturation(2.0) < 1
+    @test saturation(0., -2., 2.) == 0.
+    @test_throws ArgumentError saturation(0., 1., 0.)
+    @test_throws ArgumentError saturation(0.; ϵ=0.)
+    prob = build_problem(; dim=(;N=5,nx=1,nu=1), T=1.0, x0=[0.0], par=(; limit=1.0),
+        u_max=[2.0], dynamics=(x,u,t,p) -> [saturation(u[1], -p.limit, p.limit)],
+        costs=(x,u,t,p) -> ((u[1]-3)^2, 0.0))
+    q = build_det(prob)
+    solve!(q; init=1.0, print_iter=false)
+    @test is_solved(q)
+    @test q.sol.x[1,end] ≈ saturation(2.,-1.,1.) atol=1e-5
+end
+
+@testset "Terminal region probability" begin
+    args = (; dim=(;N=6, nx=1, nu=1, ny=1, nw=1), T=1.0, x0=[0.0], P0=[0.04;;],
+        dynamics=(x,u,t,p) -> ([u[1]], [0.0;;]), outputs=(x,t,p) -> ([0.0], [1.0;;]),
+        costs=(x,u,t,p) -> ((u[1]-2)^2, 0.0))
+    coord(x,t,p) = x[1]
+    region = Interval(-1,1)
+    @test_throws ArgumentError InRegion(coord, region; probability=1.0)
+    @test_throws DimensionMismatch build_problem(; args...,
+        target=InRegion(coord, Disk((0,0), 1); probability=0.9))
+    target = InRegion(coord, region; probability=0.95)
+    prob = build_problem(; args..., target)
+    @test prob.target === target
+    @test !prob.chance_path && !prob.chance_terminal
+    @test_throws ArgumentError build_problem(; args..., target, chance_terminal=true)
+    for build in (build_det, build_sooc, build_soffc)
+        q = build(prob)
+        solve!(q; init=0.5, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,end] ≈ (build === build_det ? 1.0 : 1 - 1.64485363*0.2) atol=1e-4
+    end
+    # Setting κ to zero removes only the per-side margins.
+    half = InRegion(coord, Interval(-Inf,1); probability=0.95)
+    mixed = build_problem(; args..., target=half, par=(; κ=0.0),
+        terminal=coord, term_max=1.0, chance_terminal=true)
+    feedback = build_soffc(mixed)
+    solve!(feedback; init=0.5, print_iter=false)
+    @test is_solved(feedback)
+    @test feedback.sol.x[1,end] ≈ 1 - 1.64485363*0.2 atol=1e-4
+    mass = DiscreteTimeSOFFC._target_mass
+    @test mass(Disk((0,0),1),0.,0.,1.,0.,1.) ≈ 1-exp(-0.5) atol=1e-9
+    @test mass(Rectangle((-1,-1),(1,1)),0.,0.,1.,0.,1.) ≈ 0.682689492^2 atol=1e-8
+    # At zero cross-covariance a conditional quadrature cut can coincide
+    # with a disk endpoint. Both first and second derivatives must stay finite.
+    z = [0.6, 0.0, 0.04, 0.0, 0.04]
+    for shape in (Disk((0,0),1), Rectangle((-1,-1),(1,1)))
+        hit(v) = mass(shape, v...)
+        @test all(isfinite, DiscreteTimeSOFFC.ForwardDiff.gradient(hit,z))
+        @test all(isfinite, DiscreteTimeSOFFC.ForwardDiff.hessian(hit,z))
+    end
+    # A joint probability and nominal terminal equality can both be active.
+    reach = build_problem(; dim=(;N=5,nx=2,nu=2,nw=2), T=1.0, x0=zeros(2),
+        P0=0.04*eye(2), par=(; bias=0.0),
+        dynamics=(x,u,t,p) -> (u, zeros(2,2)),
+        costs=(x,u,t,p) -> ((u[1]-1.2)^2 + u[2]^2, 0.0),
+        terminal=(x,t,p) -> x[2], term_min=0.0, term_max=0.0,
+        target=InRegion((x,t,p) -> [x[1]+p.bias,x[2]], Disk((0,0),1); probability=0.95))
+    q = build_sooc(reach)
+    solve!(q; init=[0.6,0.0], print_iter=false, tol=1e-8)
+    @test is_solved(q)
+    @test q.sol.x[1,end] ≈ 0.646097 atol=1e-4
+    set_par!(reach; bias=0.1)
+    solve!(q; iterative=true, print_iter=false, tol=1e-8)
+    @test is_solved(q)
+    @test q.sol.x[1,end] ≈ 0.546097 atol=1e-4
+end

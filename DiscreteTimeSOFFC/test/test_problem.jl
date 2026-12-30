@@ -155,7 +155,9 @@ end
     @test_throws ArgumentError build_sooc(prob; P_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; S_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; Σ_max=[-1.0;;])
-    @test build_soffc(prob; Σ_max=[1.0;;]).chance_bounds == :covariance
+    bounded_Σ = build_soffc(prob; Σ_max=[1.0;;])
+    @test !bounded_Σ.chance_bounds
+    @test DiscreteTimeSOFFC._needs_covariance(bounded_Σ)
     @test build_soffc(prob; Σ_max=[Inf;;]).chance_bounds == false
     q = build_det(prob)
     solve!(q; init=0.0, print_iter=false)

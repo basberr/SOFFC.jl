@@ -176,8 +176,9 @@ SoocSolution{TY}(x,u,p,t,T) where {TY<:Real} = SoocSolution{TY}(x,u,p,t,T,nothin
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
 estimation-error covariance `p = vech(P)` and cost-to-go `s = vech(S)` per node
 (nc×N), node times `t`, and horizon `T`. The estimate covariance
-`σ = vech(Σ)` (nc×N) is available with JuMP chance bounds, Exa full KKT covariance
-and both reduced SOFFC formulations. Explicit covariance gains leave `s` zero.
+`σ = vech(Σ)` (nc×N) is available for JuMP chance constraints, targets and
+finite estimate covariance bounds, Exa full KKT covariance and both reduced
+SOFFC formulations. Explicit covariance gains leave `s` zero.
 The same quantities as matrices, with gains `K` and `L`, are in
 `soffc.lqg`. Reduced Exa solutions also expose the native signals in
 `soffc.sol.nlp`, including the original midpoint controls and moment grid.
@@ -285,7 +286,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
 
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
-    constraints::TConstraints    # Compiled nominal path and terminal rows, or nothing
+    constraints::TConstraints    # Compiled state constraints and target coordinates
 
     # User-supplied maps (dynamics, costs, outputs, path, terminal) and build options, kept so a
     # non-JuMP backend (ExaBackend) can trace them itself.
@@ -318,6 +319,11 @@ mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
     par::P                       # Current parameters, including the horizon T
     bounds::B                    # Resolved bounds, endpoint values and P0
     bounds_orig::D               # Original user inputs before bound resolution
+
+    const chance_bounds::Bool
+    const chance_path::Bool
+    const chance_terminal::Bool
+    const target::Union{Nothing,InRegion}
 
     # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
     # Equal limits fix T at par.T. Otherwise T is a decision variable with initial guess par.T.
@@ -680,7 +686,7 @@ mutable struct Soffc{TY<:Real}
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend, ExaBackend)
     discretization::Symbol    # grid the problem is built on (from its backend)
-    chance_bounds::Union{Bool,Symbol}  # JuMP bound tightening
+    chance_bounds::Bool  # JuMP bound tightening
     chance::Union{Nothing,NamedTuple}  # Exa chance diagnostics from the last solve!
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)

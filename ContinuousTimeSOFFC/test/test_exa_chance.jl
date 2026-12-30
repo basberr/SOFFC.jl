@@ -1,6 +1,7 @@
 module ExaChanceTests
 
 using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa: InRegion, Interval, Disk
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 const ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
 
@@ -32,7 +33,7 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test_throws ArgumentError ExaBackend(chance_bounds=0.95, formulation=:cost_to_go)
     @test ExaBackend(b; eltype=Float32).eltype === Float32
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
-    @test JuMPBackend(chance_bounds=:state).chance_bounds === :state
+    @test JuMPBackend(chance_bounds=true).chance_bounds
 
     d = Dimensions(N=11,nx=2,nu=1,nw=1,ny=1,nn=1)
     settings = (; T=1.5, x0=zeros(2), P0=[.001 0.; 0. .001],

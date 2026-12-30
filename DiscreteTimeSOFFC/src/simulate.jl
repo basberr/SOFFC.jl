@@ -56,14 +56,9 @@ trajectories only (`NaN` if there are none).
 """
 function simulate!(traj::Traj, soffc::Soffc;
                    ff_control::Bool=false, fix_bounds::Union{Bool,Symbol}=false,
-                   chance_bounds::Union{Nothing,Bool,Symbol}=nothing,
                    cost_approx::Bool=true,
                    x0=nothing, x0_idx=nothing, ξ0=nothing,
                    sim_par::Union{Nothing,NamedTuple}=nothing)
-
-    if chance_bounds !== nothing
-        fix_bounds = chance_bounds
-    end
 
     (; n) = traj
     (; lqg, sol, fun, data) = soffc
@@ -318,12 +313,7 @@ Diverged trajectories are handled in the same way.
 """
 function simulate!(traj::Traj, sooc::Sooc;
                    fix_bounds::Union{Bool,Symbol}=false,
-                   chance_bounds::Union{Nothing,Bool,Symbol}=nothing,
                    x0=nothing, x0_idx=nothing, ξ0=nothing)
-
-    if chance_bounds !== nothing
-        fix_bounds = chance_bounds
-    end
 
     (; n) = traj
     isnan(sooc.cost) && error("simulate!(traj, sooc): solve! the SOOC problem first.")

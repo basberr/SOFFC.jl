@@ -27,7 +27,7 @@ which store it in `x.backend`; `solve!(x, backend)` replaces it.
 | `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only), `:accelerate` (MadNLP ≥ 0.12 on macOS, `using AppleAccelerate`) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
 | `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-node helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
 | `discretization` | `:euler_implicit`, `:euler`, `:trapz`, `:gausslegendre`, `:gaussradau` (L-stable forward), `:gaussradau_backward` (L-stable backward, for a stiff terminal S) | Time discretization of the NLP. A problem is built on the grid of its backend; `solve!` with a backend of another discretization re-grids it (the current guess or solution is interpolated). |
-| `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`prob.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Ignored by `Det`/`Sooc`. |
+| `chance_bounds` | `false`, `true` | Tighten state bounds by `p.κ` standard deviations in SOOC and SOFFC. Prefer setting this on [`build_problem`](@ref). |
 | `kwargs` | `NamedTuple` | Solver-native options, passed verbatim to the solver with `JuMP.set_attribute` (names are those of `optim`), for anything the generic `solve!` options do not cover, e.g. `(; bound_relax_factor=1e-10, max_cpu_time=600.0)` for Ipopt or `(; kkt_system=MadNLP.SparseCondensedKKTSystem)` for MadNLP. Unlike the `solve!` options (`tol`, `mu_adaptive`, …, translated for each solver), they are not translated; they are applied last, so they override a `solve!` option with the same effect (e.g. `max_iter`). |
 
 `JuMPBackend(b; kw...)` copies `b` with some fields changed, e.g.
@@ -39,7 +39,7 @@ Base.@kwdef struct JuMPBackend <: AbstractBackend
     linear_solver::Symbol = :mumps
     helper_path::Symbol = :tracing
     discretization::Symbol = :euler_implicit
-    chance_bounds::Union{Bool,Symbol} = false
+    chance_bounds::Bool = false
     kwargs::NamedTuple = (;)
     function JuMPBackend(optim, linear_solver, helper_path, discretization, chance_bounds, kwargs)
         discretization in (:euler, :trapz, :euler_implicit, :gausslegendre, :gaussradau, :gaussradau_backward) ||
@@ -65,14 +65,17 @@ Load `ContinuousTimeSOFFCExa` before calling [`solve!`](@ref). Pass the backend
 to `build_det`, `build_sooc` or `build_soffc`, or switch with `solve!(soffc, backend)`.
 
 - `method=:full_kkt` uses implicit Euler. `:reduced_kkt` uses implicit midpoint.
-  New backends default to full KKT, or reduced KKT with chance constraints.
+  The default is full KKT. Supplying chance events directly to the backend
+  defaults to reduced KKT. Options on `build_problem` preserve the backend's method.
 - For SOFFC, `noise_order=1` or any chance constraint selects `:covariance`.
   Otherwise the default is `:cost_to_go`. Use `cross_terms=true` for mixed
   state–control cost curvature. Reduced covariance defaults to eliminated
   gains. Use `gain_policy=:explicit` to impose gain bounds.
-- Set `chance_bounds` to a probability per state and node, `chance_path` to
-  inequalities or `chance_terminal` to an `InRegion` event. Only SOFFC
-  uses these options. Check `is_solved(soffc)` and `soffc.chance`.
+- Prefer the portable chance options on [`build_problem`](@ref). For SOFFC
+  you can also supply Exa events directly to the backend. In that case
+  `chance_bounds` is a probability per state and node, `chance_path` supplies
+  inequalities and `chance_terminal` takes a `ContinuousTimeSOFFCExa.InRegion`.
+  Check `is_solved(soffc)` and `soffc.chance`.
 - `device` corresponds to Exa's `backend`. Pass extra solver options in
   `kwargs`, for example `kwargs=(; substeps=counts)` for reduced KKT.
 
@@ -124,6 +127,9 @@ struct ExaBackend <: AbstractBackend
             throw(ArgumentError("path_probability must contain probabilities in (0.5, 1)"))
         valid(terminal_probability) ||
             throw(ArgumentError("terminal_probability must be a probability in (0.5, 1)"))
+        for (name, value) in pairs((; chance_bounds, chance_path, chance_terminal))
+            value isa Bool && throw(ArgumentError("Pass Boolean $name to build_problem, not ExaBackend"))
+        end
         if _exa_chance(chance_bounds, chance_path, chance_terminal)
             formulation === :covariance || throw(ArgumentError("chance constraints require formulation=:covariance"))
             isnothing(chance_bounds) || valid(chance_bounds) ||
@@ -265,13 +271,10 @@ _default_autoscale(::AbstractBackend) = false
 _default_autoscale(::ExaBackend) = :auto
 _discretization(::AbstractBackend) = :euler_implicit
 
-"""
-    _chance_bounds(backend) -> Union{Bool,Symbol}
+# The portable switch applies to SOOC and SOFFC. Exa's optional numerical
+# probability is handled separately by the bridge.
+_chance_bounds(data, backend) = !iszero(data.par.κ) &&
+    (data.chance_bounds || (backend isa JuMPBackend && backend.chance_bounds))
 
-JuMP bound tightening flag for the model and LQG initialization.
-Exa reads its probabilities directly from `ExaBackend`.
-"""
-_chance_bounds(b::JuMPBackend) = b.chance_bounds
-_chance_bounds(::AbstractBackend) = false
-_check_chance_bounds(cb) = cb in (false, true, :state, :control) ||
-                           error("chance_bounds: expected false, true, :state or :control, got $(repr(cb)).")
+_check_chance_bounds(cb) = cb isa Bool ||
+    throw(ArgumentError("chance_bounds must be true or false and applies only to state bounds"))

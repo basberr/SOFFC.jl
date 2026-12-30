@@ -2,7 +2,9 @@
 
 Use [`solve_chance`](@ref) with a `SOFFCProblem` and
 `formulation=:covariance`. The solver estimates probabilities under a
-local Gaussian model. Choose one or more events.
+local Gaussian model. Choose one or more events. A `SOOCProblem`
+supports the same events using the open-loop covariance with reduced KKT
+or a direct full KKT solver.
 
 | Option | Probability applies to |
 |---|---|

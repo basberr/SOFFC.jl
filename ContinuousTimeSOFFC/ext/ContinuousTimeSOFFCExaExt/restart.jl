@@ -3,7 +3,7 @@
 # Store the primal-dual restart beside the saved solution unless
 # ExaBackend(kwargs = (; warm_state = false)) disables it.
 _warm_path(cfg) = get_filename(cfg) * ".warm"
-_use_warm(cfg) = get(cfg.backend.kwargs, :warm_state, true) !== false &&
+_use_warm(cfg) = isnothing(cfg.fun.constraints) && get(cfg.backend.kwargs, :warm_state, true) !== false &&
     (!(cfg isa Det) || cfg.discretization === :implicit_midpoint)
 
 # The SOFFC model a warm state belongs to (a :covariance noise-0 and noise-1 NLP have the

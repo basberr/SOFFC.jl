@@ -88,11 +88,18 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     warm_start::Union{Nothing,Bool}=nothing, mu_init=nothing,
     use_cache::Bool=true, cache_dir::String=DEFAULT_CACHE_DIR,
     structural_restoration::Union{Nothing,Bool}=nothing, structural_order::Bool=true, gain_start::Symbol=:auto,
-    sweep_dual_init::Symbol=:auto, _chance=nothing,
+    sweep_dual_init::Symbol=:auto, _chance=nothing, _state_constraints=nothing,
     x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
     Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
     _check_scaling_keywords(kwargs)
-    common = (; guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
+    if !isnothing(_state_constraints)
+        isnothing(backend) || throw(ArgumentError("Nominal state constraints require a CPU solver"))
+        linear_solver in (:auto,:mumps,:ma97) || throw(ArgumentError(
+            "Nominal state constraints require a direct solver. Use :auto or :mumps."))
+        linear_solver === :auto && (linear_solver = :mumps)
+        isnothing(warm) || throw(ArgumentError("Restart nominal state constraints with a trajectory guess"))
+    end
+    common = (; _state_constraints, guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
               warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess,
               L_guess, L_lb, L_ub)
     if method === :reduced_kkt

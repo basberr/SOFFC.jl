@@ -173,18 +173,16 @@ L_t = \bigl(B_t^\top S_{t+1} B_t + R_t\bigr)^{-1} B_t^\top S_{t+1} A_t
 
 ## Probabilistic constraints
 
-JuMP tightens each finite bound by $\kappa$ marginal standard deviations.
+With `chance_bounds=true`, SOOC and SOFFC tighten each finite state bound by $\kappa$ marginal standard deviations.
 For a Gaussian marginal, $\kappa = 1.645$ gives approximately 95% coverage
 on one side or 90% in a central interval. State chance bounds apply to all
 finite entries of `x_min` and `x_max`, including uncertain parameters.
 To restrict them to the physical state, set limits only on `prob.dim.idx_s`
 and leave the remaining entries at `-Inf` and `Inf`.
 
-The control and state bounds use the following marginal approximations.
-
-```math
-\bar{u}_{t,i} \pm \kappa\sqrt{(L_t \Sigma_t L_t^\top)_{ii}} \in [u_{\min,i},\, u_{\max,i}]
-```
+Control bounds apply to nominal commands. Use [`saturation`](@ref) for
+physical actuator limits. For SOOC the margin uses the open-loop state
+covariance. For SOFFC the tightened bounds are
 
 ```math
 \bar{x}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [x_{\min,i},\, x_{\max,i}], \qquad i = 1, \dots, n_x

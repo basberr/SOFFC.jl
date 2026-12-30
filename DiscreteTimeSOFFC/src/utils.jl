@@ -1,4 +1,20 @@
 """
+    saturation(u, lower=0.0, upper=1.0; ϵ=0.01)
+
+Smooth actuator saturation with absolute edge width `ϵ` in command units.
+Apply explicitly in the drift and, when appropriate, diffusion. The optimizer
+still sees the commanded input, so it can penalize its full quadratic effort.
+"""
+@inline function saturation(u, lower=0., upper=1.; ϵ=.01)
+    if !(lower isa Symbolics.Num || upper isa Symbolics.Num || ϵ isa Symbolics.Num)
+        lower < upper && ϵ > 0 || throw(ArgumentError("require lower < upper and ϵ > 0"))
+    end
+    # Rationalize the difference of the two smoothed absolute values.
+    a,b = u-lower,u-upper
+    return (lower+upper)/2 + (upper-lower)/2*((a+b)/(sqrt(a*a+ϵ^2)+sqrt(b*b+ϵ^2)))
+end
+
+"""
 Utility functions for augmented state estimation, interpolation,
 and optimization problem management.
 """

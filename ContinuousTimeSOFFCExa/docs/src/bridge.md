@@ -133,9 +133,54 @@ stochastic solves and reduced deterministic solves also save a matching
 primal-dual restart beside the trajectory. Set `kwargs=(; warm_state=false)`
 on the backend to skip reading and writing that extra file.
 
-## Add chance constraints
+## Path and terminal constraints
 
-Pass the events directly to `ExaBackend`. For a reaching task, let
+Define state constraints on the continuous-time problem. Reuse the
+callbacks from the toy example above.
+
+```julia
+bounded = build_problem(;
+    dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
+    par = (; σ=0.1, η=0.05, κ=1.645),
+    T = 1.0, x0 = [1.0], dynamics, costs, outputs,
+    path = (x,t,p) -> x[1]^2, path_max = 2.0, chance_path = true,
+    target = InRegion((x,t,p) -> x[1], Interval(-0.2, 0.2); probability=0.95),
+)
+soffc = build_soffc(bounded, ExaBackend(method=:reduced_kkt))
+solve!(soffc; init=0.0)
+```
+
+Use `import ContinuousTimeSOFFCExa as Exa` with `using ContinuousTimeSOFFC`.
+The unqualified region constructors above belong to `ContinuousTimeSOFFC`.
+The standalone Exa interface uses `Exa.InRegion` and a separate probability.
+
+The path includes both endpoints. Only the last node receives terminal
+constraints. Both methods support nominal rows on the CPU with
+`linear_solver=:auto` or `:mumps`. These rows require a rebuild on each
+solve, so `iterative=true` reuses the trajectory without the multipliers.
+
+For SOOC and SOFFC, `chance_path` and `chance_terminal` independently tighten each
+finite side by `p.κ` projected standard deviations. Both default to `false`.
+Enable each flag on `build_problem` only with its matching callback and
+inequality bounds. Set `chance_bounds=true` for the same convention on state boxes.
+Control bounds apply to nominal commands. To model the actuator in the
+dynamics, use e.g. `saturation(u[1], -p.limit, p.limit)`.
+A `target` works without a `terminal` callback or any chance flag. It enforces
+membership at the mean for Det and a joint Gaussian hit probability for
+SOOC and SOFFC. Use a direct full solver
+or reduced KKT for SOOC chance constraints and targets.
+
+## Probability-based events
+
+For a reaching task, use `InRegion` when success means landing anywhere
+inside the target. Exa linearizes the position map and integrates its
+Gaussian approximation over the region. This matters at the center of
+a disk, where the gradient of squared distance vanishes. For example,
+a centered isotropic Gaussian with standard deviation equal to the disk
+radius on each axis has only a 39.3% hit probability.
+
+Use either the problem-level `target` or the explicit backend event below.
+For separate SOFFC probability levels on both groups, let
 `obstacle(x, t)` return inequalities with feasible side `≤ 0` and
 `position(x)` return the two coordinates of the hand. Given a disk with
 the desired `center` and `radius`, combine the events as follows.

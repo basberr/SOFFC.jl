@@ -170,21 +170,31 @@ using chunk-based `Threads.@spawn` over the discretisation nodes. Launching
 Julia with `julia -t N` (or setting `JULIA_NUM_THREADS`) gives a measurable
 speed-up on this path; no code change is required.
 
-## Probabilistic constraint tightening
+## Chance bounds
 
-Enable probabilistic bounds via the `chance_bounds` field of the backend:
+Set `chance_bounds=true` in [`build_problem`](@ref) to tighten each finite
+side of `x_min` and `x_max` by `p.κ` standard deviations in SOOC and SOFFC.
+The default is `false`. Change the default `κ=1.645` with
+`set_par!(prob; κ=2.0)`. Endpoint boxes stay nominal.
+
+## Command bounds and actuator saturation
+
+`u_min` and `u_max` always bound the nominal command. Feedback can move
+the requested command outside that range. Model a smooth physical limit
+explicitly in the dynamics with [`saturation`](@ref).
 
 ```julia
-solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :control
+function dynamics(x, u, t, p)
+    torque = saturation(u[1], -p.limit, p.limit; ϵ=0.01)
+    return [x[2], torque / p.inertia]
+end
 ```
 
-This tightens the state bounds by $\kappa$ (`prob.par.κ`) standard deviations
-of the closed-loop state covariance $\Sigma_t + P^+_t$ and the control bounds
-by $\kappa$ standard deviations of $L_t \Sigma_t L_t^\top$. Complete SOFFC
-problem only (the bi-level approximation rejects it).
-
-The default margin is `κ=1.645`. Set `κ` in `par` to override it.
-Changing `κ` with `set_par!` takes effect at the next solve.
+Here `ϵ` is the smoothing width in torque units. If noise depends on the
+applied torque, use the same value in the diffusion. Costs still receive
+the requested command. In simulation, `fix_bounds=:control` optionally
+clips that command before calling the dynamics. Leave clipping off to
+simulate the smooth actuator model alone.
 
 ## Nonlinear path and terminal constraints
 
@@ -198,9 +208,10 @@ path(x, t, p) = (x[1] - 0.5)^2 + (x[2] - 0.1)^2
 terminal(x, t, p) = (x[1] - 1)^2 + x[2]^2
 
 prob = build_problem(;
-    dim = (; N=21, nx=2, nu=2), T=1.0, x0=zeros(2),
+    dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
     par = (; clearance=0.05, radius=0.1),
-    dynamics = (x,u,t,p) -> u,
+    dynamics = (x,u,t,p) -> (u, 0.01 * eye(2)),
+    outputs = (x,t,p) -> (x, 0.1 * eye(2)),
     costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
     path,     path_min = p -> p.clearance^2,
     terminal, term_max = p -> p.radius^2,
@@ -219,11 +230,66 @@ equality. For a point target use coordinate equalities, since squared distance
 has zero gradient at the target.
 
 The three arguments are the full state, physical time and parameters.
-Both Det and the stochastic formulations enforce the limits on the nominal
+By default all three formulations enforce the limits on the nominal
 trajectory. They give no guarantee between nodes or for individual noisy
 trajectories. `chance_bounds` does not tighten these rows.
 
 The bi-level approximation enforces the same nominal limits in its inner SOOC solve.
+
+## Chance constraints on nonlinear functions
+
+Pass `chance_path=true` or `chance_terminal=true` to `build_problem`.
+Both default to `false`. Each flag requires its matching callback and inequality
+bounds when enabled. A joint `target` works independently of `terminal` and
+both flags. For example,
+the following model keeps a margin around the obstacle, fixes the final
+vertical coordinate at its nominal value, and requests a 95% probability
+of landing in a disk.
+
+```julia
+position(x,t,p) = x
+constraints = (;
+    path, path_min = p -> p.clearance^2, chance_path = true,
+    terminal = (x,t,p) -> x[2], term_min = 0.0, term_max = 0.0,
+    target = InRegion(position, Disk((1.0, 0.0), 0.1); probability=0.95),
+)
+reach = build_problem(;
+    dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
+    par = (; clearance=0.05, κ=1.645),
+    dynamics = (x,u,t,p) -> (u, 0.01 * eye(2)),
+    outputs = (x,t,p) -> (x, 0.1 * eye(2)),
+    costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
+    constraints...,
+)
+soffc = build_soffc(reach)
+solve!(soffc; init=[1.0, 0.0])
+```
+
+For each selected component, let `a` be the state gradient of `h(x,t,p)`
+at the mean. The local Gaussian approximation tightens each finite side by
+`p.κ * sqrt(a' * V * a)`, where `V = P` in SOOC and `V = P⁺ + Σ⁺` in SOFFC.
+With `κ=1.645`, the approximate Gaussian model assigns at most 5% risk
+to each side, or up to 10% for a two-sided interval. The margin applies separately
+at each node. A zero gradient can hide uncertainty, for example at the center
+of a disk. These margins do not give a joint probability for a region or trajectory.
+
+Selected groups must contain inequalities only. With `κ=0` their margins
+vanish. Det always keeps path and terminal bounds nominal.
+
+## Terminal targets
+
+A [`target`](@ref InRegion) requests a probability for the entire region.
+It is independent of `chance_terminal` and `κ`. Use `Interval(lo, hi)` for a
+scalar map, or `Disk(center, radius)` or `Rectangle(lower, upper)` for a
+two-coordinate map. The probability must lie strictly between 0.5 and 1.
+
+Det constrains the mapped mean to lie in the region. SOOC uses the open-loop
+state covariance and SOFFC uses the full closed-loop state covariance.
+Both linearize the coordinate map at the final mean and integrate the
+resulting Gaussian over the region. This accounts for correlation and for
+spread even at the center of the disk. For nonlinear maps this is a local
+approximation. Check the resulting policy in simulation.
+The bi-level approximation rejects probability targets and chance constraints.
 
 ## Initial and terminal state constraints
 

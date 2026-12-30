@@ -79,7 +79,7 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 The state estimate $\hat x(t)$ has covariance $\Sigma(t)$ about the mean
 trajectory. State chance constraints use the closed-loop state covariance
 $\Sigma(t) + P(t)$.
-JuMP propagates `Σ` when chance bounds are enabled or any entry of
+JuMP propagates `Σ` when a chance constraint or target is active or any entry of
 `Σ_min` or `Σ_max` is finite. Exa also provides it for full KKT
 covariance solves and both reduced SOFFC formulations. Use `soffc.sol.σ`
 for packed values and `soffc.lqg.Σ` for matrices. See [Using ExaBackend](@ref)

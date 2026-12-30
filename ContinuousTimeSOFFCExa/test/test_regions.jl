@@ -1,3 +1,58 @@
+@testset "Open-loop state covariance derivatives" begin
+    ct = ContinuousTimeSOFFCExa
+    data = ProblemData(;nx=1,nu=1,nw=1,N=6,T=1.,x0=[0.],P0=[.04;;])
+    p = SOOCProblem(data,(x,u,t)->[u[1]],(x,u,t)->[.1+.05u[1];;],
+                    (x,u,t)->(u[1]-2)^2,(x,t)->0.)
+    event = InRegion((x,t)->x[1],Interval(-1,1))
+    _,region = ct._terminal_event(p,event,.95,1e-12)
+    a = ct.Midpoint.problem(p;substeps=[1,2,3,2,1])
+    region.W[1,1] = .7
+    region.g[1] = .3
+    v = a.meta.x0 .+ .1
+    d = collect(range(.2,1.,length=length(v)))
+    # Control-dependent noise makes each intermediate variance depend on
+    # earlier controls. Include both path and terminal prices.
+    for lagged in (true,false)
+        b = ct.Midpoint.chance_oracle(a,p;region,lagged,
+            chance_path=(x,t)->x[1]^2-.05, path_probability=.95)
+        b.w.chance.λ .= .4
+        b.w.chance.anchor .= .1
+        g = b.cb.grad!(similar(v),v)
+        fd = (b.cb.obj(v + 1e-5*d) - b.cb.obj(v - 1e-5*d))/2e-5
+        @test dot(g,d) ≈ fd atol=1e-8
+    end
+end
+
+@testset "Open-loop control-dependent state spread" begin
+    # The optimum is constant by Cauchy-Schwarz. With one standard deviation
+    # of clearance, u + 0.25u = 1 at the final node.
+    data = ProblemData(;nx=1,nu=1,nw=1,N=6,T=1.,x0=[0.],P0=[0.;;],x_ub=[1.])
+    p = SOOCProblem(data,(x,u,t)->[u[1]],(x,u,t)->[.25u[1];;],
+                    (x,u,t)->(u[1]-2)^2,(x,t)->0.)
+    for method in (:full_kkt,:reduced_kkt)
+        r = solve_chance(p; method, chance_bounds=.8413447460685429, init=.7)
+        @test r.status === :SOLVE_SUCCEEDED
+        @test r.solution.x[1,end] ≈ .8 atol=1e-5
+        @test r.solution.P[1,end] ≈ .04 atol=1e-5
+    end
+end
+
+@testset "Open-loop interval at an active state limit" begin
+    # Without the target the optimum is the upper endpoint. The joint
+    # target must move the mean inward even if the cost units change.
+    event = InRegion((x,t)->x[1],Interval(-1,1))
+    for scale in (1.,100.)
+        data = ProblemData(;nx=1,nu=1,nw=1,N=6,T=1.,x0=[0.],P0=[.04;;],
+                           x_ub=[1.],x_lb=[-1.],params=(;scale))
+        p = SOOCProblem(data,(x,u,t,p)->[u[1]],(x,u,t,p)->[0.0;;],
+                        (x,u,t,p)->p.scale*(u[1]-2)^2,(x,t,p)->0.)
+        r = solve_chance(p;chance_terminal=event,terminal_probability=.95)
+        @test r.status === :SOLVE_SUCCEEDED
+        @test r.solution.x[1,end] ≈ 1-.2*1.64485363 atol=1e-5
+        @test last(r.history).hit ≈ .95 atol=1e-6
+    end
+end
+
 @testset "Starting outside a bounded interval" begin
     p = ChanceProblems.integrator(21)
     target = InRegion((x,t,p)->x[1],Interval(.2,1.))

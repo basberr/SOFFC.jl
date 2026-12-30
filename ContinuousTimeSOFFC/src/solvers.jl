@@ -14,11 +14,11 @@ Solve the NLP and store the result in `x.sol` (and, for a `Soffc`, in
 |---------|----------|------|
 | `Det`   | `deter.sol.x`, `deter.sol.u` | `∫ℓ + ϕ` |
 | `Sooc` | `sooc.sol.x`, `sooc.sol.u`, `sooc.sol.p` (open-loop covariance, vech) | `∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N)` |
-| `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance bounds or Exa’s covariance formulation); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
+| `Soffc` | `soffc.sol.x`, `u`, `p`, `s` (and `σ` with chance constraints or Exa’s covariance formulation); as matrices, with the gains `K`, `L`, in `soffc.lqg` | expected cost of the SOFFC solution |
 
 All solutions also hold the node times `t` and the horizon `T`. The first call
 builds the NLP model; later calls reuse it (warm-start update) unless a
-structural option changed. Exa chance solves rebuild the event constraints on each call.
+structural option changed. Exa rebuilds path and terminal constraints on each call.
 
 Every keyword has a fixed default: nothing is remembered from a previous call.
 Reuse options by splatting a NamedTuple, `solve!(soffc; opts...)`.
@@ -74,8 +74,9 @@ end
 function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=_default_autoscale(backend), kwargs...)
     opts = SolveOptions(; kwargs...)
+    backend = _feedback_backend(soffc.data, backend)
     soffc.chance = nothing
-    soffc.chance_bounds = _covariance_mode(soffc.matrix_bounds, _chance_bounds(backend))
+    soffc.chance_bounds = _chance_bounds(soffc.data, backend)
     _prepare!(soffc, backend, init, opts)
     @info "Solving Continuous Time Soffc Problem ($(nameof(typeof(backend))))"
     _solve_soffc!(soffc, backend, opts; chol, autoscale)
@@ -86,7 +87,7 @@ end
 # (unless `iterative` restarts from an existing solution). A problem without a
 # guess yet (first solve!, `init = nothing` or no saved file) gets the default one.
 function _prepare!(formulation, backend::AbstractBackend, init, opts::SolveOptions)
-    _check_constraint_backend(formulation.fun, backend)
+    _check_constraint_backend(formulation.data, formulation.fun, backend, typeof(formulation.sol))
     # Exa checks the current data with can_resolve before reusing its engine.
     if backend isa ExaBackend && !(formulation isa Det) && !isempty(formulation.matrix_bounds)
         throw(ArgumentError("Matrix bounds require JuMPBackend"))
@@ -328,10 +329,12 @@ function _solve_sooc!(sooc::Sooc, b::JuMPBackend, opts::SolveOptions; chol::Bool
     if JuMP.num_variables(sooc.mod) == 0 ||
        sooc.chol != chol ||
        sooc.helper_path != helper_path ||
+       get(sooc.mod.ext, :chance_bounds, nothing) != _chance_bounds(sooc.data, b) ||
        sooc.autoscale != autoscale
         @info "Create JuMP model for Sooc"
         _guess_from_solution!(sooc, opts)
         build_jump_model(sooc; opts, backend=b, chol, helper_path, autoscale)
+        sooc.mod.ext[:chance_bounds] = _chance_bounds(sooc.data, b)
         sooc.chol = chol
     else
         @info "Update JuMP model for Sooc"
@@ -423,10 +426,10 @@ covariance `Σ`.
 - `lqg_method`: LQG sub-problem solver:
   - `:ode_exact` (default): Solves scheme-exact discrete Riccati and Lyapunov equations matching the NLP discretization scheme (`:euler`, `:trapz`, `:euler_implicit`, or orthogonal collocation) using the Newton-Sylvester solver.
   - `:ode`: Solves continuous differential Riccati equations using `Rodas5P` from OrdinaryDiffEqRosenbrock.jl.
-- `chance_bounds`: When `true` or `:state`/`:control`, propagates the closed-loop covariance `Σ` of the state estimate; otherwise `Σ` is `NaN` (not computed).
+- `chance_bounds`: When `true`, propagates the closed-loop covariance `Σ` of the state estimate; otherwise `Σ` is `NaN` (not computed).
 - `colloc`: Optional `OrthogonalCollocation` configuration for collocation discretizations.
 """
-function solve!(lqg::Lqg; lqg_method::Symbol=:ode_exact, chance_bounds::Union{Bool,Symbol}=false,
+function solve!(lqg::Lqg; lqg_method::Symbol=:ode_exact, chance_bounds::Bool=false,
     colloc::Union{Nothing,OrthogonalCollocation}=nothing)
     @info "Solving Continuous Time Lqg Problem"
     if lqg_method == :ode_exact
@@ -445,8 +448,7 @@ function _check_lqg_integration(sol, name)
         error("$name integration failed at t=$(last(sol.t)) with status $(sol.retcode).")
 end
 
-function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,Symbol}=false)
-    cb = chance_bounds
+function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Bool=false)
     (; tspan, A, B, G, C, H, Q, R, P0, S, P, Σ, K, L, Qf) = lqg
 
     nx = size(A[1], 1)
@@ -516,7 +518,7 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,S
     P_sol = t -> vech2symm(t >= tf ? p_sol(tf) : p_sol(t))
     K_fun(t) = P_sol(t) * C(t)' / (H(t) * H(t)')
 
-    if _chance_any(cb)
+    if chance_bounds
         σ_sol = SciMLBase.solve(SciMLBase.ODEProblem(estimate_dre_Σ!, zeros(size(vech(P0))), (t0, tf),
                 (A=A, B=B, C=C, H=H, P=P_sol, L=L_fun)), alg; dt, kw...)
         _check_lqg_integration(σ_sol, "Estimate covariance")
@@ -528,7 +530,7 @@ function solve_estimation_and_control_ode!(lqg::Lqg; chance_bounds::Union{Bool,S
         P[i] .= P_sol(t)
         K[i] .= K_fun(t)
         L[i] .= L_fun(t)
-        _chance_any(cb) ? (Σ[i] .= Σ_sol(t)) : fill!(Σ[i], NaN)   # NaN: not computed
+        chance_bounds ? (Σ[i] .= Σ_sol(t)) : fill!(Σ[i], NaN)   # NaN: not computed
     end
 
     return nothing
@@ -597,7 +599,7 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         to_var(v) = chol ? psd_to_chol(v, ϵmin) : v
         JuMP.set_start_value.(mod[:s], to_var(ini.s) ./ soffc.scale_s)
         JuMP.set_start_value.(mod[:p], to_var(ini.p) ./ soffc.scale_p)
-        _chance_any(soffc.chance_bounds) && !isnothing(ini.σ) && JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
+        _needs_covariance(soffc) && !isnothing(ini.σ) && JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
         _set_lifted_inverse_start!(mod, fun, ini, ini.t[end], par_array, data.dim)
         free_time(soffc.data) && JuMP.set_start_value(mod[:T_var], ini.t[end])
     end
@@ -607,7 +609,7 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
 end
 
 function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
-    chance_bounds = soffc.chance_bounds
+    propagate_Σ = _needs_covariance(soffc)
     xopt, uopt, tsopt = _extract_xut_nodes(soffc, model)
 
     # Extract and optionally de-Cholesky the Riccati matrices. Multiply back
@@ -619,7 +621,7 @@ function _extract_soffc_solution!(soffc, model, opts::SolveOptions; chol)
     sopt = chol ? chol_to_psd(s_raw) : s_raw
     popt = chol ? chol_to_psd(p_raw) : p_raw
 
-    σopt = if _chance_any(chance_bounds)
+    σopt = if propagate_Σ
         σ_raw = Array(JuMP.value.(model[:σ])) .* soffc.scale_p
         chol ? chol_to_psd(σ_raw) : σ_raw
     else

@@ -76,7 +76,7 @@ end
 # Full KKT can complete a nominal guess with Exa's own flow equations.
 # Reduced KKT propagates the moments inside its objective.
 function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution,SoocSolution};
-    chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
+    chance_bounds::Bool=true, method::Symbol=:ode_exact)
     b = soffc.backend
     if !(b isa ExaBackend) || soffc.discretization === :implicit_midpoint ||
             get(b.kwargs, :fast_completion, true) === false

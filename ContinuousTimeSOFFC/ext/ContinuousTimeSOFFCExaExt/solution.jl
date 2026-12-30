@@ -14,11 +14,12 @@ end
 function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
     _check_common(cfg,opts;chol)
     kind = cfg isa Det ? :det : :sooc
-    sol = _exa_run!(cfg,kind,b,opts;autoscale)
+    result = _exa_run!(cfg,kind,b,opts;autoscale)
+    sol = kind === :sooc && _exa_chance(cfg.data) ? result.solution : result
     reduced = !isnothing(sol.nlp)
     xopt,tsopt = sol.x,collect(CTE.times(sol))
     uopt = reduced ? CTE.nominal_grid(sol).u : _from_exa_u(sol.u)
-    cfg.solved = CTE.is_solved(sol)
+    cfg.solved = CTE.is_solved(result)
     save = cfg.solved && opts.save_inifile
     if cfg isa Det
         cfg.sol = DetSolution(xopt,uopt,tsopt,sol.tf,sol.nlp)
@@ -33,7 +34,7 @@ function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
     end
     save && _save_warm(cfg,sol)
     if reduced
-        cfg.cost = sol.objective
+        cfg.cost = result.objective
     else
         compute_cost!(cfg)
     end
@@ -62,7 +63,7 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
 
     _check_common(soffc, opts; chol)
     result = _exa_run!(soffc, :soffc, b, opts; autoscale)
-    if _exa_chance(b)
+    if _exa_chance(b,soffc.data)
         soffc.chance = Base.structdiff(result, (; solution=nothing))
         CTE.is_solved(result) || @warn "ExaBackend: chance solve returned $(result.status), violation $(result.violation)"
         sol = result.solution

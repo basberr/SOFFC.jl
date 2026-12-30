@@ -583,7 +583,7 @@ to machine precision, driving initial constraint defects to zero.
 """
 function solve_estimation_and_control_exact!(lqg::Lqg,
     colloc::Union{Nothing,OrthogonalCollocation}=nothing;
-    chance_bounds::Union{Bool,Symbol}=false)
+    chance_bounds::Bool=false)
     # Warm start from the continuous ODE solution
     solve_estimation_and_control_ode!(lqg; chance_bounds=chance_bounds)
 
@@ -601,7 +601,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
     max_err_S = solve_discrete_S!(lqg, colloc)
 
     # Refine Σ if chance bounds are present
-    max_err_Σ = _chance_any(chance_bounds) ? solve_discrete_Σ!(lqg, colloc) : 0.0
+    max_err_Σ = chance_bounds ? solve_discrete_Σ!(lqg, colloc) : 0.0
 
     max_err = max(max_err_P, max_err_S, max_err_Σ)
 
@@ -615,7 +615,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
     diverged = !isfinite(max_err) ||
                !_all_finite(lqg.P) || !_all_finite(lqg.S) ||
                !_all_finite(lqg.K) || !_all_finite(lqg.L) ||
-               (_chance_any(chance_bounds) && !_all_finite(lqg.Σ)) ||
+               (chance_bounds && !_all_finite(lqg.Σ)) ||
                (max_disc_S > max(1e6, 100 * max_ode_S))
 
     if diverged

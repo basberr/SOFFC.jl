@@ -97,7 +97,7 @@ function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     if warm !== nothing
         return _restart_warm!(e, ips, warm; check_psd, check_weights)
     end
-    if e isa Engine && _can_seed_covariance_duals(e, guess, kwargs)
+    if e isa Engine && !hasproperty(e.cache[],:state_constraints) && _can_seed_covariance_duals(e, guess, kwargs)
         w = Base.invokelatest(_covariance_dual_seed, e, ips, guess)
         w === nothing || return _restart_with_duals!(e, ips, w...;
             check_psd, check_weights)

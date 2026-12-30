@@ -339,7 +339,7 @@ build_iniguess(soffc, deter.sol)
 function build_iniguess(soffc::Soffc,
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     Kopt=nothing, Lopt=nothing, sopt=nothing, popt=nothing,
-    σopt=nothing, chance_bounds::Union{Bool,Symbol}=true,
+    σopt=nothing, chance_bounds::Bool=true,
     method::Symbol=:ode_exact)
 
     ini = _openloop_iniguess(soffc.data, soffc.fun, soffc.discretization, soffc.colloc,
@@ -369,7 +369,7 @@ function build_iniguess(soffc::Soffc,
 end
 
 function build_iniguess(soffc::Soffc, uguess::_UGuess;
-    chance_bounds::Union{Bool,Symbol}=true,
+    chance_bounds::Bool=true,
     method::Symbol=:ode_exact)
     x_mat, u_mat, tsolver = _integrate_x_from_u(soffc.data, soffc.fun,
         soffc.discretization, soffc.colloc, uguess; method=method)
@@ -377,7 +377,7 @@ function build_iniguess(soffc::Soffc, uguess::_UGuess;
 end
 
 function build_iniguess(soffc::Soffc, sol::AbstractSolution;
-    chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
+    chance_bounds::Bool=true, method::Symbol=:ode_exact)
     soffc.discretization === :implicit_midpoint && return _midpoint_guess!(soffc,sol,method)
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method)
     sol isa SoffcSolution || return nothing

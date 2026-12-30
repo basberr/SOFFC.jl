@@ -1033,11 +1033,8 @@ end
     soffc1 = build_soffc(data, fun, JuMPBackend(; chance_bounds=true))
     @test soffc1.chance_bounds == true
 
-    soffc2 = build_soffc(data, fun, JuMPBackend(; chance_bounds=:state))
-    @test soffc2.chance_bounds == :state
-
-    soffc2.chance_bounds = false
-    @test soffc2.chance_bounds == false
+    @test_throws ArgumentError JuMPBackend(chance_bounds=:state)
+    @test_throws ArgumentError JuMPBackend(chance_bounds=:control)
 
     # 2. build_iniguess pipeline from a solution (LQG completion around x, u)
     t_dummy = collect(range(0.0, 1.0; length=dim.N))

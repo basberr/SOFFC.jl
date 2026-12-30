@@ -85,6 +85,7 @@ end
 # native full KKT. Other shapes require one integrated probability.
 function _terminal_event(p,event,q,floor; native=false)
     isnothing(event) && return nothing,nothing
+    q isa _SigmaMargin && return event,nothing
     event isa InRegion || throw(ArgumentError("use chance_terminal=InRegion(map, region)"))
     q isa Real && .5 < q < 1 || throw(ArgumentError("expected one terminal probability in (0.5, 1)"))
     shape = event.region
@@ -252,12 +253,20 @@ end
 # Scale the multiplier step by the mean diagonal of the first control
 # weight so it follows a uniform change in objective units.
 function _region_scale(e,z)
-    if e isa Engine
+    if e isa Engine || e.prob isa SOOCProblem
+        # The reduced open-loop workspace omits the feedback control weight.
+        # Evaluate it at the first midpoint for consistent objective scaling.
+        base = e isa Engine ? e : e.nominal
         code = _weight_code(e.prob,_coefficient_key(e))
-        x = z[e.code.ox .+ (1:e.nx)]
-        u = z[e.code.ou .+ (1:e.nu)]
-        tf = e.oclk == 0 ? e.prob.data.T : z[e.code.otf+1]
-        _,R,_ = _running_weights(code,x,u,tf/e.M,_with_tf(e.prob.data,params(e),tf))
+        x = z[base.code.ox .+ (1:e.nx)]
+        u = z[base.code.ou .+ (1:e.nu)]
+        tf = base.oclk == 0 ? e.prob.data.T : z[base.code.otf+1]
+        t = tf/e.M
+        if e isa ReducedEngine
+            x = (base.x0c + x)/2
+            t /= 2
+        end
+        _,R,_ = _running_weights(code,x,u,t,_with_tf(e.prob.data,params(e),tf))
     else
         R = first(e.cache[].a.w.r.nodes).c.R
         e.nominal.oclk == 0 || (R = R / z[e.nominal.code.otf+1])
@@ -266,7 +275,7 @@ function _region_scale(e,z)
     isfinite(scale) && scale > 0 ? scale : 1.
 end
 
-function _region_update(r,step,scale,prior,tol,max_step)
+function _region_update(r,step,scale,prior,tol,max_step; openloop=false)
     a = _region_margin(r)
     isnothing(a) && return nothing
     # A moving target can cross several standard deviations per second.
@@ -281,6 +290,12 @@ function _region_update(r,step,scale,prior,tol,max_step)
         step *= .5
     elseif a.c*prior > 0 && .85abs(prior) < abs(a.c) < abs(prior)-tol
         step = min(2step,max_step)
+    end
+    # With no feedback gains, the covariance can be fixed. Near a boundary
+    # the probability gradient can then move the mean across the whole region.
+    # Limit the induced curvature step*g*g' to the local quadratic scale.
+    if openloop && !iszero(a.g)
+        step = min(step, (scale + 2norm(r.W)) / dot(a.g,a.g))
     end
     centering = a.hit < .5
     λ = max(0.,r.λ + (centering ? min(step,scale) : step)*a.c)

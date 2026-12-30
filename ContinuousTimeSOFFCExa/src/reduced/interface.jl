@@ -61,7 +61,7 @@ function build_model(e::ReducedEngine;kwargs...)
     Midpoint.model(a.e,a.cb,a.meta)
 end
 
-function _build_reduced_solver(e; guess, x_guess, u_guess, tf_guess,
+function _build_reduced_solver(e; _state_constraints, guess, x_guess, u_guess, tf_guess,
         P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub, use_cache, cache_dir,
         warm, warm_start, mu_init, tol, autoscale, nlp_scaling, substeps=:auto,
         discretization=:implicit_midpoint, hessian=nothing, kwargs...)
@@ -101,9 +101,10 @@ function _build_reduced_solver(e; guess, x_guess, u_guess, tf_guess,
     end
     merge!(opts,Dict{Symbol,Any}(kwargs))
     isnothing(warm) || (opts[:dual_initialized]=true)
-    ca = Midpoint.solver_model(a;backend=e.model_backend,tol,hessian,opts...)
+    ca = Midpoint.solver_model(a;_state_constraints,backend=e.model_backend,tol,hessian,opts...)
     grid_data = substeps === :auto && !isnothing(a.w) ? _grid_data(e) : nothing
     e.cache[] = merge(ca, (; grid_data, structure=_structure_snapshot(e.prob.data)))
+    isnothing(_state_constraints) || (e.cache[] = merge(e.cache[], (;state_constraints=true)))
     ca.solver
 end
 

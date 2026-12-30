@@ -79,7 +79,7 @@ a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
 Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
 the `(x, u)` actually stored.
 """
-function build_model(e::Engine; _chance=nothing, guess...)
+function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, guess...)
     sv, lv, uv = _initial_values(e; guess..., midpoint=false)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
@@ -121,6 +121,7 @@ function build_model(e::Engine; _chance=nothing, guess...)
             cb = _augmented_callbacks(cb,_chance,obj_rows,obj_cols)
         end
     end
+    isnothing(_state_constraints) || (core = _add_state_constraints(core,vv,e,_state_constraints))
     has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,

@@ -196,7 +196,7 @@ fills `ini.σ`, the guess of the chance-constrained model.
 function build_iniguess(soffc::Soffc,
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     Kopt=nothing, Lopt=nothing, sopt=nothing,
-    popt=nothing, σopt=nothing, chance_bounds::Union{Bool,Symbol}=true)
+    popt=nothing, σopt=nothing, chance_bounds::Bool=true)
 
     # the open-loop covariance is not needed: the LQG provides P⁻
     ini = _openloop_iniguess(soffc.data, soffc.fun, xopt, uopt, topt; with_P=false)
@@ -226,15 +226,15 @@ function build_iniguess(soffc::Soffc,
     return _clamp_moments!(soffc)
 end
 
-build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Union{Bool,Symbol}=true) =
+build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Bool=true) =
     build_iniguess(soffc, _rollout(soffc.data, soffc.fun, uguess)...; chance_bounds)
 
-build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Union{Bool,Symbol}=true) =
+build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Bool=true) =
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
 
 # From a SOFFC solution: x, u and the gains as above (LQG solve around x, u), then
 # the solution's own P⁻, S and (when it has one) Σ, interpolated if the grids differ.
-function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Union{Bool,Symbol}=true)
+function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=true)
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)

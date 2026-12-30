@@ -97,6 +97,7 @@ include("reduced/interface.jl")
 include("reduced/solution.jl")
 include("chance/regions.jl")
 include("chance/native_region.jl")
+include("constraints.jl")
 include("chance/full.jl")
 include("chance/chance.jl")
 

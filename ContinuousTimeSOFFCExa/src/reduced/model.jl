@@ -33,7 +33,7 @@ function (cb::Callback)(x)
     cb.value[]
 end
 
-function model(e, cb, meta)
+function model(e, cb, meta, rows=nothing)
     T = CT._eltype(e)
     core = Exa.ExaCore(T; concrete=Val(true))
     nv = length(meta.x0)
@@ -42,6 +42,7 @@ function model(e, cb, meta)
     core, _ = Exa.add_eval(core,(r,),(v,),Callback(T,cb.res!); (jac!)=Callback(T,cb.jac!),
         (jac_structure!)=cb.J.pattern!, (hess!)=Callback(T,cb.hess!), (hess_structure!)=cb.H.pattern!,
         nnzj=length(cb.J.I),nnzh=length(cb.H.I))
+    isnothing(rows) || (core = CT._add_state_constraints(core,v,e,rows))
     cost = Exa.ScalarNonlinearOracle(; nvar=nv, f=Callback(T,cb.obj), (grad!)=Callback(T,cb.grad!),
         (hess!)=Callback(T,cb.objh!), nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
     Exa.ExaModel(Exa.objective(core,cost))

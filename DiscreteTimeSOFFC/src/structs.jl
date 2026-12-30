@@ -143,7 +143,8 @@ end
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
 a priori estimation-error covariance `p = vech(P⁻)` and cost-to-go `s = vech(S)`
 per node (nc×N), the closed-loop state-estimate covariance `σ = vech(Σ)` (nc×N,
-only with chance bounds, else `nothing`), node times `t` and horizon `T`. The
+computed for chance constraints, targets or finite estimate covariance bounds,
+otherwise `nothing`), node times `t` and horizon `T`. The
 same quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg` (with
 explicit delays `δ > 0` the LQG is delay-augmented and `p`, `s`, `σ` hold its
 current-state block).
@@ -272,7 +273,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     uses_mean::Bool      # True if any user callback accepts the nominal mean state x̄
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
-    constraints::TConstraints    # Compiled nominal path and terminal rows, or nothing
+    constraints::TConstraints    # Compiled state constraints and target coordinates
     # The user maps and build options: (; dynamics, costs, outputs, path, terminal,
     # filter_exact, semi_implicit).
     user_fun::Any
@@ -300,6 +301,11 @@ mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
     par::P                       # Current parameters, including the horizon T
     bounds::B                    # Resolved bounds, endpoint values and P0
     bounds_orig::D               # Original user inputs before bound resolution
+
+    const chance_bounds::Bool
+    const chance_path::Bool
+    const chance_terminal::Bool
+    const target::Union{Nothing,InRegion}
 
     # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
     # Discrete time requires T_min == T_max == par.T. Both limits track updates to T.
@@ -482,7 +488,7 @@ mutable struct Soffc{TY<:Real}
     λ::TY     # λ of the last bi-level (fixed-λ or searched) solve; NaN after a complete solve
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend)
-    chance_bounds::Union{Bool,Symbol}
+    chance_bounds::Bool
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)
     chol::Bool

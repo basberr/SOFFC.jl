@@ -59,12 +59,14 @@ Base.@kwdef mutable struct Options <: MN.AbstractOptions
     kkt_backend::Any = nothing
     general_chain::Bool = false
     reduced_nvar::Int = 0
+    reduced_slacks::Int = 0
     sr1_memory::Int = 6
 end
 
 mutable struct Solver{T,UView} <: MN.AbstractLinearSolver{T}
     base::MN.AbstractLinearSolver{T}
     dim::Int
+    nslack::Int
     U::UView
     active::Int  # Rank factored for the current base matrix.
     Z::Matrix{T}
@@ -73,7 +75,7 @@ mutable struct Solver{T,UView} <: MN.AbstractLinearSolver{T}
     newton::Union{Nothing,NewtonKrylov{T}}
     reset_sr1!::Union{Nothing,Function}
 end
-Solver(base::MN.AbstractLinearSolver{T},dim,n) where T = Solver(base,dim,view(zeros(T,n,0),:,1:0),0,
+Solver(base::MN.AbstractLinearSolver{T},dim,n,ns=0) where T = Solver(base,dim,ns,view(zeros(T,n,0),:,1:0),0,
     zeros(T,dim,0),lu_storage(0,T),T[],nothing,nothing)
 
 function Solver(csc;opt,logger=MN.MadNLPLogger())
@@ -86,7 +88,7 @@ function Solver(csc;opt,logger=MN.MadNLPLogger())
     else
         CT.BlockTridiagSolver(csc;opt=CT.BlockTridiagOptions(sweep_layout=opt.sweep_layout),logger)
     end
-    Solver(base,size(csc,1),opt.reduced_nvar)
+    Solver(base,size(csc,1),opt.reduced_nvar,opt.reduced_slacks)
 end
 if isdefined(MN,:create_linear_solver)
     MN.create_linear_solver(::Type{Solver},csc::SparseMatrixCSC;kwargs...) = Solver(csc;kwargs...)
@@ -118,12 +120,12 @@ function MN.factorize!(B::Solver{T}) where T
     n,m = size(B.U)
     nk = B.newton
     if nk !== nothing
-        nk.active = nk.ready && MN.inertia(B.base) == (n,0,B.dim-n)
+        nk.active = nk.ready && MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack)
         nk.solved = false
         return
     end
     # Let MadNLP correct an indefinite base before applying Woodbury.
-    m > 0 && MN.inertia(B.base) == (n,0,B.dim-n) || return
+    m > 0 && MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack) || return
     if size(B.Z,2) < m
         B.Z = Matrix{T}(undef,B.dim,m)
         resize!(B.tmp,m)
@@ -133,7 +135,7 @@ function MN.factorize!(B::Solver{T}) where T
     fill!(view(Z,n+1:B.dim,:),0.)
     solve_updates!(B.base,Z,B.U)
     # A residual check can replace the chain factorization with a sparse one.
-    MN.inertia(B.base) == (n,0,B.dim-n) || return
+    MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack) || return
     size(B.W,1) == m || (B.W = lu_storage(m,T))
     W = B.W.factors
     mul!(W,B.U',view(Z,1:n,:))
@@ -204,7 +206,8 @@ function MN.mul!(w::MN.AbstractKKTVector{T},
     end
     iszero(B.active) && return w
     U = B.U
-    mul!(MN.primal(w),U,U'*MN.primal(x),T(α),one(T))
+    idx = axes(U,1)
+    mul!(view(MN.primal(w),idx),U,U'*view(MN.primal(x),idx),T(α),one(T))
     w
 end
 
@@ -213,7 +216,7 @@ optimize(a;kwargs...) = MN.solve!(solver_model(a;kwargs...).solver)
 
 default_tol(T) = T === Float32 ? 1e-4 : 1e-8
 
-function solver_model(a;backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,linear_solver=:auto,hessian=nothing,opts...)
+function solver_model(a;_state_constraints=nothing,backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,linear_solver=:auto,hessian=nothing,opts...)
     T = CT._eltype(a.e)
     deterministic = isnothing(a.w)
     hessian = something(hessian,deterministic || a.k.openloop ? :exact : :approx)
@@ -238,6 +241,11 @@ function solver_model(a;backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,li
     end
     hessian === :exact && (memory = 0)
     n = length(a.meta.x0)
+    if !isnothing(_state_constraints)
+        isnothing(backend) && linear_solver in (:auto,:mumps) ||
+            throw(ArgumentError("Reduced nominal state rows require CPU :mumps"))
+        linear_solver = :mumps
+    end
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag does not support explicit feedback gains"))
@@ -267,8 +275,11 @@ function solver_model(a;backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,li
         reset_next!
     end
     reset_sr1! = iszero(memory) ? nothing : () -> solver[].reset_sr1!()
-    m = model(e,merge(callbacks,handles),a.meta)
-    options = (;linear_solver=Solver,kkt_backend=backend,sweep_layout=layout,reduced_nvar=n,
+    m = model(e,merge(callbacks,handles),a.meta,_state_constraints)
+    # MadNLP adds one primal slack per inequality. The objective updates
+    # act only on the original variables, but inertia counts all primals.
+    ns = isnothing(_state_constraints) ? 0 : count(m.meta.lcon .!= m.meta.ucon)
+    options = (;linear_solver=Solver,kkt_backend=backend,sweep_layout=layout,reduced_nvar=n,reduced_slacks=ns,
         general_chain=!local_midpoint(e),sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
@@ -277,6 +288,9 @@ function solver_model(a;backend=nothing,memory=6,max_iter=CT.DEFAULT_MAX_ITER,li
     settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)),T)
     ips = MN.MadNLPSolver(m;settings...)
     solver[] = ips.kkt.linear_solver
+    if !isnothing(nk) && !isnothing(_state_constraints)
+        foreach(vec -> resize!(vec,solver[].dim),nk.work)
+    end
     solver[].newton = nk
     # Restoration also needs the reset when a user supplies their own callback.
     iszero(memory) || (solver[].reset_sr1! = reset!)

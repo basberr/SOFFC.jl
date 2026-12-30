@@ -86,7 +86,7 @@ trajectory. Since the estimation error is orthogonal to the estimate,
 state chance constraints use the closed-loop state covariance
 $\Sigma_t + P^+_t$ (`soffc.lqg.Σ[t] + soffc.lqg.P⁺[t]`).
 The complete SOFFC formulation propagates the estimate covariance when
-chance bounds are enabled or any entry of `Σ_min` or `Σ_max` is finite.
+a chance constraint or target is active or any entry of `Σ_min` or `Σ_max` is finite.
 Read it from `soffc.sol.σ`
 (packed) or `soffc.lqg.Σ` (matrices).
 
@@ -116,9 +116,9 @@ It is the only path supporting explicit sensory delays `par.δ > 0` (a
 delay-augmented LQG, whose gains `simulate!` uses directly; the observation
 Jacobians `C`, `H` are evaluated at the delayed state $x_{i-\delta}$, as the sensors
 of `simulate!` see it); the complete SOFFC problem requires `par.δ = 0`.
-Conversely, chance constraints are supported by the complete SOFFC problem only:
-the SOOC layer has no closed-loop covariance to tighten its bounds
-with, so `λ` or `bilevel_approx` with a `chance_bounds` backend throws an error.
+The bi-level approximation has no closed-loop covariance for constraint
+tightening. Use the complete SOFFC formulation for chance bounds, chance
+constraints and terminal probability targets.
 
 ## Monte Carlo simulation
 

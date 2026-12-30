@@ -26,7 +26,7 @@ which store it in `x.backend`; `solve!(x, backend)` replaces it.
 | `optim` | `:ipopt`, `:madnlp`, `:uno` | NLP solver |
 | `linear_solver` | `:mumps`, `:ma27`, `:ma57`, `:ma77`, `:ma86`, `:ma97`, `:umfpack` (MadNLP only) | KKT linear solver; HSL names need `import HSL_jll` (Ipopt) or `import MadNLPHSL` (MadNLP) |
 | `helper_path` | `:tracing`, `:oracle` | NLP encoding of the dynamics: `:tracing` traces the maps into JuMP expressions (JuMP's AD), with per-step helper variables for the non-constant entries of `A`,`B`,`C`,`G`,`H` only (constant/parameter/`dt`-only entries folded); `:oracle` lifts the dynamics into a per-node `MOI.VectorNonlinearOracle` (evaluated in parallel with `julia -t N`). Mass-matrix dynamics always use `:oracle`. |
-| `chance_bounds` | `false`, `true`, `:state`, `:control` | SOFFC chance constraints: state/control bounds tightened by `κ` (`prob.par.κ`) standard deviations of the closed-loop state/control; changing it rebuilds the SOFFC model. Complete SOFFC problem only: the bi-level approximation (`λ`, `bilevel_approx`) rejects it. Ignored by `Det`/`Sooc`. |
+| `chance_bounds` | `false`, `true` | Tighten state bounds by `p.κ` standard deviations in SOOC and SOFFC. Prefer setting this on [`build_problem`](@ref). |
 | `kwargs` | `NamedTuple` | Solver-native options, passed verbatim to the solver with `JuMP.set_attribute` (names are those of `optim`), for anything the generic `solve!` options do not cover, e.g. `(; bound_relax_factor=1e-10, max_cpu_time=600.0)` for Ipopt or `(; kkt_system=MadNLP.SparseCondensedKKTSystem)` for MadNLP. Unlike the `solve!` options (`tol`, `mu_adaptive`, …, translated for each solver), they are not translated; they are applied last, so they override a `solve!` option with the same effect (e.g. `max_iter`). |
 
 `JuMPBackend(b; kw...)` copies `b` with some fields changed, e.g.
@@ -37,7 +37,7 @@ Base.@kwdef struct JuMPBackend <: AbstractBackend
     optim::Symbol = :ipopt
     linear_solver::Symbol = :mumps
     helper_path::Symbol = :tracing
-    chance_bounds::Union{Bool,Symbol} = false
+    chance_bounds::Bool = false
     kwargs::NamedTuple = (;)
     function JuMPBackend(optim, linear_solver, helper_path, chance_bounds, kwargs)
         _check_chance_bounds(chance_bounds)
@@ -115,13 +115,10 @@ function _ipopt_linear_solver!(model, s::Symbol)
     return nothing
 end
 
-"""
-    _chance_bounds(backend) -> Union{Bool,Symbol}
+# The portable switch applies to SOOC and SOFFC. Exa's optional numerical
+# probability is handled separately by the bridge.
+_chance_bounds(data, backend) = !iszero(data.par.κ) &&
+    (data.chance_bounds || (backend isa JuMPBackend && backend.chance_bounds))
 
-Chance constraints of the SOFFC model: `b.chance_bounds` for `JuMPBackend`,
-none for other backends.
-"""
-_chance_bounds(b::JuMPBackend) = b.chance_bounds
-_chance_bounds(::AbstractBackend) = false
-_check_chance_bounds(cb) = cb in (false, true, :state, :control) ||
-                           error("chance_bounds: expected false, true, :state or :control, got $(repr(cb)).")
+_check_chance_bounds(cb) = cb isa Bool ||
+    throw(ArgumentError("chance_bounds must be true or false and applies only to state bounds"))
