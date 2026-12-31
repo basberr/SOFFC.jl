@@ -8,10 +8,8 @@ end
 
 # Q, R and Nxu are the blocks of the half-Hessian of the stochastic cost.
 function _covariance_cost(Q, R, Nxu, L, P, Σ)
-    W = Q + L'*R*L
-    if !isnothing(Nxu)
-        NL = Nxu*L
-        W = W - NL - NL'
-    end
-    return dot(Q, P) + dot(W, Σ)
+    # Q can contain sparse nonlinear expressions while L'RL is dense quadratic.
+    # Contract each block separately. Symmetry of Σ makes the cross terms equal.
+    cost = dot(Q, P) + dot(Q, Σ) + dot(L'*R*L, Σ)
+    return isnothing(Nxu) ? cost : cost - 2 * dot(Nxu*L, Σ)
 end

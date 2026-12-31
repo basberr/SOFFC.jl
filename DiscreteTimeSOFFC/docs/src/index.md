@@ -21,6 +21,9 @@ independent process and observation noise. **$f_t$, $G_t$, $\ell_t$, $g_t$, $H_t
 continuous-time rates you implement in `dynamics`/`costs`/`outputs`** — the `dt`/`√dt`
 scaling above is applied internally (see [`build_problem`](@ref)), not by the user.
 
+In the equations, $N$ counts intervals. In the Julia API, `dim.N` counts
+state nodes, so use `dim.N - 1` intervals.
+
 ## Augmented state
 
 The augmented state $x_t \in \mathbb{R}^{n_x}$ combines the physical state
@@ -71,15 +74,12 @@ derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
-The full cost $\ell_t$/$\phi_N$ is evaluated along the mean trajectory, but
-the stochastic part (the LQ gains and the covariance terms of the expected cost)
-sees the cost only through the three blocks above, evaluated along the mean
-trajectory.
-
-**Mixed state–control curvature is ignored.** A cross term such as
-$x^\top N u$ affects the mean trajectory. Its mixed derivative falls outside
-$Q_t$ and $R_t$, so it does not enter the Riccati equations or covariance
-cost directly. `build_problem` warns when it detects such a term.
+The nominal objective always includes mixed state–control terms. By
+default, feedback uses only the three Hessian blocks above. Set
+`cross_terms=true` on `JuMPBackend` to include the mixed block
+$N_{xu}=\tfrac12\partial^2\ell/\partial x\,\partial u$ in both SOFFC
+formulations and in quadratic simulation costs. For example, the term
+$2x^\top M u$ contributes $N_{xu}=M$.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 
@@ -120,8 +120,8 @@ where $\hat{x}^-_{t+1} = f_t(\hat{x}_t, u_t)$ is the a priori estimate.
 
 ## Approximation strategy
 
-Through statistical linearisation, the problem is reduced to a deterministic NLP.
-Find $\bar{u}_{0:N-1}$ minimising
+The equations below describe `:cost_to_go` with `noise_order=0`
+and `cross_terms=false`. Find $\bar{u}_{0:N-1}$ minimising
 
 ```math
 \mathcal{J} = \phi_N(\bar{x}_N) + \operatorname{tr}(S_0 P_0)
@@ -170,6 +170,13 @@ Control gains for $t = 0, \dots, N-1$:
 V_t = A_t - B_t L_t \quad \text{(closed-loop transition)}, \qquad
 L_t = \bigl(B_t^\top S_{t+1} B_t + R_t\bigr)^{-1} B_t^\top S_{t+1} A_t
 ```
+
+With `formulation=:covariance` the solver optimises $L_t$ and propagates
+$\Sigma_t$ as described below. At order zero without mixed curvature the
+running uncertainty cost is
+$\operatorname{tr}(Q_t P_t) + \operatorname{tr}[(Q_t + L_t^\top R_t L_t)\Sigma_t]$.
+The terminal term uses $P_N + \Sigma_N$. This formulation also supports
+first-order noise corrections and chance constraints.
 
 ## Probabilistic constraints
 

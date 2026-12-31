@@ -5,6 +5,16 @@ The package extension translates the model and stores the result on the
 problem passed to `solve!`. For the direct Exa API, start with the
 [pendulum example](index.md).
 
+## Scope of the bridge
+
+Full KKT uses implicit Euler. Reduced KKT uses implicit midpoint. Choose
+full KKT for a comparison on the same grid as JuMP's implicit Euler method.
+
+Use a fixed initial state for such comparisons. Exa pins free `NaN` components
+to the initial guess and rejects a nontrivial initial box. Mean-dependent
+callbacks with `x̄`, matrix bounds and `chol=true` require JuMP. Both backends
+accept `cross_terms=true` and `noise_order=1` for SOFFC.
+
 ## Solve a model
 
 Loading `ContinuousTimeSOFFCExa` activates the extension. If you installed

@@ -41,7 +41,7 @@ parameters zero drift and diffusion in `dynamics`.
 The running cost $\ell$ and terminal cost $\phi$ are provided as arbitrary
 functions $\ell(t,x,u)$ and $\phi(x)$ in the user-supplied `costs`
 function. The matrices $Q$, $Q_\phi$, $R$ used in the Riccati equations
-are always computed automatically as second-order Hessians of $\ell$/$\phi$:
+are half-Hessians of the scaled costs. Here `cost_scale=1`.
 
 ```math
 R(t) = \tfrac{1}{2}\frac{\partial^2 \ell}{\partial u^2}, \qquad
@@ -66,17 +66,12 @@ derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
-The full cost $\ell$/$\phi$ is evaluated along the mean trajectory, but
-the stochastic part (the LQ gains and the covariance terms of the expected cost)
-uses the three blocks above by default, evaluated along the mean trajectory.
-
-- **Mixed state–control curvature is off by default.** A cross term such as
-  $x^\top N u$ contributes $\partial^2\ell/\partial x\,\partial u \neq 0$,
-  which lies outside the $Q$ and $R$ blocks. The full cost evaluated along
-  the mean includes the term.
-  The underlying theory assumes a separable quadratic cost
-  $x^\top Q x + u^\top R u$. Set `ExaBackend(cross_terms=true)` to use the
-  mixed block in the SOFFC solve and in quadratic rollout scoring.
+The nominal objective always includes mixed state–control terms. By
+default, feedback uses only the three Hessian blocks above. Set
+`cross_terms=true` on either backend to include the mixed block
+$N_{xu}=\tfrac12\partial^2\ell/\partial x\,\partial u$ in both SOFFC
+formulations and in quadratic simulation costs. For example, the term
+$2x^\top M u$ contributes $N_{xu}=M$.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 
@@ -109,8 +104,8 @@ d\hat{x}_t = f(t,\hat{x}_t,u_t)\,dt + K(t)\bigl(dy_t - g(t,\hat{x}_t)\,dt\bigr),
 
 ## Approximation strategy
 
-Through statistical linearisation, the original stochastic problem is
-reduced to a deterministic NLP.  Find $\bar{u}(\cdot)$ minimising
+The equations below describe `:cost_to_go` with `noise_order=0`
+and `cross_terms=false`. Find $\bar{u}(\cdot)$ minimising
 
 ```math
 \mathcal{J} = \phi(\bar{x}(T)) + \operatorname{tr}(Q_\phi P(T))
@@ -145,6 +140,27 @@ Optimal gains:
 K(t) = P(t)C(t)^\top(H(t)H(t)^\top)^{-1}, \qquad
 L(t) = R(t)^{-1}B(t)^\top S(t)
 ```
+
+### Covariance formulation
+
+With `formulation=:covariance` the solver optimises $L$ and propagates
+the estimate covariance $\Sigma$ from $\Sigma(0)=0$. At noise order zero,
+
+```math
+\dot\Sigma = (A-BL)\Sigma + \Sigma(A-BL)^\top + KCP .
+```
+
+The running uncertainty cost is
+$\operatorname{tr}(QP)+\operatorname{tr}[(Q+L^\top R L)\Sigma]$
+when mixed curvature is off. The terminal term uses $P(T)+\Sigma(T)$.
+State chance constraints use the same sum at each constrained time.
+First-order noise corrections also require this formulation.
+
+With unconstrained feedback and well-posed Riccati equations, the two
+objectives agree at the optimal gain in continuous time. For Euler schemes
+the discrete identity pairs the stage matrices with $S$ at the opposite
+endpoint. Implicit Euler uses $S_k$ with $K_{k+1}C_{k+1}P_{k+1}$.
+Explicit Euler uses $S_{k+1}$ with $K_k C_k P_k$.
 
 ## Implementation
 

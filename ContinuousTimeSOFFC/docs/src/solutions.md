@@ -66,7 +66,7 @@ soffc.sol.p   # nc × N  estimation error covariance vech(P)
 soffc.sol.L   # nu × nx × N  feedback gains from the direct solve
 soffc.sol.s   # nc × N  cost-to-go vech(S), when available
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), when available
-soffc.cost    # expected cost
+soffc.cost    # approximate expected cost
 
 # Covariances as matrices
 soffc.lqg.P   # Vector of nx × nx matrices — estimation error covariance P(t)

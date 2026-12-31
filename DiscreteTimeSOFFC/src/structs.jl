@@ -443,7 +443,7 @@ mutable struct Lqg{TY<:Real}
         S = [zeros(nx, nx) for _ in 1:N]
         P⁻ = [zeros(nx, nx) for _ in 1:N]
         P⁺ = [zeros(nx, nx) for _ in 1:N]
-        Σ = [fill(eltype(P0)(NaN), nx, nx) for _ in 1:N]   # NaN until computed (chance_bounds)
+        Σ = [fill(eltype(P0)(NaN), nx, nx) for _ in 1:N]   # NaN until propagated or supplied by a covariance solve
 
         Sβ[N] = deepcopy(Qfβ)
         S[N] = deepcopy(Qf)
@@ -498,7 +498,7 @@ mutable struct Soffc{TY<:Real}
     # Internal "built-with" state of the current JuMP model (rebuild detection)
     chol::Bool
     helper_path::Symbol       # :tracing | :oracle
-    autoscale::Union{Bool,Symbol} # autoscale: false | true | :P | :S (rescale the P/S variables and rows)
+    autoscale::Union{Bool,Symbol} # :P scales both P and Σ, :S scales S, true scales both groups
     scale_p::Vector{TY}       # variable-facing scale for `p` and `σ`
     scale_s::Vector{TY}       # variable-facing scale for `s`
 

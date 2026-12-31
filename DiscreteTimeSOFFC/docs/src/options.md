@@ -197,6 +197,11 @@ first derivatives. Set `cross_terms=true` to include the mixed state–control
 Hessian of the running cost in either feedback formulation. The nominal
 cost always uses the complete callback.
 
+These options apply to the SOFFC optimisation. A separate
+`solve!(build_lqg(soffc))` computes the standard order-zero regulator
+without mixed curvature. Use `soffc.sol.L` and `soffc.lqg.K` to inspect the
+feedback from the actual SOFFC solution.
+
 Use the direct SOFFC solve for covariance feedback and mixed curvature.
 The bi-level approximation uses the standard Riccati regulator.
 

@@ -1,4 +1,4 @@
-import Random, JuMP
+import Random, JuMP, SparseArrays
 using Test, LinearAlgebra, DiscreteTimeSOFFC
 
 @testset "Named tuple inputs" begin
@@ -295,4 +295,25 @@ end
     solve!(q, ric; iterative=true, opts...)
     @test is_solved(q) && q.formulation === :cost_to_go
     @test q.cost ≈ J rtol=1e-6
+end
+
+@testset "Nonlinear state curvature with a constant control weight" begin
+    # A cart-pole angle penalty gives nonlinear Q and quadratic L'RL.
+    model = JuMP.Model()
+    JuMP.@variable(model, θ)
+    JuMP.@variable(model, L[1:1, 1:2])
+    Q = SparseArrays.sparse([2], [2], [cos(θ)], 2, 2)
+    R = [0.5;;]
+    P = [0.2 0.0; 0.0 0.3]
+    Σ = [0.4 0.1; 0.1 0.5]
+    gain = [0.3 -0.2]
+    values = Dict(θ => 0.4, L[1] => gain[1], L[2] => gain[2])
+    for mixed in (nothing, reshape([0.1, 0.2], 2, 1))
+        expr = DiscreteTimeSOFFC._covariance_cost(Q, R, mixed, L, P, Σ)
+        V = [Matrix{Float64}(I, 2, 2); -gain]
+        state = diagm([0.0, cos(0.4)])
+        N = something(mixed, zeros(2, 1))
+        expected = tr(state * P) + tr(V' * [state N; N' R] * V * Σ)
+        @test JuMP.value(v -> values[v], expr) ≈ expected
+    end
 end
