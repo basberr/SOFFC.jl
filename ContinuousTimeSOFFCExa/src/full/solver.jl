@@ -3,7 +3,7 @@
 
 function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_ITER, tol, print_level,
         nlp_scaling, autoscale, warm_start, mu_init, x_guess, u_guess, tf_guess,
-        P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub,
+        P_guess, S_guess, Σ_guess, L_guess,
         structural_restoration, structural_order, gain_start, sweep_dual_init, _chance, _state_constraints, kwargs...)
     T = _eltype(e)
     tol = tol === nothing ? (T === Float32 ? 1e-4 : 1e-6) : float(tol)
@@ -74,7 +74,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         try
             model = Base.invokelatest(build_model, e; _chance, _state_constraints, x_guess=xg, u_guess=ug, tf_guess=tf,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
-                L_guess=gain === nothing ? nothing : a .* gain, L_lb=L_lb, L_ub=L_ub)
+                L_guess=gain === nothing ? nothing : a .* gain)
             break
         catch err
             (i < length(scales) && err isa ArgumentError &&
@@ -97,7 +97,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         bp = float(get(kwargs, :bound_push, warm_start === true ? 1e-8 : 1e-2))
         bf = float(get(kwargs, :bound_fac, warm_start === true ? 1e-8 : 1e-2))
         v1 = _madnlp_push!(Vector{Float64}(model.meta.x0), lv, uv, bp, bf)
-        w1, rs = Base.invokelatest(_gain_recursion, e, v1; gm=gm1, lb=lv, ub=uv)
+        w1, rs = Base.invokelatest(_gain_recursion, e, v1; gm=gm1)
         gain_stats = rs
         if w1 === nothing
             @warn("gain_start = :recursion: neither the guess's gains nor L = 0 have " *

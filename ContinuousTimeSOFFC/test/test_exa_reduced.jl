@@ -244,26 +244,27 @@ function check_restarts()
     end
 
     o, f = setup()
-    ub = fill(50., 1, 1)
+    substeps = ones(Int, o.dim.N - 1)
     b = ExaBackend(method=:reduced_kkt, formulation=:covariance, gain_policy=:explicit,
-        kwargs=(; L_ub=ub, warm_state=false))
+        kwargs=(; substeps, warm_state=false))
     cfg = build_soffc(o, f, b)
     solve!(cfg; init=0., opts...)
     @test is_solved(cfg)
     old = cfg.engine.engine
     L = stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)
-    @test maximum(L) > 0.3
+    @test !iszero(L)
     start = CTE.build_iniguess(old.prob, cfg.sol; method=:reduced_kkt)
     @test start.L == L && start.u == cfg.sol.nlp.u.values
     copy_cfg = build_soffc(o, f, b)
     build_iniguess(copy_cfg, cfg.sol)
     @test copy_cfg.ini.L_mid == L
-    ub[1] = 0.3
+    # A mutated grid option rebuilds the model while preserving the held gains.
+    substeps[1] = 2
     solve!(cfg; iterative=true, opts...)
     @test is_solved(cfg) && cfg.engine.engine !== old
-    @test maximum(stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)) <= 0.3 + 1e-7
     e = cfg.engine.engine
-    @test e.cache[].a.meta.x0[e.nominal.nvar+1:end] ≈ min.(vec(L), 0.3)
+    @test e.cache[].a.counts == substeps
+    @test e.cache[].a.meta.x0[e.nominal.nvar+1:end] ≈ vec(L)
     solve!(cfg; iterative=true, opts...)
     @test is_solved(cfg) && cfg.engine.engine === e
 end

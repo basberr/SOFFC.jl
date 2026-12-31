@@ -130,7 +130,7 @@ constraint and bound multipliers. This works with `warm_start=false`.
 The separate `warm_start` option changes the barrier and bound push.
 
 Parameter values and the initial distribution can change in place.
-Changing the horizon, bounds (including gain bounds), backend or solver
+Changing the horizon, state or control bounds, backend or solver
 options such as `tol`, `max_iter`, `print_iter`, `mu_adaptive` and `warm_start`
 requires a rebuild. Changing `autoscale` or `nlp_scaling` matters only
 for full KKT. Reduced KKT disables NLP scaling. A rebuild can still use

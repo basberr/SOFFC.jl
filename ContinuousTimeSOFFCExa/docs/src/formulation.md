@@ -28,13 +28,13 @@ For mechanics, pass `mass_matrix=M` with symmetric positive definite
 ## Feedback and noise
 
 The applied command is `u - L * (xhat - x)`. Here `x` and `u` are the nominal
-plan and `xhat` is the estimated state. Choose the formulation when
-constructing `SOFFCProblem`.
+plan and `xhat` is the estimated state. Both formulations leave `L` unbounded.
+Choose the formulation when constructing `SOFFCProblem`.
 
 | Setting | Use it when |
 |---|---|
-| `formulation=:cost_to_go` (default at `noise_order=0`) | The feedback gain is unconstrained. A backward Riccati equation determines it. |
-| `formulation=:covariance` | You need gain bounds or [state chance constraints](chance.md). The solver tracks the spread of the estimate. |
+| `formulation=:cost_to_go` (default at `noise_order=0`) | You use order-zero noise without chance constraints. A backward Riccati equation determines the gain. |
+| `formulation=:covariance` | You need first-order noise or [state chance constraints](chance.md). The solver tracks the spread of the estimate. |
 | `noise_order=1` | State or control deviations change the noise appreciably. This selects `:covariance` and excludes `:cost_to_go`. |
 
 Order zero evaluates noise along the nominal plan. In SOFFC, `P` measures

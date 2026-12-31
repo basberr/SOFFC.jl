@@ -6,8 +6,8 @@
 
 The state a solve ended in, for a primal-dual warm start of another one: MadNLP's
 primal point, its multipliers (constraints and bounds), its final barrier, and the
-moment scales they are expressed in. Saved feedback gains and their bound
-multipliers use physical gain coordinates.  [`warm_state`](@ref) takes it from an engine or a
+moment scales they are expressed in. Saved feedback gains use
+physical coordinates.  [`warm_state`](@ref) takes it from an engine or a
 solution; it is plain data (`Serialization.serialize` saves it), and
 `solve(prob; warm = ws)` starts from it.
 """
@@ -35,7 +35,7 @@ function _can_seed_covariance_duals(e, guess, kw)
     get(kw, :nlp_scaling, false) && return false
     get(kw, :fixed_variable_treatment, MadNLP.RelaxBound) === MadNLP.RelaxBound || return false
     any(k -> get(kw, k, nothing) !== nothing,
-        (:x_guess, :u_guess, :P_guess, :Σ_guess, :L_guess, :L_lb, :L_ub, :dual_initialized)) &&
+        (:x_guess, :u_guess, :P_guess, :Σ_guess, :L_guess, :dual_initialized)) &&
         return false
     ca = src.cache[]
     (ca !== nothing && ca.last == guess.stats.solution && !ca.solver.opt.nlp_scaling &&
@@ -102,20 +102,17 @@ function warm_state(e::Engine)
     ws = WarmState(Vector{Float64}(Array(ca.last)), Vector{Float64}(Array(ips.y)),
         Vector{Float64}(Array(MadNLP.full(ips.zl))),
         Vector{Float64}(Array(MadNLP.full(ips.zu))), Float64(ips.mu), scales_P(e), scales_S(e))
-    _covariance(e.prob) && _rescale_warm_gains!(ws.x, ws.zl, ws.zu, e,
+    _covariance(e.prob) && _rescale_warm_gains!(ws.x, e,
         inv.(_gain_column_scales(ws.sS, e.nx)))
     ws
 end
 
-# A WarmState holds the gains in physical coordinates; the engine's are scaled by the
-# columns of S's scale.  Bound multipliers transform reciprocally.
-function _rescale_warm_gains!(x, zl, zu, e, factors)
+# A WarmState holds the gains in physical coordinates. The engine scales their columns.
+function _rescale_warm_gains!(x, e, factors)
     for stage in 1:e.M
         o = (stage-1)*e.nnode
         idx = o+e.code.ou+e.nu+1:o+e.code.oxd
         reshape(view(x, idx), e.nu, e.nx) .*= factors
-        reshape(view(zl, idx), e.nu, e.nx) ./= factors
-        reshape(view(zu, idx), e.nu, e.nx) ./= factors
     end
 end
 warm_state(s::Solution) = warm_state(s.engine)
@@ -139,12 +136,12 @@ function _restart_warm!(e::Engine, ips, ws::WarmState; check_psd, check_weights)
      length(ws.zl) == length(MadNLP.full(ips.zl))) || error(
         "this WarmState has $(length(ws.x)) variables and $(length(ws.y)) constraints; the " *
         "problem has $n and $(length(ips.y)) (another horizon N, or another problem)")
-    x, zl, zu = ws.x, ws.zl, ws.zu
+    x = ws.x
     if _covariance(e.prob)
-        x, zl, zu = copy(x), copy(zl), copy(zu)
-        _rescale_warm_gains!(x, zl, zu, e, _gain_column_scales(scales_S(e), e.nx))
+        x = copy(x)
+        _rescale_warm_gains!(x, e, _gain_column_scales(scales_S(e), e.nx))
     end
-    _restart_with_duals!(e, ips, x, ws.y, zl, zu, ws.mu; check_psd, check_weights)
+    _restart_with_duals!(e, ips, x, ws.y, ws.zl, ws.zu, ws.mu; check_psd, check_weights)
 end
 
 function _restart_with_duals!(e, ips, x, y, zl, zu, mu; check_psd, check_weights)

@@ -466,7 +466,6 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
                     @test ct.Midpoint.check_gain_policy(prob,:riccati) === :eliminated
                     @test_throws ArgumentError Engine(prob;method,gain_policy=:unknown)
                     @test engine.nvar == engine.nominal.nvar == 50
-                    @test_throws ArgumentError solve(prob;method,engine,L_lb=zeros(1,2))
                     @test_throws ArgumentError solve(prob;method,engine,L_guess=s.L)
                     @test_throws ArgumentError solve(prob;method,engine,gain_policy=:explicit)
                     r = solve(prob;method,engine,guess=s,substeps=counts)
@@ -544,7 +543,7 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         @test last(sols).S ≈ fresh.S rtol=1e-7
     end
 
-    @testset "Covariance propagation and bounded feedback" begin
+    @testset "Covariance propagation and explicit feedback" begin
         # A stiff stationary Lyapunov solution should remain stationary even
         # when the substep is much longer than the fastest decay time.
         F = [-1.0 0.0; 0.0 -100.0]
@@ -587,13 +586,16 @@ central_difference(f,x,d) = (f(x+1e-5d)-f(x-1e-5d))/2e-5
         x,y,z = rollout.((20,40,80))
         @test all(3.6 .< abs.((x-y)./(y-z)) .< 4.4)
         p = scalar(20,:covariance,0)
-        @test_throws ArgumentError solve(p;method,L_ub=fill(0.3,1,1))
+        @test_throws "Feedback gains are unbounded" solve(p;method,gain_policy=:explicit,L_ub=zeros(1,1))
         stiff = ct.Midpoint.problem(p;L_guess=fill(60.,1,1,20),gain_policy=:explicit)
         @test all(>=(4),stiff.counts)
-        s = solve(p;method,L_lb=fill(0.,1,1),L_ub=fill(0.3,1,1),gain_policy=:explicit)
+        gains = stiff.e.nvar+1:length(stiff.meta.x0)
+        @test all(==(60.), stiff.meta.x0[gains])
+        @test all(==(-Inf), stiff.meta.lvar[gains])
+        @test all(==(Inf), stiff.meta.uvar[gains])
+        s = solve(p;method,L_guess=zeros(1,1,20),gain_policy=:explicit)
         @test s.status == :SOLVE_SUCCEEDED
-        @test all(-1e-8 .<= s.L .<= 0.3+1e-8)
-        @test maximum(s.L) > 0.29
+        @test all(>(0), s.L)
         function gap(M)
             a = scalar(M,:cost_to_go,0)
             b = scalar(M,:covariance,0)

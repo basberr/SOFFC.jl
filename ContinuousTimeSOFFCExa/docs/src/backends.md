@@ -14,8 +14,8 @@ That is where [structured sweeps](@ref "Structured sweeps") can help.
 Use the [quick start](@ref "Quick start") to define `prob` and `guess`.
 
 For `:covariance`, full KKT optimizes one feedback gain per interval.
-Use `L_guess` of size `(nu, nx, N-1)` and optional `L_lb` and `L_ub`
-of size `(nu, nx)`. Gains and bounds use physical units.
+Gains are unbounded. Supply `L_guess` of size `(nu, nx, N-1)` in physical units
+to initialize them.
 
 ## Linear solvers
 

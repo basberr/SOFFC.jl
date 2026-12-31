@@ -70,7 +70,9 @@ end
 _full_kkt_only(name) = throw(ArgumentError("$name requires method=:full_kkt"))
 
 # Catch obsolete options before they reach MadNLP or disappear into extra guess fields.
-function _check_scaling_keywords(kw)
+function _check_removed_keywords(kw)
+    (haskey(kw, :L_lb) || haskey(kw, :L_ub)) && throw(ArgumentError(
+        "L_lb and L_ub were removed. Feedback gains are unbounded."))
     (haskey(kw, :scale_P) || haskey(kw, :scale_S)) && throw(ArgumentError(
         "scale_P and scale_S were removed. Use autoscale (target for autoscale!) " *
         "with :P, :S, true or false."))
@@ -90,8 +92,8 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     structural_restoration::Union{Nothing,Bool}=nothing, structural_order::Bool=true, gain_start::Symbol=:auto,
     sweep_dual_init::Symbol=:auto, _chance=nothing, _state_constraints=nothing,
     x_guess=nothing, u_guess=nothing, tf_guess=nothing, P_guess=nothing, S_guess=nothing,
-    Σ_guess=nothing, L_guess=nothing, L_lb=nothing, L_ub=nothing, kwargs...)
-    _check_scaling_keywords(kwargs)
+    Σ_guess=nothing, L_guess=nothing, kwargs...)
+    _check_removed_keywords(kwargs)
     if !isnothing(_state_constraints)
         isnothing(backend) || throw(ArgumentError("Nominal state constraints require a CPU solver"))
         linear_solver in (:auto,:mumps,:ma97) || throw(ArgumentError(
@@ -100,8 +102,7 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
         isnothing(warm) || throw(ArgumentError("Restart nominal state constraints with a trajectory guess"))
     end
     common = (; _state_constraints, guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
-              warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess,
-              L_guess, L_lb, L_ub)
+              warm_start, mu_init, x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess, L_guess)
     if method === :reduced_kkt
         # Allow shared option sets with default values. Reject overrides before
         # synchronizing the caller's engine with new parameters and boundary data.

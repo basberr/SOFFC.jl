@@ -242,7 +242,7 @@ Order zero defaults to `formulation=:cost_to_go`, which uses a regulator Riccati
 equation. Order one selects `formulation=:covariance`, which propagates the
 estimate covariance Σ. Full KKT optimizes L explicitly. Reduced covariance
 defaults to `gain_policy=:eliminated` for unconstrained, time-varying feedback.
-Use `gain_policy=:explicit` for held or bounded gains with reduced covariance.
+Use `gain_policy=:explicit` for one held gain per interval with reduced covariance.
 
 `noise_order = 1` (covariance formulation only) expands the noise maps to first
 order around the mean, `G(x, u) ≈ G + Σ_i (∂G/∂x_i) δx_i + Σ_j (∂G/∂u_j) δu_j` with

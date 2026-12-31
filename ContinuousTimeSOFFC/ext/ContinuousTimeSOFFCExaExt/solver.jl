@@ -120,7 +120,7 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; _state_constraints=
             @warn "Reduced KKT requires nlp_scaling=false. Disabling NLP scaling." maxlog=1
         end
         if !(prob isa CTE.SOFFCProblem)
-            extra = Base.structdiff(extra, (;L_guess=nothing, L_lb=nothing, L_ub=nothing))
+            extra = Base.structdiff(extra, (;L_guess=nothing))
         end
         policy = prob isa CTE.SOFFCProblem ? b.gain_policy : :explicit
         extra = merge(extra, (;gain_policy=policy, nlp_scaling=false))

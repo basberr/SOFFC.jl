@@ -189,7 +189,7 @@ Combine any of the following options. Probabilities must lie in (0.5, 1).
   the entire interval, disk or rectangle.
 
 Reduced KKT defaults to `gain_policy=:eliminated` and `substeps=:auto`.
-Use `gain_policy=:explicit` for held gains, gain bounds or a gain guess.
+Use `gain_policy=:explicit` for held gains or a gain guess.
 
 Full KKT with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` (NVIDIA default)
 uses native inequalities, including one joint probability row per bounded target.
@@ -210,7 +210,7 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
         _terminal_sides=nothing,
         chance_bounds=nothing,chance_path=nothing,chance_terminal=nothing,path_probability=.99,
         terminal_probability=.99,variance_floor=1e-12,gain_policy=nothing,
-        init=nothing,guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
+        init=nothing,guess=nothing,L_guess=nothing,substeps=nothing,
         chance_update=:auto,penalty=10.,chance_tol=nothing,tol=nothing,eltype=nothing,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
         backend=nothing,eval_on=:auto,codegen=:auto,verbose=false,
@@ -218,7 +218,7 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
         x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         print_iter::Bool=false,print_level=print_iter ? MadNLP.INFO : MadNLP.ERROR,
         warm_start=nothing,mu_init=nothing,kwargs...)
-    _check_scaling_keywords(kwargs)
+    _check_removed_keywords(kwargs)
     guess = _initial_guess(p, init, guess, method, tf_guess)
     if p isa SOOCProblem
         linear_solver === :sweeps && throw(ArgumentError("SOOC chance constraints require a direct full solver or reduced KKT"))
@@ -252,7 +252,7 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
     end
     side_probability = !isnothing(_terminal_sides) && !isnothing(region) ? _terminal_sides.margin : terminal_probability
     events = (;chance_path,chance_terminal=side,path_probability,terminal_probability=side_probability,variance_floor,penalty,region)
-    guesses = (;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub)
+    guesses = (;guess,x_guess,u_guess,tf_guess,L_guess)
     engine_opts = (;backend,eltype=T,codegen,verbose,use_cache,cache_dir)
     if method === :full_kkt
         gain_policy in (nothing,:explicit) || throw(ArgumentError("full KKT uses explicit gains"))

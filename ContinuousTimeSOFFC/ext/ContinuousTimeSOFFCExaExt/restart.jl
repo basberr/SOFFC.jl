@@ -58,7 +58,7 @@ function _load_warm(cfg, b::ExaBackend, xg, ug)
     return d.ws
 end
 
-# Snapshot array options such as L_ub and substeps, leaving solver and
+# Snapshot array options such as substeps, leaving solver and
 # device objects alone. The backend itself may still refer to the live arrays.
 _snapshot(x) = x
 _snapshot(x::AbstractArray) = copy(x)

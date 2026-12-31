@@ -81,7 +81,7 @@ to `build_det`, `build_sooc` or `build_soffc`, or switch with `solve!(soffc, bac
 - For SOFFC, `noise_order=1` or any chance constraint selects `:covariance`.
   Otherwise the default is `:cost_to_go`. Use `cross_terms=true` for mixed
   state–control cost curvature. Reduced covariance defaults to eliminated
-  gains. Use `gain_policy=:explicit` to impose gain bounds.
+  gains. Use `gain_policy=:explicit` to optimize one gain per interval.
 - Prefer the portable chance options on [`build_problem`](@ref). For SOFFC
   you can also supply Exa events directly to the backend. In that case
   `chance_bounds` is a probability per state and node, `chance_path` supplies

@@ -87,8 +87,7 @@ end
 # Both discretizations need the same bounds and clamped start. Only the
 # reduced nominal engine uses midpoint lifts, at its chosen final time.
 function _initial_values(e::Engine; midpoint=false, x_guess=nothing, u_guess=nothing, tf_guess=nothing,
-    P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing,
-    L_lb=nothing, L_ub=nothing)
+    P_guess=nothing, S_guess=nothing, Σ_guess=nothing, L_guess=nothing)
     prob = e.prob
     d = prob.data
     c = e.code
@@ -102,17 +101,13 @@ function _initial_values(e::Engine; midpoint=false, x_guess=nothing, u_guess=not
     p0 = hasP ? e.p0c .* scP : Float64[]
     covform = _covariance(prob)
     gain_scale = covform ? _gain_column_scales(scS, nx) : nothing
-    if !covform && any(!isnothing, (Σ_guess, L_guess, L_lb, L_ub))
+    if !covform && any(!isnothing, (Σ_guess, L_guess))
         throw(ArgumentError("Σ and L inputs require formulation=:covariance"))
     end
     if covform
         S_guess === nothing || throw(ArgumentError("use Σ_guess for formulation=:covariance"))
         Σ_guess = _spread(Σ_guess, np, N, "Σ_guess")
-        for v in (L_lb, L_ub)
-            v === nothing || size(v) == (nu, nx) || throw(DimensionMismatch("gain bounds must be nu × nx"))
-        end
         L_guess === nothing || size(L_guess) == (nu, nx, M) || throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
-        all(something(L_lb, -Inf) .<= something(L_ub, Inf)) || throw(ArgumentError("inconsistent gain bounds"))
     end
     stage = hasP ? _stage_code(prob, c.trace_key) : nothing
     sT = hasW && !covform ? pack_vech(_terminal_S(e, stage.weights)) : Float64[]
@@ -172,14 +167,10 @@ function _initial_values(e::Engine; midpoint=false, x_guess=nothing, u_guess=not
             uv[o+c.ou+k] = d.u_ub[k]
             sv[o+c.ou+k] = us[k]
         end
-        if covform
+        if covform && L_guess !== nothing
+            # The solver stores scaled -L for the public convention u = ū - L (x̂ - x̄).
             gains = o+c.ou+nu+1:o+c.oxd
-            # the gain variables hold -L (the public L has u = ū - L (x̂ - x̄)), so the
-            # public bounds [L_lb, L_ub] become [-L_ub, -L_lb]
-            L_ub === nothing || (lv[gains] .= vec(.-L_ub .* gain_scale))
-            L_lb === nothing || (uv[gains] .= vec(.-L_lb .* gain_scale))
-            start = L_guess === nothing ? 0.0 : vec(.-view(L_guess, :, :, t) .* gain_scale)
-            sv[gains] .= clamp.(start, view(lv, gains), view(uv, gains))
+            sv[gains] .= vec(.-view(L_guess, :, :, t) .* gain_scale)
         end
         if midpoint && c.nxd > 0
             _init_lifts!(sv, o, c, prob, (left + xs) / 2, us, (t - 0.5) * tf / M, p, stage)
