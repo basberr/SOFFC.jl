@@ -294,11 +294,31 @@ end
     solve!(q; init=0.6, opts...)
     @test is_solved(q)
     J = q.cost
+    # The same mean and mixed cost should recover the Riccati gain.
+    seed = build_soffc(prob, JuMPBackend(base; formulation=:covariance))
+    build_iniguess(seed, q.sol.x, q.sol.u, q.sol.t)
+    @test seed.ini.L ≈ q.sol.L atol=1e-6
     solve!(q, JuMPBackend(base; formulation=:covariance); iterative=true, opts...)
     @test is_solved(q) && isnothing(q.sol.s) && !isnothing(q.sol.σ)
     @test q.sol.L ≈ stack(q.lqg.L)
     @test q.cost ≈ J rtol=1e-6
+    saved_L = copy(q.sol.L)
     solve!(q, JuMPBackend(base; noise_order=1); init=q.sol, opts...)
+    # Check the starting point, independently of whether the NLP repairs it.
+    ini = q.ini
+    @test ini.L ≈ saved_L
+    h = 0.1
+    P, Σ, L, K = vec(ini.p), vec(ini.σ), vec(ini.L), vec(ini.K)
+    @test Σ[1] == 0
+    for j in 2:11
+        G = 0.25 + 0.04 * ini.x[j] + 0.03 * ini.u[j]
+        HH = (0.2 + 0.02 * ini.x[j])^2 + 0.02^2*(P[j] + Σ[j])
+        GG = G^2 + 0.04^2*P[j] + (0.04 - 0.03L[j])^2*Σ[j]
+        @test JuMP.start_value(q.mod[:HHi][1,j]) ≈ inv(HH)
+        @test K[j]*HH ≈ P[j] atol=1e-9
+        @test P[j] - P[j-1] ≈ h*(GG - (0.5 + K[j])*P[j]) atol=1e-9
+        @test Σ[j] - Σ[j-1] ≈ h*(K[j]*P[j] - (0.5 + 2L[j])*Σ[j]) atol=1e-9
+    end
     @test is_solved(q)
     @test q.cost ≈ 3.54492315758 rtol=1e-6
     @test all(isfinite, q.sol.L)

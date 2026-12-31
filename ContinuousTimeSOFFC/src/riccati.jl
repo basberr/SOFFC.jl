@@ -494,12 +494,11 @@ end
 # operate on and goes through `solve_discrete_lyapunov` instead.
 # ─────────────────────────────────────────────────────────────────────────────
 
-function solve_discrete_P!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
-    (; tspan, A, G, C, H, P, P0, K) = lqg
+function solve_discrete_P!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing;
+    GG=_noise_covariance.(lqg.G), invHH=inv.(_noise_covariance.(lqg.H)))
+    (; tspan, A, C, P, P0, K) = lqg
     N = length(tspan)
 
-    GG = [G[j] * G[j]' for j in 1:N]
-    invHH = [inv(H[j] * H[j]') for j in 1:N]
     CWC = [C[j]' * invHH[j] * C[j] for j in 1:N]
 
     flow_P(P_val, j) = A[j] * P_val .+ P_val * A[j]' .- P_val * CWC[j] * P_val .+ GG[j]
@@ -522,12 +521,20 @@ end
 # the control gain L = inv(R)*B'*S.
 # ─────────────────────────────────────────────────────────────────────────────
 
-function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
-    (; tspan, A, B, R, Q, S, L, Qf) = lqg
+function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing; mixed=nothing)
+    (; tspan, B, R, S, L, Qf) = lqg
     N = length(tspan)
 
     invR = [inv(R[j]) for j in 1:N]
     W = [B[j] * invR[j] * B[j]' for j in 1:N]
+    # Complete the square locally. The filter still uses the original A.
+    if isnothing(mixed)
+        A, Q = lqg.A, lqg.Q
+    else
+        shift = [invR[j] * mixed[j]' for j in 1:N]
+        A = [lqg.A[j] - B[j] * shift[j] for j in 1:N]
+        Q = [lqg.Q[j] - mixed[j] * shift[j] for j in 1:N]
+    end
 
     flow_S(S_val, j) = A[j]' * S_val .+ S_val * A[j] .- S_val * W[j] * S_val .+ Q[j]
     jac_S(S_val, j, h) = h .* (A[j]' .- S_val * W[j])
@@ -538,6 +545,7 @@ function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation
     stage_S = _riccati_stages(S, lqg.discretization)
     for j in 1:N
         L[j] .= invR[j] * B[j]' * stage_S[j]
+        isnothing(mixed) || (L[j] .+= shift[j])
     end
     _hold_gain_endpoint!(L, lqg.discretization)
     lqg.continuous_riccati = false

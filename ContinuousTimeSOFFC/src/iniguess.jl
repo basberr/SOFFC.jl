@@ -324,7 +324,8 @@ solve during `build_iniguess`).
 Reduced KKT takes the mean trajectory and computes the moments internally.
 It preserves the optimized midpoint controls when the grids match.
 For other methods a SOFFC solution supplies the available moments.
-Covariance restarts also reuse the saved feedback gains.
+JuMP covariance restarts reuse saved gains and propagate the moments on
+the target grid with the requested noise order.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -349,10 +350,12 @@ function build_iniguess(soffc::Soffc,
         return nothing
     end
 
-    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc))
+    covariance = soffc.backend isa JuMPBackend && _needs_covariance(soffc)
+    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc)) || covariance
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
-        solve!(soffc.lqg; lqg_method=method, chance_bounds, colloc=soffc.colloc)
+        solve!(soffc.lqg; lqg_method=method, chance_bounds=chance_bounds || covariance, colloc=soffc.colloc)
+        covariance && _covariance_start!(soffc, ini, topt, Lopt)
         tsrc, K, L, S, P, Σ = soffc.lqg.tspan, soffc.lqg.K, soffc.lqg.L,
         vech.(soffc.lqg.S), vech.(soffc.lqg.P), vech.(soffc.lqg.Σ)
     else
@@ -379,6 +382,9 @@ end
 function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     chance_bounds::Bool=true, method::Symbol=:ode_exact)
     soffc.discretization === :implicit_midpoint && return _midpoint_guess!(soffc,sol,method)
+    if sol isa SoffcSolution && soffc.backend isa JuMPBackend && _needs_covariance(soffc)
+        return build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method, Lopt=sol.L)
+    end
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method)
     sol isa SoffcSolution || return nothing
 
@@ -396,6 +402,53 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     _clamp_moments!(soffc)
     @info "Restored available moments and gains from the SOFFC solution."
     return nothing
+end
+
+# Complete the moments with the gain that JuMP will actually start from.
+function _covariance_start!(soffc, ini, topt, Lopt)
+    (; lqg, backend, fun, colloc) = soffc
+    (; x, u, t) = ini
+    (; P, Σ, L, Q, R, Qf) = lqg
+    cross = backend.cross_terms && !isnothing(fun.N_fun)
+    isnothing(Lopt) && !cross && backend.noise_order == 0 && return
+    par = _at_time(get_par_array(soffc.data.par), t[end])
+    args(j) = (x[:,j], u[:,j], t[j], x[:,j], par)
+    mixed = cross ? [reshape(fun.N_fun(args(j)...), size(x,1), size(u,1)) for j in eachindex(t)] : nothing
+    if !isnothing(Lopt)
+        gains = t == topt ? stack_to_3d(Lopt) : interp(topt, Lopt, t)
+        foreach(copyto!, L, eachslice(gains; dims=3))
+        _hold_gain_endpoint!(L, soffc.discretization)
+    elseif cross
+        solve_discrete_S!(lqg, colloc; mixed)
+    end
+    (!isnothing(Lopt) || cross) && solve_discrete_Σ!(lqg, colloc)
+    backend.noise_order == 1 && _refine_noise_start!(lqg, colloc, fun.noise_maps(), args)
+    cost = [_covariance_cost(Q[j], R[j], cross ? mixed[j] : nothing, L[j], P[j], Σ[j]) for j in eachindex(t)]
+    lqg.cost = dot(Qf, P[end] + Σ[end]) + integrate_cost(cost, t, soffc.discretization, colloc)
+end
+
+# Freeze the noise corrections during each pass. Keep the last usable
+# moments if a forward solve fails or the fixed-point steps start growing.
+function _refine_noise_start!(lqg, colloc, maps, args)
+    isempty(maps.process) && isempty(maps.sensor) && return
+    (; P, Σ, K, L, G, H) = lqg
+    previous = Inf
+    for _ in 1:6
+        GG = [_process_covariance(nothing, maps, G[j], P[j], Σ[j], L[j], args(j)...) for j in eachindex(P)]
+        invHH = [inv(_sensor_covariance(maps, H[j], P[j], Σ[j], args(j)...)) for j in eachindex(P)]
+        prevP, prevΣ, prevK = copy.(P), copy.(Σ), copy.(K)
+        err = solve_discrete_P!(lqg, colloc; GG, invHH)
+        err = max(err, solve_discrete_Σ!(lqg, colloc))
+        step = maximum(j -> max(norm(P[j] - prevP[j]), norm(Σ[j] - prevΣ[j])), eachindex(P))
+        if !isfinite(err) || !isfinite(step) || step > previous
+            P .= prevP
+            Σ .= prevΣ
+            K .= prevK
+            break
+        end
+        P ≈ prevP && Σ ≈ prevΣ && break
+        previous = step
+    end
 end
 
 # Apply entrywise diagnostic bounds to warm starts in physical coordinates.

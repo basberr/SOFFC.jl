@@ -44,7 +44,7 @@ generic options passed to `solve!`.
 | `tol` | `nothing` | JuMP uses `1e-6`. Exa uses `1e-4` for Float32. For Float64 it uses `1e-8` for reduced KKT and chance solves, and `1e-6` for other full KKT solves. |
 | `max_iter` | `500` | Maximum iterations per solve, or per inner solve with Exa chance constraints. |
 | `print_iter` | `true` | Print solver iterations |
-| `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
+| `warm_start` | `true` for direct SOFFC covariances with MadNLP, otherwise `false` | Start with a small barrier and bound push. |
 | `mu_adaptive` | `true` for direct SOFFC covariances with Ipopt, otherwise `false` | Adaptive barrier-parameter strategy |
 | `nlp_scaling` | `false` | Gradient-based NLP scaling in the solver |
 | `hessian_approx` | `false` | L-BFGS instead of the exact Hessian (JuMP only) |
@@ -78,8 +78,9 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     init=nothing, chol::Bool=false, autoscale::Union{Bool,Symbol}=:auto, kwargs...)
     form = _feedback_formulation(soffc.data, backend, soffc.matrix_bounds)
     resolved = _feedback_backend(soffc.data, backend, form)
-    direct_ipopt = backend isa JuMPBackend && backend.optim === :ipopt && form === :covariance && !chol
-    opts = SolveOptions(; mu_adaptive=direct_ipopt, kwargs...)
+    direct = backend isa JuMPBackend && form === :covariance && !chol
+    direct_ipopt = direct && backend.optim === :ipopt
+    opts = SolveOptions(; mu_adaptive=direct_ipopt, warm_start=direct && backend.optim === :madnlp, kwargs...)
     if direct_ipopt
         # Tiny negative variances from relaxed bounds can be amplified by large gains.
         resolved = JuMPBackend(backend; kwargs=(; bound_relax_factor=0.0, backend.kwargs...))

@@ -1036,7 +1036,10 @@ function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dim
         end
         if haskey(model, :HHi)
             Hj = vec2mat(fun.H_fun(xj, tj, xj, par_arr), ny, nn, fun.i_nnzH)
-            JuMP.set_start_value.(model[:HHi][:, j], vech(inv(Hj * Hj')))
+            HH = haskey(model, :sensor_maps) ?
+                _sensor_covariance(model[:sensor_maps], Hj, vech2symm(ini.p[:,j]),
+                    vech2symm(ini.σ[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
+            JuMP.set_start_value.(model[:HHi][:, j], vech(inv(HH)))
         end
     end
     return nothing

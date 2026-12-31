@@ -45,7 +45,9 @@ function _process_covariance(model, maps, G, P, Σ, L, args...)
     for (f, idx) in maps.process
         values = isnothing(M) ? f(args...) : f(args..., G)
         J = vec2spmat(values, nx, nx+nu, idx)
-        if !isnothing(M)
+        if !isnothing(M) && isnothing(model)
+            J = M \ Matrix(J)
+        elseif !isnothing(M)
             D = JuMP.@variable(model, [1:nx, 1:nx+nu])
             JuMP.@constraint(model, M*D .== J)
             J = D
@@ -77,6 +79,7 @@ function _feedback_noise!(model, fun, noise_order, G, H, params)
             vec2spsymm(fun.invHH_fun(x[:, j], t[j], x[:, j], params), ny, fun.i_nnzinvHH))
         return GG, invHH
     end
+    nominal_H || (model[:sensor_maps] = maps)
     HH = nominal_H ? _noise_covariance.(H) :
         [_sensor_covariance(maps, H[j], P[j], Σ[j], args(j)...) for j in 1:N]
     return GG, _lift_sensor_precision!(model, HH)

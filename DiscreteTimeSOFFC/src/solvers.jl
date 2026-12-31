@@ -53,7 +53,7 @@ or `chance_bounds` rebuilds it.
 | `tol` | `1e-6` | Solver convergence tolerance |
 | `max_iter` | `500` | Maximum number of solver iterations |
 | `print_iter` | `true` | Print solver iterations |
-| `warm_start` | `false` | Solver warm start (small barrier and bound push): the guess is already close to optimal |
+| `warm_start` | `true` for direct SOFFC covariances with MadNLP, otherwise `false` | Start with a small barrier and bound push. |
 | `mu_adaptive` | `false` | Adaptive (instead of monotone) barrier-parameter strategy |
 | `nlp_scaling` | `false` | Gradient-based NLP scaling in the solver |
 | `hessian_approx` | `false` | L-BFGS instead of the exact Hessian |
@@ -97,7 +97,6 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     λ::Union{Nothing,Real}=nothing, fix_λ::Bool=true, bilevel_approx::Bool=false,
     kwargs...)
     isnothing(λ) || 0 <= λ <= 1 || throw(ArgumentError("λ must be in [0, 1], got $λ."))
-    opts = SolveOptions(; kwargs...)
     bilevel = !isnothing(λ) || bilevel_approx
     bilevel && !isempty(soffc.matrix_bounds) && throw(ArgumentError(
         "Matrix bounds require the complete SOFFC formulation. Remove λ and bilevel_approx or omit the bounds."))
@@ -105,6 +104,8 @@ function solve!(soffc::Soffc, backend::AbstractBackend=soffc.backend;
     form = _feedback_formulation(soffc.data, backend, soffc.matrix_bounds)
     bilevel && (form === :covariance || backend.cross_terms) && throw(ArgumentError(
         "Covariance feedback and mixed costs require complete SOFFC. Omit λ and bilevel_approx."))
+    direct = backend isa JuMPBackend && form === :covariance && !chol
+    opts = SolveOptions(; warm_start=direct && backend.optim === :madnlp, kwargs...)
     soffc.formulation = form
     soffc.chance_bounds = chance_bounds
     _prepare!(soffc, backend, init, opts)
@@ -374,7 +375,7 @@ Backward Riccati recursion for the LQ control gains `L` and cost-to-go matrices
 `Sβ` (with the `βlqg`-weighted costs, which define `L`) and `S` (cost-to-go of
 the true costs under `L`; `S = Sβ` when `βlqg = 1`).
 """
-function solve_control!(lqg::Lqg)
+function solve_control!(lqg::Lqg; mixed=nothing)
     N = length(lqg.A)
 
     @inbounds for t in N-1:-1:1
@@ -389,13 +390,17 @@ function solve_control!(lqg::Lqg)
         Sβt₊1 = lqg.Sβ[t+1]
         St₊1 = lqg.S[t+1]
 
-        Lt .= (Bt' * Sβt₊1 * Bt + Rt) \ (Bt' * Sβt₊1 * At)
+        gain = Bt' * Sβt₊1 * At
+        isnothing(mixed) || (gain .+= mixed[t]')
+        Lt .= (Bt' * Sβt₊1 * Bt + Rt) \ gain
         Vt = At - Bt * Lt
 
         Sβt .= At' * Sβt₊1 * Vt + Qtβ
+        isnothing(mixed) || (Sβt .-= mixed[t] * Lt)
         Sβt .= (Sβt + Sβt') / 2
 
         St .= Vt' * St₊1 * Vt + Lt' * Rt * Lt + Qt
+        isnothing(mixed) || (St .-= 2 .* (mixed[t] * Lt))
         St .= (St + St') / 2
     end
 
@@ -412,8 +417,9 @@ otherwise `Σ` is set to `NaN` (not computed).
 
 Reference: Åström (2006), p. 273.
 """
-function solve_estimation!(lqg::Lqg; chance_bounds::Bool=false)
+function solve_estimation!(lqg::Lqg; chance_bounds::Bool=false, maps=nothing, args=nothing)
     N = length(lqg.A)
+    chance_bounds && fill!(lqg.Σ[1], 0)
 
     @inbounds for t in 1:N
         At = lqg.A[t]
@@ -424,37 +430,34 @@ function solve_estimation!(lqg::Lqg; chance_bounds::Bool=false)
         Kt = lqg.K[t]
         P⁺t = lqg.P⁺[t]
 
-        Kt .= (P⁻t * Ct') / (Ct * P⁻t * Ct' + Ht * Ht')
+        # The measurement transfers KCP from P to Σ, preserving their sum.
+        # Evaluate sensor noise before that transfer and process noise after it.
+        Σt = lqg.Σ[t]
+        HH = isnothing(maps) ? Ht * Ht' :
+            _sensor_covariance(maps, Ht, P⁻t, Σt, args(t)...)
+        Kt .= (P⁻t * Ct') / (Ct * P⁻t * Ct' + HH)
         if t == 1
             P⁺t .= P⁻t
         else
             P⁺t .= (I - Kt * Ct) * P⁻t
             P⁺t .= (P⁺t + P⁺t') / 2
+            chance_bounds && (Σt .+= Symmetric(Kt * (Ct * P⁻t)))
         end
 
         if t < N
             P⁻t₊1 = lqg.P⁻[t+1]
-            P⁻t₊1 .= At * P⁺t * At' + Gt * Gt'
+            GG = isnothing(maps) ? Gt * Gt' :
+                _process_covariance(nothing, maps, Gt, P⁺t, Σt, lqg.L[t], args(t)...)
+            P⁻t₊1 .= At * P⁺t * At' + GG
             P⁻t₊1 .= (P⁻t₊1 + P⁻t₊1') / 2
+            if chance_bounds
+                Vt = At - lqg.B[t] * lqg.L[t]
+                lqg.Σ[t+1] .= Symmetric(Vt * Σt * Vt')
+            end
         end
     end
 
-    if chance_bounds
-        fill!(lqg.Σ[1], 0)   # x̂₁ = mean: no dispersion of the estimate
-        @inbounds for t in 1:N-1
-            At = lqg.A[t]
-            Bt = lqg.B[t]
-            Lt = lqg.L[t]
-            Ct₊1 = lqg.C[t+1]
-            Kt₊1 = lqg.K[t+1]
-            P⁻t₊1 = lqg.P⁻[t+1]
-            Σt = lqg.Σ[t]
-            Σt₊1 = lqg.Σ[t+1]
-            Vt = At - Bt * Lt
-            Σt₊1 .= Vt * Σt * Vt' + P⁻t₊1 * Ct₊1' * Kt₊1'
-            Σt₊1 .= (Σt₊1 + Σt₊1') / 2
-        end
-    else
+    if !chance_bounds
         foreach(M -> fill!(M, NaN), lqg.Σ)   # not computed (also clears a previous solve)
     end
 

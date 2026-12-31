@@ -45,7 +45,9 @@ function _process_covariance(model, maps, G, P, Σ, L, args...)
     for (f, idx) in maps.process
         values = isnothing(M) ? f(args...) : f(args..., G)
         J = vec2spmat(values, nx, nx+nu, idx)
-        if !isnothing(M)
+        if !isnothing(M) && isnothing(model)
+            J = M \ Matrix(J)
+        elseif !isnothing(M)
             D = JuMP.@variable(model, [1:nx, 1:nx+nu])
             JuMP.@constraint(model, M*D .== J)
             J = D

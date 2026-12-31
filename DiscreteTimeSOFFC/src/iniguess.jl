@@ -189,8 +189,8 @@ soffc = build_soffc(prob)
 solve!(soffc; init=deter.sol)
 ```
 
-`chance_bounds` (default `true`) is forwarded to the LQG completion, which then
-fills `ini.σ`, the guess of the chance-constrained model.
+Covariance starts reuse supplied feedback gains and propagate the moments
+on the target grid. For cost-to-go, `chance_bounds=true` also fills `ini.σ`.
 """
 function build_iniguess(soffc::Soffc,
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
@@ -201,10 +201,14 @@ function build_iniguess(soffc::Soffc,
     ini = _openloop_iniguess(soffc.data, soffc.fun, xopt, uopt, topt; with_P=false)
     tguess = ini.t
 
-    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc))
+    if isnothing(Kopt) || isnothing(sopt) || _needs_covariance(soffc)
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, tguess; δ=0.0)
-        solve!(soffc.lqg; chance_bounds=chance_bounds)
+        if _needs_covariance(soffc)
+            _covariance_start!(soffc, ini, topt, Lopt)
+        else
+            solve!(soffc.lqg; chance_bounds)
+        end
 
         Kguess = stack_to_3d(soffc.lqg.K)
         Lguess = stack_to_3d(soffc.lqg.L)
@@ -231,21 +235,44 @@ build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Bool=true) =
 build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Bool=true) =
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
 
-# From a SOFFC solution: x, u and the gains as above (LQG solve around x, u), then
-# the solution's own P⁻, S and (when it has one) Σ, interpolated if the grids differ.
+# A cost-to-go start can reuse P⁻ and S directly.
 function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=true)
+    if _needs_covariance(soffc)
+        return build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, Lopt=sol.L)
+    end
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     ini.p .= onto(sol.p)
     isnothing(sol.s) || (ini.s .= onto(sol.s))
-    if _needs_covariance(soffc) && !isnothing(sol.L)
-        ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
-    end
     sol.σ === nothing || (ini.σ .= onto(sol.σ))
     _clamp_moments!(soffc)
     @info "Restored available moments and gains from the SOFFC solution."
     return nothing
+end
+
+# Complete the moments with the gain that JuMP will actually start from.
+function _covariance_start!(soffc, ini, topt, Lopt)
+    (; lqg, backend, fun) = soffc
+    (; x, u, t) = ini
+    dt = t[end] / (length(t) - 1)
+    par = _trajectory_parameters(soffc.data.par, t[end])
+    args(j) = (x[:,j], u[:,j], t[j], x[:,j], dt, par)
+    mixed = backend.cross_terms && !isnothing(fun.N_fun) ?
+        [reshape(fun.N_fun(args(j)...), size(x,1), size(u,1)) for j in 1:length(t)-1] : nothing
+    if isnothing(Lopt)
+        solve_control!(lqg; mixed)
+    else
+        gains = t == topt ? stack_to_3d(Lopt) : interp(topt, Lopt, t)
+        foreach(copyto!, lqg.L, eachslice(gains; dims=3))
+        lqg.L[end] .= lqg.L[end-1]
+    end
+    maps = backend.noise_order == 1 ? fun.noise_maps() : nothing
+    solve_estimation!(lqg; chance_bounds=true, maps, args)
+    (; Q, R, Qf, P⁺, Σ, L) = lqg
+    lqg.cost = dot(Qf, P⁺[end] + Σ[end]) + sum(
+        _covariance_cost(Q[j], R[j], isnothing(mixed) ? nothing : mixed[j], L[j], P⁺[j], Σ[j])
+        for j in eachindex(Q))
 end
 
 # Apply entrywise diagnostic bounds to warm starts in physical coordinates.
