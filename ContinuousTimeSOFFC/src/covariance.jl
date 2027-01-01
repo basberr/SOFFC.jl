@@ -21,7 +21,7 @@ function _explicit_feedback!(model, ini, disc, colloc, nx, observable)
     if observable
         _pin_controls!(model, reshape(gain, nu*nx, N), disc, colloc)
         JuMP.set_start_value.(gain, ini.L)
-        disc in (:euler, :trapz) && JuMP.fix.(gain[:,:,1], 0.0)
+        disc in (:euler, :trapz, :gaussradau_backward) && JuMP.fix.(gain[:,:,1], 0.0)
     else
         # C ≡ 0 implies Σ ≡ 0. No gain affects the applied command.
         JuMP.fix.(gain, 0.0)

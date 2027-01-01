@@ -87,8 +87,9 @@ function _add_chance_row!(model, row, x, t, params, h, lo, hi, κ, covariance)
     _add_margin!(model, h, lo, hi, κ, dot(a, V*a))
 end
 
-function _add_margin!(model, h, lo, hi, κ, variance; start=0.01)
-    σ = JuMP.@variable(model, lower_bound=0.0, start=start)
+function _add_margin!(model, h, lo, hi, κ, variance)
+    σ = JuMP.@variable(model, lower_bound=0.0)
+    push!(get!(Vector, model.ext, :margin_starts), (σ, variance))
     JuMP.@constraint(model, σ^2 >= variance)
     isfinite(lo) && JuMP.@constraint(model, h - κ*σ >= lo)
     isfinite(hi) && JuMP.@constraint(model, h + κ*σ <= hi)
@@ -98,13 +99,12 @@ end
 _state_covariance(model, kind, j) = kind === :sooc ? model[:P][j] :
     model[:P][j] + model[:CovΣ][j]
 
-function _add_chance_bounds!(model, data, kind, p0, σ0=nothing)
+function _add_chance_bounds!(model, data, kind)
     (; x_min, x_max, x0_min, x0_max, P0) = data.bounds
     indices = findall(isfinite.(x_min) .| isfinite.(x_max))
     isempty(indices) && return
     x = model[:x]
     κ = data.par.κ
-    diagonal = idiag(data.dim.nx)
     for j in axes(x, 2)
         V = _state_covariance(model, kind, j)
         for i in indices
@@ -112,14 +112,12 @@ function _add_chance_bounds!(model, data, kind, p0, σ0=nothing)
             # A pinned initial coordinate has a known distribution.
             if j == 1 && x0_min[i] == x0_max[i]
                 margin = κ * sqrt(max(0.0, P0[i,i]))
-                lo + margin <= x0_min[i] <= hi - margin ||
+                tol = 32eps(Float64) * max(1.0, abs(x0_min[i]), margin)
+                lo + margin - tol <= x0_min[i] <= hi - margin + tol ||
                     throw(ArgumentError("Initial distribution violates state bound $i"))
                 continue
             end
-            k = diagonal[i]
-            variance = p0[k,j] + (isnothing(σ0) ? 0.0 : σ0[k,j])
-            _add_margin!(model, x[i,j], lo, hi, κ, V[i,i];
-                         start=sqrt(max(data.par.ϵmin, variance)))
+            _add_margin!(model, x[i,j], lo, hi, κ, V[i,i])
         end
     end
 end

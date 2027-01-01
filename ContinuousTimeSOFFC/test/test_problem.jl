@@ -179,6 +179,7 @@ end
     @test_throws ArgumentError build_sooc(prob; P_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; S_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; Σ_max=[-1.0;;])
+    @test_throws ArgumentError build_soffc(prob; Σ_min=[1e-6;;])
     bounded_Σ = build_soffc(prob; Σ_max=[1.0;;])
     @test !bounded_Σ.chance_bounds
     @test ContinuousTimeSOFFC._needs_covariance(bounded_Σ)
@@ -302,6 +303,9 @@ end
     @test is_solved(q) && isnothing(q.sol.s) && !isnothing(q.sol.σ)
     @test q.sol.L ≈ stack(q.lqg.L)
     @test q.cost ≈ J rtol=1e-6
+    samples = reshape([0., 2., 4.], 1, 1, 3)
+    gains = ContinuousTimeSOFFC._gain_start([0., 1., 2.], samples, 0.:0.5:2.)
+    @test vec(gains) ≈ [0., 2., 2., 3., 4.]
     saved_L = copy(q.sol.L)
     solve!(q, JuMPBackend(base; noise_order=1); init=q.sol, opts...)
     # Check the starting point, independently of whether the NLP repairs it.
@@ -325,6 +329,8 @@ end
     maps = prob.fun.noise_maps()
     @test length(maps.process) == length(maps.sensor) == 1
     @test maps === prob.fun.noise_maps()
+    @test q.autoscale === true
+    @test isfinite(first(simulate!(Traj(q; n=4), q; cost_approx=true)))
     solve!(q, ric; iterative=true, opts...)
     @test is_solved(q) && q.formulation === :cost_to_go
     @test q.cost ≈ J rtol=1e-6
@@ -387,4 +393,80 @@ end
         expected = tr(state * P) + tr(V' * [state N; N' R] * V * Σ)
         @test JuMP.value(v -> values[v], expr) ≈ expected
     end
+end
+
+@testset "Mass matrix and first-order noise" begin
+    # The second diffusion column vanishes even though M depends on x.
+    args = (; dim=(;N=7, nx=1, nu=1, ny=1, nw=2), T=1.0, x0=[0.0], P0=[0.03;;],
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], (x[1]-1)^2))
+    function implicit(x,u,t,p)
+        m = 1 + 0.1x[1]^2
+        return [m*u[1]], [m*(0.1+0.03u[1]) 0.0], [m;;]
+    end
+    explicit(x,u,t,p) = ([u[1]], [0.1+0.03u[1] 0.0])
+    backend = JuMPBackend(noise_order=1, cross_terms=true, helper_path=:oracle)
+    opt = (; init=0.4, print_iter=false, tol=1e-8)
+    q = build_soffc(build_problem(; args..., dynamics=implicit), backend)
+    solve!(q; opt...)
+    @test is_solved(q)
+    @test length(q.fun.noise_maps().process) == 1
+    @test length(q.mod.ext[:noise_starts]) == 7
+    for (D, _, _) in q.mod.ext[:noise_starts]
+        @test JuMP.start_value.(D) ≈ [0.0 0.03] atol=1e-10
+    end
+    reference = build_soffc(build_problem(; args..., dynamics=explicit), backend)
+    solve!(reference; opt...)
+    @test is_solved(reference)
+    @test q.cost ≈ reference.cost atol=1e-6
+end
+
+@testset "Direct covariance solver defaults" begin
+    prob = build_problem(; dim=(;N=6, nx=1, nu=1, ny=1, nw=1), T=1., x0=[0.], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]), outputs=(x,t,p) -> (x, [0.2;;]),
+        costs=(x,u,t,p) -> (u[1]^2, (x[1]-1)^2))
+    q = build_soffc(prob, JuMPBackend(optim=:madnlp, noise_order=1))
+    solve!(q; init=0.4, print_iter=false, autoscale=:auto, tol=nothing)
+    @test is_solved(q) && q.autoscale
+    @test JuMP.unsafe_backend(q.mod).solver.opt.bound_push == 1e-8
+    solve!(q; warm_start=false, print_iter=false)
+    @test JuMP.unsafe_backend(q.mod).solver.opt.bound_push == 1e-2
+end
+
+@testset "Nonlinear state-control curvature" begin
+    args = (; dim=(;N=9,nx=1,nu=1,ny=1,nw=1), T=1., x0=[0.], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]), outputs=(x,t,p) -> (x, [0.2;;]))
+    for weight in (0.,0.05)
+        prob = build_problem(; args..., costs=(x,u,t,p) ->
+            ((1+weight*x[1]^2)*u[1]^2 + 0.2sin(x[1])*u[1] + x[1]^2, (x[1]-1)^2))
+        backend = JuMPBackend(cross_terms=true)
+        ref = build_soffc(prob, JuMPBackend(backend; formulation=:covariance))
+        solve!(ref; init=0.3, tol=1e-8, print_iter=false)
+        @test is_solved(ref)
+        for chol in (false,true)
+            ric = build_soffc(prob, JuMPBackend(backend; helper_path=chol ? :oracle : :tracing))
+            solve!(ric; init=0.3, chol, tol=1e-8, print_iter=false)
+            @test is_solved(ric) && ric.formulation === :cost_to_go
+            @test haskey(ric.mod, :Ri) == !iszero(weight)
+            @test ric.cost ≈ ref.cost atol=1e-6
+        end
+    end
+end
+
+@testset "Covariance completion after a nominal start" begin
+    prob = build_problem(; dim=(;N=11,Nmeshes=5,Nnodes=2,nx=1,nu=1,ny=1,nw=1),
+        T=1., x0=[0.], P0=[0.03;;], dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]),
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2 + 0.2x[1]*u[1]+x[1]^2, (x[1]-1)^2))
+    q = build_soffc(prob)
+    build_iniguess(q, 0.6; chance_bounds=false)
+    backend = JuMPBackend(noise_order=1, cross_terms=true)
+    solve!(q, backend; print_iter=false)
+    @test is_solved(q)
+    @test all(isfinite, q.ini.σ)
+    @test all(isfinite, JuMP.start_value.(q.mod[:HHi]))
+    radau = JuMPBackend(backend; discretization=:gaussradau_backward, helper_path=:oracle)
+    solve!(q, radau; init=q.sol, chol=true, print_iter=false)
+    @test is_solved(q)
+    @test JuMP.fix_value(q.mod[:gain][1,1,1]) == 0
 end

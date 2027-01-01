@@ -185,7 +185,7 @@ from the previous solution (after e.g. a `set_par!`): parameters and start value
 are updated in place.
 """
 Base.@kwdef struct SolveOptions
-    tol::Float64 = 1e-6
+    tol::Union{Nothing,Float64} = nothing
     max_iter::Int = 500
     print_iter::Bool = true
     warm_start::Bool = false

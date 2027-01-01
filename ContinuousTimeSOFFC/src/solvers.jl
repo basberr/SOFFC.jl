@@ -395,6 +395,7 @@ function _update_sooc_model!(sooc, opts::SolveOptions; chol)
     end
     JuMP.set_parameter_value.(mod[:params], get_par_array(sooc.data.par))
     !opts.iterative && sooc.helper_path == :oracle && _set_oracle_start!(sooc)
+    opts.iterative || _set_auxiliary_starts!(sooc.mod, sooc.data.par.ϵmin)
     return nothing
 end
 
@@ -584,8 +585,9 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
        get(soffc.mod.ext, :chance_bounds, nothing) != soffc.chance_bounds
         @info "Create JuMP model for Soffc"
         _guess_from_solution!(soffc, opts)
-        # Exa may have completed only P and S when constructing a nominal guess.
-        if _needs_covariance(soffc) && isnothing(soffc.ini.L)
+        # Exa and cost-to-go guesses may omit the gain or estimate covariance.
+        if _needs_covariance(soffc) && (isnothing(soffc.ini.L) ||
+            isnothing(soffc.ini.σ) || !all(isfinite, soffc.ini.σ))
             build_iniguess(soffc, soffc.ini.x, soffc.ini.u, soffc.ini.t)
         end
         build_jump_model(soffc; opts, backend=b, chol, helper_path, autoscale)
@@ -635,6 +637,7 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
     end
     JuMP.set_parameter_value.(mod[:params], par_array)
     !opts.iterative && soffc.helper_path == :oracle && _set_oracle_start!(soffc)
+    opts.iterative || _set_auxiliary_starts!(soffc.mod, soffc.data.par.ϵmin)
     return nothing
 end
 

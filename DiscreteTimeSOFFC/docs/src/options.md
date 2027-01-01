@@ -349,9 +349,23 @@ The initial estimate covariance is exactly zero in both cases.
 When you pass a SOFFC solution as `init`, JuMP reuses its feedback gains
 and recomputes the covariance start on the current grid. For first-order
 noise the forward pass updates both process and sensor covariances.
-With `formulation=:covariance` and `chol=false`, JuMP uses `warm_start=true`
-by default for MadNLP to keep small variances close to their starting
-values. Pass `warm_start=false` to restore the usual barrier and bound push.
+
+The following defaults apply whenever SOFFC uses covariance feedback, including
+when `formulation=:auto` selects it for chance constraints, a target,
+finite estimate covariance bounds or `noise_order=1`.
+
+With `chol=false`, MadNLP defaults to `warm_start=true` to keep small
+variances close to their starting values. Pass `warm_start=false` to
+restore the usual barrier and bound push.
+
+With `chol=false`, Ipopt defaults to an adaptive barrier and keeps the
+original bounds. This prevents a large gain from amplifying a small
+negative variance allowed by relaxed bounds. Override these settings
+with `solve!(soffc; mu_adaptive=false)` and the backend's
+`bound_relax_factor` option.
+
+JuMP scales both covariance equations by default. Pass `autoscale=false`
+to disable scaling.
 
 For SOFFC, matrix bounds require the complete formulation. The bi-level
 approximation (`λ` or `bilevel_approx=true`) rejects them.

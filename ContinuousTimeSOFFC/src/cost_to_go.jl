@@ -14,6 +14,13 @@ function _hold_gain_endpoint!(L, disc)
     return nothing
 end
 
+# Nonlinear mixed curvature can give BS an abstract JuMP element type.
+# In that case matrix multiplication cannot infer an additive zero.
+function _riccati_product(A, B)
+    isconcretetype(eltype(A)) && isconcretetype(eltype(B)) && return A * B
+    return [sum(A[i,k] * B[k,j] for k in axes(A,2)) for i in axes(A,1), j in axes(B,2)]
+end
+
 # Eliminate feedback using the unconstrained regulator at the nominal trajectory.
 function _riccati_feedback!(model, fun, params, S, B, R, mixed)
     (; invR_fun, i_nnzinvR) = fun
@@ -33,13 +40,13 @@ function _riccati_feedback!(model, fun, params, S, B, R, mixed)
     if mixed !== nothing
         BS = [BS[j] + mixed[j]' for j in 1:N]
     end
-    model[:L] = [invR[j]*BS[j] for j in 1:N]
+    model[:L] = [_riccati_product(invR[j], BS[j]) for j in 1:N]
     return model[:L], BS
 end
 
 function _regulator_flow!(model, A, S, Q, BS, L)
     # Backward Riccati flow, including both mixed curvature terms through BS.
-    dS = [vech(Symmetric(BS[j]'*L[j] - A[j]'*S[j] - S[j]*A[j] - Q[j])) for j in eachindex(S)]
+    dS = [vech(Symmetric(_riccati_product(BS[j]', L[j]) - A[j]'*S[j] - S[j]*A[j] - Q[j])) for j in eachindex(S)]
     model[:ṡ] = reduce(hcat, dS)
     return vech.(model[:S]), dS
 end

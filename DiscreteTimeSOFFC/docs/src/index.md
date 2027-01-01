@@ -77,9 +77,9 @@ derivatives above hold this mean fixed.
 The nominal objective always includes mixed state–control terms. By
 default, feedback uses only the three Hessian blocks above. Set
 `cross_terms=true` on `JuMPBackend` to include the mixed block
-$N_{xu}=\tfrac12\partial^2\ell/\partial x\,\partial u$ in both SOFFC
+$N_{xu}=\tfrac12\partial^2(r\,\ell_t\,dt)/\partial x\,\partial u$ in both SOFFC
 formulations and in quadratic simulation costs. For example, the term
-$2x^\top M u$ contributes $N_{xu}=M$.
+$2x^\top M u$ in the cost rate contributes $N_{xu}=r\,dt\,M$.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 

@@ -126,8 +126,7 @@ function _ipopt_linear_solver!(model, s::Symbol)
     return nothing
 end
 
-# The portable switch applies to SOOC and SOFFC. Exa's optional numerical
-# probability is handled separately by the bridge.
+# State chance bounds apply to SOOC and SOFFC.
 _chance_bounds(data, backend) = !iszero(data.par.κ) &&
     (data.chance_bounds || (backend isa JuMPBackend && backend.chance_bounds))
 

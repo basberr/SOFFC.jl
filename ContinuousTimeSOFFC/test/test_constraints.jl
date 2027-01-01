@@ -149,6 +149,14 @@ end
         @test_throws ArgumentError build_problem(; args..., chance_bounds=old)
         @test_throws ArgumentError JuMPBackend(; chance_bounds=old)
     end
+    # 0.1 + sqrt(0.04) rounds just above 0.3.
+    initial(hi) = build_sooc(build_problem(; args..., x0=[0.1], x_max=[hi], chance_bounds=true))
+    tight = initial(0.3)
+    solve!(tight; init=0.0, print_iter=false)
+    @test is_solved(tight)
+    @test all(m -> JuMP.start_value(first(m)) ≈ 0.2, tight.mod.ext[:margin_starts])
+    @test_throws ArgumentError solve!(initial(0.3-1e-8); init=0.0, print_iter=false)
+
     box = build_problem(; args..., x_max=[1.0], u_min=[-1.0], u_max=[1.5], chance_bounds=true)
     @test build_soffc(box).chance_bounds
     for build in (build_det, build_sooc, build_soffc)

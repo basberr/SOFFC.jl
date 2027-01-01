@@ -783,7 +783,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
         discretization, dt, colloc)
     _add_boundary_constraints!(model, bnd)
     if _chance_bounds(data, backend)
-        _add_chance_bounds!(model, data, :sooc, ini.p)
+        _add_chance_bounds!(model, data, :sooc)
     end
     _add_state_constraints!(model, data, fun, params, grid_ref.τ; kind=:sooc)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
@@ -802,6 +802,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     tracing || _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
     chol && _matrix_constraints!(model, sooc.matrix_bounds, P)
+    _set_auxiliary_starts!(model, ϵmin)
     sooc.mod = model
     sooc.helper_path = helper_path
     sooc.autoscale = autoscale
@@ -872,7 +873,9 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     do_scale_P, do_scale_S = _autoscale_targets(autoscale)
 
     do_scale_S &= !covariance
+    σini = covariance ? _σ_start(ini.σ) : nothing
     P_diag_ref = _envelope_diag(diag(P0), ini.p, nx)
+    do_scale_P && (P_diag_ref = _envelope_diag(P_diag_ref, σini, nx))
     d_scale = do_scale_P ? _scale_from_diag(P_diag_ref, nx) : ones(nx)
 
     # `Qf` is a JuMP expression in `x[:,end]` in the model below (it depends on
@@ -915,12 +918,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         floor = chol ? fill(-Inf, nc) : psdmin
         σ_lb, σ_ub = _scaled_bounds(soffc.matrix_bounds, :Σ_min, :Σ_max, floor, sP, chol)
         JuMP.@variable(model, σ_lb[i] ≤ σ[i=1:nc, j=1:N] ≤ σ_ub[i])
-        σini = _σ_start(ini.σ)
         JuMP.set_start_value.(σ, to_var(σini) ./ sP)
         # The initial estimate is deterministic in both representations.
-        if !chol && (any(σ_lb .> 0) || any(σ_ub .< 0))
-            throw(ArgumentError("Σ bounds must include the initial zero covariance"))
-        end
         JuMP.fix.(σ[:,1], 0.0; force=true)
     else
         s_lb, s_ub = _scaled_bounds(soffc.matrix_bounds, :S_min, :S_max, psdmin, sS, chol)
@@ -981,7 +980,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     odes = ((_scale_rows(vech.(P), rP), _scale_rows(dP, rP)),
             (_scale_rows(first(extra), scale), _scale_rows(last(extra), scale)))
     _add_ode_constraints!(model, odes, discretization, dt, colloc; increment=true)
-    soffc.chance_bounds && _add_chance_bounds!(model, data, :soffc, ini.p, σini)
+    soffc.chance_bounds && _add_chance_bounds!(model, data, :soffc)
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, bnd)
@@ -1007,6 +1006,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     _set_lifted_inverse_start!(model, fun, ini, T_nom, get_par_array(par), dim)
     tracing || _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
+    _set_auxiliary_starts!(model, ϵmin)
     soffc.mod = model
     soffc.chol = chol
     soffc.autoscale = autoscale
@@ -1026,6 +1026,7 @@ vech, when the model has them: the numerical inverses along the initial guess `i
 function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dimensions)
     haskey(model, :Ri) || haskey(model, :HHi) || return nothing
     (; nu, ny, nn) = dim
+    σini = haskey(model, :sensor_maps) ? _σ_start(ini.σ) : nothing
     par_arr = _at_time(par_arr, T)
     N = min(size(ini.x, 2), size(model[:x], 2))
     for j in 1:N
@@ -1038,7 +1039,7 @@ function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dim
             Hj = vec2mat(fun.H_fun(xj, tj, xj, par_arr), ny, nn, fun.i_nnzH)
             HH = haskey(model, :sensor_maps) ?
                 _sensor_covariance(model[:sensor_maps], Hj, vech2symm(ini.p[:,j]),
-                    vech2symm(ini.σ[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
+                    vech2symm(σini[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
             JuMP.set_start_value.(model[:HHi][:, j], vech(inv(HH)))
         end
     end
@@ -1258,6 +1259,9 @@ function _matrix_bounds(dim, backend, bounds)
         lower = name in (:P_min, :S_min, :Σ_min)
         issymmetric(B) && (lower ? all(B .< Inf) : all(B .> -Inf)) ||
             throw(ArgumentError("Invalid $name"))
+        if (name === :Σ_min && any(>(0), B)) || (name === :Σ_max && any(<(0), B))
+            throw(ArgumentError("Σ bounds must include the initial zero covariance"))
+        end
         !lower && any(<(0), diag(B)) && throw(ArgumentError(
                 "$name must have nonnegative diagonal entries"))
     end
@@ -1266,6 +1270,20 @@ function _matrix_bounds(dim, backend, bounds)
         L === nothing || U === nothing || all(L .<= U) || throw(ArgumentError("$lo exceeds $hi"))
     end
     return map(B -> isnothing(B) ? nothing : copy(B), bounds)
+end
+
+# Evaluate lifted equations after setting the primal and parameter starts.
+# This uses the physical covariance for either scaling and factorization.
+function _set_auxiliary_starts!(model, ϵmin)
+    start(v) = JuMP.is_parameter(v) ? JuMP.parameter_value(v) : JuMP.start_value(v)
+    value(expr) = JuMP.value(start, expr)
+    for (σ, variance) in get(model.ext, :margin_starts, ())
+        JuMP.set_start_value(σ, sqrt(max(ϵmin, value(variance))))
+    end
+    for (D, M, J) in get(model.ext, :noise_starts, ())
+        JuMP.set_start_value.(D, value.(M) \ value.(Matrix(J)))
+    end
+    return nothing
 end
 
 # Direct variables store scaled matrix entries. Cholesky variables store

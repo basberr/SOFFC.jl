@@ -404,6 +404,17 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     return nothing
 end
 
+# Do not interpolate through a pinned zero gain at the first node.
+function _gain_start(topt, Lopt, t)
+    gains = stack_to_3d(Lopt)
+    length(t) == length(topt) && t ≈ topt && return gains
+    pinned = size(gains,3) > 2 && iszero(view(gains,:,:,1))
+    nodes = (pinned ? 2 : 1):length(topt)
+    result = interp(topt[nodes], gains[:,:,nodes], t; type=:linear)
+    pinned && fill!(view(result,:,:,1), 0)
+    return result
+end
+
 # Complete the moments with the gain that JuMP will actually start from.
 function _covariance_start!(soffc, ini, topt, Lopt)
     (; lqg, backend, fun, colloc) = soffc
@@ -414,14 +425,28 @@ function _covariance_start!(soffc, ini, topt, Lopt)
     par = _at_time(get_par_array(soffc.data.par), t[end])
     args(j) = (x[:,j], u[:,j], t[j], x[:,j], par)
     mixed = cross ? [reshape(fun.N_fun(args(j)...), size(x,1), size(u,1)) for j in eachindex(t)] : nothing
-    if !isnothing(Lopt)
-        gains = t == topt ? stack_to_3d(Lopt) : interp(topt, Lopt, t)
-        foreach(copyto!, L, eachslice(gains; dims=3))
-        _hold_gain_endpoint!(L, soffc.discretization)
-    elseif cross
-        solve_discrete_S!(lqg, colloc; mixed)
+    if !isnothing(Lopt) || cross
+        # Reject an incomplete Riccati or Lyapunov integration as a unit.
+        prevL, prevΣ = copy.(L), copy.(Σ)
+        prevS = isnothing(Lopt) ? copy.(lqg.S) : nothing
+        continuous = lqg.continuous_riccati
+        if isnothing(Lopt)
+            err = solve_discrete_S!(lqg, colloc; mixed)
+        else
+            gains = _gain_start(topt, Lopt, t)
+            foreach(copyto!, L, eachslice(gains; dims=3))
+            _hold_gain_endpoint!(L, soffc.discretization)
+            err = 0.0
+        end
+        isfinite(err) && (err = solve_discrete_Σ!(lqg, colloc))
+        if !isfinite(err) || !all(m -> all(isfinite, m), L) || !all(m -> all(isfinite, m), Σ)
+            @warn "Feedback initialization failed. Keeping the original LQG gains and moments."
+            L .= prevL
+            Σ .= prevΣ
+            isnothing(prevS) || (lqg.S .= prevS)
+            lqg.continuous_riccati = continuous
+        end
     end
-    (!isnothing(Lopt) || cross) && solve_discrete_Σ!(lqg, colloc)
     backend.noise_order == 1 && _refine_noise_start!(lqg, colloc, fun.noise_maps(), args)
     cost = [_covariance_cost(Q[j], R[j], cross ? mixed[j] : nothing, L[j], P[j], Σ[j]) for j in eachindex(t)]
     lqg.cost = dot(Qf, P[end] + Σ[end]) + integrate_cost(cost, t, soffc.discretization, colloc)

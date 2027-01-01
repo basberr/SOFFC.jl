@@ -9,12 +9,13 @@ Supported optimizers: `:ipopt`, `:madnlp`, `:uno`.
 """
 function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBackend)
 
+    tol = something(opts.tol, 1e-6)
     if b.optim == :ipopt
         JuMP.set_optimizer(model, Ipopt.Optimizer)
         _ipopt_linear_solver!(model, b.linear_solver)
         JuMP.set_attribute(model, "sb", "yes")
         JuMP.set_attribute(model, "max_iter", opts.max_iter)
-        JuMP.set_attribute(model, "tol", opts.tol)
+        JuMP.set_attribute(model, "tol", tol)
 
         if opts.warm_start
             for (k, v) in (("warm_start_init_point", "yes"),
@@ -45,7 +46,7 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
 
     elseif b.optim == :madnlp
         JuMP.set_optimizer(model, MadNLP.Optimizer)
-        JuMP.set_attribute(model, "tol", opts.tol)
+        JuMP.set_attribute(model, "tol", tol)
         JuMP.set_attribute(model, "max_iter", opts.max_iter)
 
         if opts.warm_start
@@ -80,8 +81,8 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
     elseif b.optim == :uno
         JuMP.set_optimizer(model, () -> UnoSolver.Optimizer()) # preset="ipopt"
         JuMP.set_attribute(model, "max_iterations", opts.max_iter)
-        JuMP.set_attribute(model, "primal_tolerance", opts.tol)
-        JuMP.set_attribute(model, "dual_tolerance", opts.tol)
+        JuMP.set_attribute(model, "primal_tolerance", tol)
+        JuMP.set_attribute(model, "dual_tolerance", tol)
         opts.print_iter ? JuMP.unset_silent(model) : JuMP.set_silent(model)
         # warm_start / mu_adaptive / hessian_approx / linear_solver have no direct
         # Uno equivalents here and are left at the preset's defaults.
@@ -100,7 +101,7 @@ function _configure_optimizer!(model::JuMP.Model, opts::SolveOptions, b::JuMPBac
 end
 
 _solver_key(opts::SolveOptions, b::JuMPBackend) =
-    (b.optim, b.linear_solver, opts.tol, opts.max_iter, opts.print_iter, opts.warm_start,
+    (b.optim, b.linear_solver, something(opts.tol, 1e-6), opts.max_iter, opts.print_iter, opts.warm_start,
         opts.mu_adaptive, opts.nlp_scaling, opts.hessian_approx, b.kwargs)
 
 """
@@ -881,7 +882,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, data.bounds)
     if _chance_bounds(data, backend)
-        _add_chance_bounds!(model, data, :sooc, ini.p)
+        _add_chance_bounds!(model, data, :sooc)
     end
     _add_state_constraints!(model, data, fun, params; kind=:sooc)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
@@ -907,6 +908,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
         _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
 
     chol && _matrix_constraints!(model, sooc.matrix_bounds, P)
+    _set_auxiliary_starts!(model, ϵmin)
     sooc.mod = model
     sooc.chol = chol
     sooc.helper_path = helper_path
@@ -1018,7 +1020,9 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     do_scale_P, do_scale_S = _autoscale_targets(autoscale)
     do_scale_S &= !propagate_Σ
 
+    σini = propagate_Σ ? _σ_start(ini.σ) : nothing
     P_diag_ref = _envelope_diag(diag(P0), ini.p, nx)
+    do_scale_P && (P_diag_ref = _envelope_diag(P_diag_ref, σini, nx))
     d_scale = do_scale_P ? _scale_from_diag(P_diag_ref, nx) : ones(nx)
 
     # `Qf` is a JuMP expression in `x[:,end]` in the model below (it depends on
@@ -1064,12 +1068,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         floor = chol ? fill(-Inf, nc) : psdmin
         σ_lb, σ_ub = _scaled_bounds(soffc.matrix_bounds, :Σ_min, :Σ_max, floor, sP, chol)
         JuMP.@variable(model, σ_lb[i] ≤ σ[i=1:nc, j=1:N] ≤ σ_ub[i])
-        σini = _σ_start(ini.σ)
         JuMP.set_start_value.(σ, to_var(σini) ./ sP)
         # The initial estimate is deterministic. Fix its factor directly, even with chol=true.
-        if !chol && (any(σ_lb .> 0) || any(σ_ub .< 0))
-            throw(ArgumentError("Σ bounds must include the initial zero covariance"))
-        end
         JuMP.fix.(σ[:,1], 0.0; force=true)
     else
         s_lb, s_ub = _scaled_bounds(soffc.matrix_bounds, :S_min, :S_max, psdmin, sS, chol)
@@ -1144,7 +1144,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     _add_dynamics_constraints_soffc!(model, N, dt, fun, params; propagate_Σ, mixed,
         use_oracle=helper_path == :oracle, row_scale_P=rP, row_scale_S=rS)
 
-    soffc.chance_bounds && _add_chance_bounds!(model, data, :soffc, ini.p, σini)
+    soffc.chance_bounds && _add_chance_bounds!(model, data, :soffc)
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, data.bounds)
@@ -1176,6 +1176,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
     JuMP.set_start_value.(p, pguess)
 
+    _set_auxiliary_starts!(model, ϵmin)
     soffc.mod = model
     soffc.chol = chol
     soffc.autoscale = autoscale
@@ -1383,6 +1384,9 @@ function _matrix_bounds(dim, backend, bounds)
         lower = name in (:P_min, :S_min, :Σ_min)
         issymmetric(B) && (lower ? all(B .< Inf) : all(B .> -Inf)) ||
             throw(ArgumentError("Invalid $name"))
+        if (name === :Σ_min && any(>(0), B)) || (name === :Σ_max && any(<(0), B))
+            throw(ArgumentError("Σ bounds must include the initial zero covariance"))
+        end
         !lower && any(<(0), diag(B)) && throw(ArgumentError(
             "$name must have nonnegative diagonal entries"))
     end
@@ -1391,6 +1395,20 @@ function _matrix_bounds(dim, backend, bounds)
         L === nothing || U === nothing || all(L .<= U) || throw(ArgumentError("$lo exceeds $hi"))
     end
     return map(B -> isnothing(B) ? nothing : copy(B), bounds)
+end
+
+# Evaluate lifted equations after setting the primal and parameter starts.
+# This uses the physical covariance for either scaling and factorization.
+function _set_auxiliary_starts!(model, ϵmin)
+    start(v) = JuMP.is_parameter(v) ? JuMP.parameter_value(v) : JuMP.start_value(v)
+    value(expr) = JuMP.value(start, expr)
+    for (σ, variance) in get(model.ext, :margin_starts, ())
+        JuMP.set_start_value(σ, sqrt(max(ϵmin, value(variance))))
+    end
+    for (D, M, J) in get(model.ext, :noise_starts, ())
+        JuMP.set_start_value.(D, value.(M) \ value.(Matrix(J)))
+    end
+    return nothing
 end
 
 # Direct variables store scaled matrix entries. Cholesky variables store
@@ -1406,6 +1424,7 @@ function _matrix_constraints!(model, bounds, P, S=nothing, Σ=nothing)
     for (name, B) in pairs(bounds)
         B === nothing && continue
         matrices = name in (:P_min, :P_max) ? P : name in (:S_min, :S_max) ? S : Σ
+        isnothing(matrices) && continue
         for j in axes(B, 2), i in j:size(B, 1)
             isfinite(B[i,j]) || continue
             for M in matrices

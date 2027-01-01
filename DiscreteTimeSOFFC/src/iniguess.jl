@@ -251,6 +251,17 @@ function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=tr
     return nothing
 end
 
+# Do not interpolate through a pinned zero gain at the first node.
+function _gain_start(topt, Lopt, t)
+    gains = stack_to_3d(Lopt)
+    length(t) == length(topt) && t ≈ topt && return gains
+    pinned = size(gains,3) > 2 && iszero(view(gains,:,:,1))
+    nodes = (pinned ? 2 : 1):length(topt)
+    result = interp(topt[nodes], gains[:,:,nodes], t; type=:linear)
+    pinned && fill!(view(result,:,:,1), 0)
+    return result
+end
+
 # Complete the moments with the gain that JuMP will actually start from.
 function _covariance_start!(soffc, ini, topt, Lopt)
     (; lqg, backend, fun) = soffc
@@ -263,7 +274,7 @@ function _covariance_start!(soffc, ini, topt, Lopt)
     if isnothing(Lopt)
         solve_control!(lqg; mixed)
     else
-        gains = t == topt ? stack_to_3d(Lopt) : interp(topt, Lopt, t)
+        gains = _gain_start(topt, Lopt, t)
         foreach(copyto!, lqg.L, eachslice(gains; dims=3))
         lqg.L[end] .= lqg.L[end-1]
     end

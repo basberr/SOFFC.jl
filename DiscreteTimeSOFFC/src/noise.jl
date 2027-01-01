@@ -14,6 +14,7 @@ function _noise_jacobians(G, H, M, x, u, args...; cse)
     function columns(E, z, implicit)
         maps = []
         for k in axes(E,2)
+            implicit && all(iszero, E[:,k]) && continue
             col = implicit ? E[:,k] - M * lifted[:,k] : E[:,k]
             J = Symbolics.sparsejacobian(collect(col), z)
             dropzeros!(J)
@@ -50,6 +51,7 @@ function _process_covariance(model, maps, G, P, Σ, L, args...)
         elseif !isnothing(M)
             D = JuMP.@variable(model, [1:nx, 1:nx+nu])
             JuMP.@constraint(model, M*D .== J)
+            push!(get!(Vector, model.ext, :noise_starts), (D, M, J))
             J = D
         end
         # With δu = -L δx̂, feedback changes the derivative acting on Σ only.
