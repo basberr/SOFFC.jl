@@ -211,6 +211,13 @@ end
         @test all(isfinite, DiscreteTimeSOFFC.ForwardDiff.gradient(hit,z))
         @test all(isfinite, DiscreteTimeSOFFC.ForwardDiff.hessian(hit,z))
     end
+    # An interior split approaches a double root at disk tangency.
+    y = 1.0 - 1e-15
+    disk_hit(y) = mass(Disk((0,0),1), 0., y, 0.04, 0., 0.04)
+    h = 1e-4
+    fd = (disk_hit(y+h) - 2*disk_hit(y) + disk_hit(y-h))/h^2
+    @test DiscreteTimeSOFFC.ForwardDiff.hessian(v -> disk_hit(v[1]), [y])[1,1] ≈ fd atol=1e-5
+
     # A joint probability and nominal terminal equality can both be active.
     reach = build_problem(; dim=(;N=5,nx=2,nu=2,nw=2), T=1.0, x0=zeros(2),
         P0=0.04*eye(2), par=(; bias=0.0),
@@ -226,4 +233,19 @@ end
     solve!(q; iterative=true, print_iter=false, tol=1e-8)
     @test is_solved(q)
     @test q.sol.x[1,end] ≈ 0.546097 atol=1e-4
+end
+
+@testset "Planar feedback targets" begin
+    for shape in (Disk((0,0),1), Rectangle((-1,-1),(1,1)))
+        prob = build_problem(; dim=(;N=7,nx=2,nu=2,nw=2,ny=2), T=1., x0=zeros(2),
+            P0=0.04*eye(2), dynamics=(x,u,t,p) -> (u, 0.1*eye(2)),
+            outputs=(x,t,p) -> (x, 0.3*eye(2)),
+            costs=(x,u,t,p) -> (sum(abs2,u), 5*(x[1]-1.5)^2 + x[2]^2),
+            target=InRegion((x,t,p)->x, shape; probability=0.95))
+        q = build_soffc(prob)
+        solve!(q; init=[0.6,0.0], print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        V = q.lqg.P⁺[end] + q.lqg.Σ[end]
+        @test DiscreteTimeSOFFC._target_mass(shape, q.sol.x[:,end]..., V[1,1], V[2,1], V[2,2]) ≈ 0.95 atol=1e-5
+    end
 end

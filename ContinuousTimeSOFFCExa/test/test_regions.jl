@@ -183,3 +183,23 @@ end
         @test all(>(0),r.multipliers[[4d.N,end]])
     end
 end
+
+@testset "Conditional Gaussian derivatives at tangency" begin
+    ct = ContinuousTimeSOFFCExa
+    z = [0., 1-1e-15, 0.04, 0., 0.04]
+    for shape in (Disk((0,0),1), Rectangle((-1,-1),(1,1)))
+        rule = ct._rule(shape)
+        function hit(v)
+            C = [v[3] v[4]; v[4] v[5]]
+            return first(ct._conditional_mass(rule, v[1:2], C))
+        end
+        H = ct.ForwardDiff.hessian(hit, z)
+        @test all(isfinite, H)
+        for i in (2,4)
+            δ = zeros(5)
+            δ[i] = 1e-5
+            fd = (hit(z+δ) - 2*hit(z) + hit(z-δ)) / δ[i]^2
+            @test H[i,i] ≈ fd atol=1e-4
+        end
+    end
+end

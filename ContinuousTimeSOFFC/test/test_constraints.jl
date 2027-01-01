@@ -224,6 +224,13 @@ end
         @test all(isfinite, ContinuousTimeSOFFC.ForwardDiff.gradient(hit,z))
         @test all(isfinite, ContinuousTimeSOFFC.ForwardDiff.hessian(hit,z))
     end
+    # An interior split approaches a double root at disk tangency.
+    y = 1.0 - 1e-15
+    disk_hit(y) = mass(Disk((0,0),1), 0., y, 0.04, 0., 0.04)
+    h = 1e-4
+    fd = (disk_hit(y+h) - 2*disk_hit(y) + disk_hit(y-h))/h^2
+    @test ContinuousTimeSOFFC.ForwardDiff.hessian(v -> disk_hit(v[1]), [y])[1,1] ≈ fd atol=1e-5
+
     # A joint probability and nominal terminal equality can both be active.
     reach = build_problem(; dim=(;N=5,nx=2,nu=2,nw=2), T=1.0, x0=zeros(2),
         P0=0.04*eye(2), par=(; bias=0.0),

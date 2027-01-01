@@ -113,7 +113,10 @@ function _target_mass(r, x, y, vxx, vxy, vyy)
 
     # Split near intersections of the conditional mean and the boundary.
     # This also resolves nearly rank-one projected covariances.
-    cuts = [zero(mass) + lo + (hi-lo)*j/10 for j in 0:10]
+    # Interior cuts only partition the integral. Their boundary terms cancel,
+    # but differentiating the roots near tangency is ill-conditioned.
+    l, u = _primal_value(lo), _primal_value(hi)
+    cuts = collect(range(l, u, length=11))
     for k in (-10, 0, 10)
         d = dy - k*c
         if r isa Disk
@@ -126,15 +129,17 @@ function _target_mass(r, x, y, vxx, vxy, vyy)
             roots = ((d-h[2])/b, (d+h[2])/b)
         end
         for z in roots
-            lo < z < hi && push!(cuts, z)
+            l < _primal_value(z) < u && push!(cuts, _primal_value(z))
         end
     end
     sort!(cuts)
     for i in 2:length(cuts), (t,w) in _target_axis
-        half = (cuts[i]-cuts[i-1])/2
+        left = i == 2 ? lo : cuts[i-1]
+        right = i == length(cuts) ? hi : cuts[i]
+        half = (right-left)/2
         # A boundary intersection can coincide with a quadrature endpoint.
         _primal_value(half) > 32eps(Float64) || continue
-        z = cuts[i-1] + half*(1+sinpi(t/2))
+        z = left + half*(1+sinpi(t/2))
         height = h[2]
         if r isa Disk
             rad = h[1]^2 - (a*z-dx)^2

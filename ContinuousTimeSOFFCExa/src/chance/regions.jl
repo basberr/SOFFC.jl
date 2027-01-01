@@ -156,6 +156,9 @@ end
 _box(d::Disk) = d.center,SVector(d.radius,d.radius)
 _box(r::Rectangle) = (r.upper+r.lower)/2,(r.upper-r.lower)/2
 _box(i::Interval) = [(i.upper+i.lower)/2],[(i.upper-i.lower)/2]
+_primal_value(x) = x
+_primal_value(x::ForwardDiff.Dual) = _primal_value(ForwardDiff.value(x))
+
 function _conditional_mass(rule,μ,C)
     center,h = _box(rule.shape)
     d = center-μ
@@ -164,7 +167,10 @@ function _conditional_mass(rule,μ,C)
     T = eltype(C)
     lo,hi = max(T(-10.),(d[1]-h[1])/a),min(T(10.),(d[1]+h[1])/a)
     lo >= hi && return zero(T),zeros(T,2),zeros(T,2,2)
-    cuts = collect(range(lo,hi,length=1+ceil(Int,ForwardDiff.value(hi-lo))))
+    # Differentiate only the true endpoints. Interior cuts cancel between
+    # adjacent intervals and disk roots have singular derivatives at tangency.
+    lower, upper = _primal_value(lo), _primal_value(hi)
+    cuts = collect(range(lower,upper,length=1+ceil(Int,upper-lower)))
     # Split where a conditional normal crosses either edge. This resolves
     # nearly perfectly correlated coordinates without a dense 2D grid.
     disk = rule.shape isa Disk
@@ -176,27 +182,30 @@ function _conditional_mass(rule,μ,C)
             D = A*h[1]^2-(a*y-b*d[1])^2
             # At tangency a dual's partials can break a tie at zero.
             # Only take square roots of strictly positive primal values.
-            ForwardDiff.value(D) > 0 || continue
+            _primal_value(D) > 0 || continue
             root = sqrt(D)
             roots = ((B-root)/A,(B+root)/A)
         else
-            iszero(b) && continue
+            iszero(_primal_value(b)) && continue
             roots = ((y-h[2])/b,(y+h[2])/b)
         end
         for z in roots
-            lo < z < hi && push!(cuts,z)
+            lower < _primal_value(z) < upper && push!(cuts,_primal_value(z))
         end
     end
     sort!(cuts)
     v = zero(SVector{6,T})
     for i in 2:length(cuts), (t,w) in rule.axis
         # A sine substitution smooths the square root at the disk rim.
-        half = (cuts[i]-cuts[i-1])/2
-        z = cuts[i-1]+half*(1+sinpi(t/2))
+        left = i == 2 ? lo : cuts[i-1]
+        right = i == length(cuts) ? hi : cuts[i]
+        half = (right-left)/2
+        _primal_value(half) > 0 || continue
+        z = left+half*(1+sinpi(t/2))
         height = if disk
             x = a*z-d[1]
             rad = (h[1]-x)*(h[1]+x)
-            ForwardDiff.value(rad) > 0 ? sqrt(rad) : zero(rad)
+            _primal_value(rad) > 0 ? sqrt(rad) : zero(rad)
         else
             h[2]
         end
