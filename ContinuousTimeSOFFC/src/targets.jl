@@ -111,35 +111,33 @@ function _target_mass(r, x, y, vxx, vxy, vyy)
     mass = zero(x+y+a+b+c)
     lo >= hi && return mass
 
-    # Split near intersections of the conditional mean and the boundary.
-    # This also resolves nearly rank-one projected covariances.
-    # Interior cuts only partition the integral. Their boundary terms cancel,
-    # but differentiating the roots near tangency is ill-conditioned.
-    l, u = _primal_value(lo), _primal_value(hi)
-    cuts = collect(range(l, u, length=11))
+    # Resolve nearly rank-one Gaussians where the conditional mean crosses
+    # the boundary. Freeze split fractions, so cuts follow both moving limits
+    # without differentiating singular disk roots at tangency.
+    lower, upper = _primal_value(lo), _primal_value(hi)
+    cuts = collect(range(0.0, 1.0; length=11))
+    ax, by, cy, x0, y0 = _primal_value.((a, b, c, dx, dy))
     for k in (-10, 0, 10)
-        d = dy - k*c
+        yk = y0 - k*cy
         if r isa Disk
-            A, B = a*a + b*b, a*dx + b*d
-            D = A*h[1]^2 - (a*d-b*dx)^2
-            _primal_value(D) > 0 || continue
+            A, B = ax*ax + by*by, ax*x0 + by*yk
+            D = A*h[1]^2 - (ax*yk-by*x0)^2
+            D > 0 || continue
             roots = ((B-sqrt(D))/A, (B+sqrt(D))/A)
         else
-            iszero(_primal_value(b)) && continue
-            roots = ((d-h[2])/b, (d+h[2])/b)
+            iszero(by) && continue
+            roots = ((yk-h[2])/by, (yk+h[2])/by)
         end
         for z in roots
-            l < _primal_value(z) < u && push!(cuts, _primal_value(z))
+            α = (z-lower)/(upper-lower)
+            64eps(Float64) < α < 1-64eps(Float64) && push!(cuts, α)
         end
     end
     sort!(cuts)
     for i in 2:length(cuts), (t,w) in _target_axis
-        left = i == 2 ? lo : cuts[i-1]
-        right = i == length(cuts) ? hi : cuts[i]
-        half = (right-left)/2
-        # A boundary intersection can coincide with a quadrature endpoint.
-        _primal_value(half) > 32eps(Float64) || continue
-        z = left + half*(1+sinpi(t/2))
+        half = (cuts[i]-cuts[i-1])/2
+        iszero(half) && continue
+        z = lo + (hi-lo)*(cuts[i-1] + half*(1+sinpi(t/2)))
         height = h[2]
         if r isa Disk
             rad = h[1]^2 - (a*z-dx)^2
@@ -149,7 +147,7 @@ function _target_mass(r, x, y, vxx, vxy, vyy)
         d = dy-b*z
         mass += w*half*(π/2)*cospi(t/2)*pdf(Normal(),z)*_normal_mass((d-height)/c,(d+height)/c)
     end
-    return mass
+    return (hi-lo)*mass
 end
 
 # A Gaussian with mean outside a convex region has hit probability ≤ 1/2.

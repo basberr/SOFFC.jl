@@ -255,3 +255,37 @@ end
     @test is_solved(q)
     @test q.sol.x[1,end] ≈ 0.546097 atol=1e-4
 end
+
+@testset "Moving quadrature endpoints" begin
+    ct = ContinuousTimeSOFFC
+    disk = Disk((0,0),1)
+    rect = Rectangle((-1,-1),(1,1))
+    hit(shape, v) = ct._target_mass(shape, v...)
+    vxy = (0.04 + 1e-12)/2
+    # Conditional cuts on the rim, a few ulps away, or just inside the disk.
+    δ = [1e-4, 0., 0., 0., 0.]
+    for x in (0., 0.2, 0.7, 0.9), y in (0., 1e-6, 1e-4)
+        z = [x, y, 0.04, 0., 0.04]
+        H = ct.ForwardDiff.hessian(v -> hit(disk, v), z)
+        fd = (hit(disk, z+δ) - 2*hit(disk, z) + hit(disk, z-δ))/δ[1]^2
+        @test H[1,1] ≈ fd atol=1e-5
+    end
+    # A rectangle cut almost coincident with either endpoint must still
+    # carry the derivative of the moving integration limit.
+    for sign in (-1, 1)
+        z = [sign*0.9, sign*(0.95+1e-15), 0.04, vxy, 0.04]
+        g = ct.ForwardDiff.gradient(v -> hit(rect, v), z)
+        fd = (hit(rect, z+δ) - hit(rect, z-δ))/(2δ[1])
+        @test g[1] ≈ fd atol=1e-6
+    end
+end
+
+@testset "Fixed values in auxiliary starts" begin
+    model = JuMP.Model()
+    JuMP.@variable(model, x, start=0.3)
+    JuMP.fix(x, 0.0)
+    JuMP.@variable(model, margin)
+    model.ext[:margin_starts] = [(margin, 0.04 + x^2)]
+    ContinuousTimeSOFFC._set_auxiliary_starts!(model, 1e-6)
+    @test JuMP.start_value(margin) ≈ 0.2
+end

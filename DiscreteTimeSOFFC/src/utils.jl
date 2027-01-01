@@ -802,10 +802,3 @@ function blkdiag(blocks::AbstractMatrix...)
     end
     return out
 end
-
-# A guess from a cost-to-go solve may contain NaNs for the unused Σ.
-function _σ_start(σ)
-    (σ === nothing || all(isfinite, σ)) && return σ
-    @info "The initial guess has no finite Σ. Starting Σ at zero."
-    return zero(σ)
-end

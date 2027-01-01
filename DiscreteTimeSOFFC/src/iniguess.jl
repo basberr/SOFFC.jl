@@ -251,6 +251,21 @@ function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=tr
     return nothing
 end
 
+# A cost-to-go or partial guess can omit the estimate covariance. Complete
+# it with the current noise model before building or refreshing JuMP starts.
+function _jump_feedback_start!(soffc)
+    ini = soffc.ini
+    if _needs_covariance(soffc) && (isnothing(ini.L) || isnothing(ini.σ) || !all(isfinite, ini.σ))
+        build_iniguess(soffc, ini.x, ini.u, ini.t)
+        ini = soffc.ini
+        if !all(isfinite, ini.σ)
+            @warn "Estimate covariance initialization failed. Starting Σ at zero."
+            fill!(ini.σ, 0)
+        end
+    end
+    return ini
+end
+
 # Do not interpolate through a pinned zero gain at the first node.
 function _gain_start(topt, Lopt, t)
     gains = stack_to_3d(Lopt)

@@ -983,7 +983,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     nnzG_decl = helper_path == :tracing ? length(idxG_var) : nnzG
     nnzH_decl = helper_path == :tracing ? length(idxH_var) : nnzH
 
-    ini = soffc.ini
+    ini = _jump_feedback_start!(soffc)
     model = soffc.mod
 
     _check_no_delay(par)
@@ -1020,7 +1020,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     do_scale_P, do_scale_S = _autoscale_targets(autoscale)
     do_scale_S &= !propagate_Σ
 
-    σini = propagate_Σ ? _σ_start(ini.σ) : nothing
+    σini = propagate_Σ ? ini.σ : nothing
     P_diag_ref = _envelope_diag(diag(P0), ini.p, nx)
     do_scale_P && (P_diag_ref = _envelope_diag(P_diag_ref, σini, nx))
     d_scale = do_scale_P ? _scale_from_diag(P_diag_ref, nx) : ones(nx)
@@ -1400,7 +1400,10 @@ end
 # Evaluate lifted equations after setting the primal and parameter starts.
 # This uses the physical covariance for either scaling and factorization.
 function _set_auxiliary_starts!(model, ϵmin)
-    start(v) = JuMP.is_parameter(v) ? JuMP.parameter_value(v) : JuMP.start_value(v)
+    function start(v)
+        JuMP.is_parameter(v) && return JuMP.parameter_value(v)
+        return JuMP.is_fixed(v) ? JuMP.fix_value(v) : JuMP.start_value(v)
+    end
     value(expr) = JuMP.value(start, expr)
     for (σ, variance) in get(model.ext, :margin_starts, ())
         JuMP.set_start_value(σ, sqrt(max(ϵmin, value(variance))))

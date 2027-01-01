@@ -260,8 +260,8 @@ The default is `false`. Change the default `κ=1.645` with
 `set_par!(prob; κ=2.0)`. Endpoint boxes stay nominal.
 
 The separate `ExaBackend(chance_bounds=0.95)` option shares the failure
-probability between finite sides of a state bound in SOFFC. Choose one
-interface for state bounds.
+probability between finite sides of a state bound in SOOC and SOFFC.
+Choose one interface for state bounds.
 
 ## Command bounds and actuator saturation
 

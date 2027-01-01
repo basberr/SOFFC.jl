@@ -585,11 +585,6 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
        get(soffc.mod.ext, :chance_bounds, nothing) != soffc.chance_bounds
         @info "Create JuMP model for Soffc"
         _guess_from_solution!(soffc, opts)
-        # Exa and cost-to-go guesses may omit the gain or estimate covariance.
-        if _needs_covariance(soffc) && (isnothing(soffc.ini.L) ||
-            isnothing(soffc.ini.σ) || !all(isfinite, soffc.ini.σ))
-            build_iniguess(soffc, soffc.ini.x, soffc.ini.u, soffc.ini.t)
-        end
         build_jump_model(soffc; opts, backend=b, chol, helper_path, autoscale)
         soffc.mod.ext[:feedback] = feedback
         soffc.mod.ext[:chance_bounds] = soffc.chance_bounds
@@ -611,12 +606,13 @@ function _solve_soffc!(soffc, b::JuMPBackend, opts::SolveOptions; chol, autoscal
 end
 
 function _update_soffc_model!(soffc, opts::SolveOptions; chol)
-    (; mod, ini, fun, data) = soffc
+    (; mod, fun, data) = soffc
     ϵmin = data.par.ϵmin
     par_array = get_par_array(data.par)
     if opts.iterative
         _start_from_previous!(mod)
     else
+        ini = _jump_feedback_start!(soffc)
         JuMP.set_start_value.(mod[:x], ini.x)
         JuMP.set_start_value.(mod[:u], ini.u)
         _set_helper_start!(mod, fun, ini, soffc.helper_path == :tracing)
@@ -627,7 +623,7 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         to_var(v) = chol ? psd_to_chol(v, ϵmin) : v
         if _needs_covariance(soffc)
             JuMP.set_start_value.(mod[:gain], ini.L)
-            JuMP.set_start_value.(mod[:σ], to_var(_σ_start(ini.σ)) ./ soffc.scale_p)
+            JuMP.set_start_value.(mod[:σ], to_var(ini.σ) ./ soffc.scale_p)
         else
             JuMP.set_start_value.(mod[:s], to_var(ini.s) ./ soffc.scale_s)
         end

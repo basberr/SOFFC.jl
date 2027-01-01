@@ -847,7 +847,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     chol::Bool=soffc.chol, helper_path::Symbol=soffc.helper_path,
     autoscale::Union{Bool,Symbol}=soffc.autoscale)
 
-    (; data, fun, ini, discretization, colloc) = soffc
+    (; data, fun, discretization, colloc) = soffc
+    ini = _jump_feedback_start!(soffc)
     covariance = _needs_covariance(soffc)
     dim = data.dim
     (; nx, nc, nu, ny, nw, nn) = dim
@@ -872,7 +873,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     do_scale_P, do_scale_S = _autoscale_targets(autoscale)
 
     do_scale_S &= !covariance
-    σini = covariance ? _σ_start(ini.σ) : nothing
+    σini = covariance ? ini.σ : nothing
     P_diag_ref = _envelope_diag(diag(P0), ini.p, nx)
     do_scale_P && (P_diag_ref = _envelope_diag(P_diag_ref, σini, nx))
     d_scale = do_scale_P ? _scale_from_diag(P_diag_ref, nx) : ones(nx)
@@ -1025,7 +1026,6 @@ vech, when the model has them: the numerical inverses along the initial guess `i
 function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dimensions)
     haskey(model, :Ri) || haskey(model, :HHi) || return nothing
     (; nu, ny, nn) = dim
-    σini = haskey(model, :sensor_maps) ? _σ_start(ini.σ) : nothing
     par_arr = _at_time(par_arr, T)
     N = min(size(ini.x, 2), size(model[:x], 2))
     for j in 1:N
@@ -1038,7 +1038,7 @@ function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dim
             Hj = vec2mat(fun.H_fun(xj, tj, xj, par_arr), ny, nn, fun.i_nnzH)
             HH = haskey(model, :sensor_maps) ?
                 _sensor_covariance(model[:sensor_maps], Hj, vech2symm(ini.p[:,j]),
-                    vech2symm(σini[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
+                    vech2symm(ini.σ[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
             JuMP.set_start_value.(model[:HHi][:, j], vech(inv(HH)))
         end
     end
@@ -1274,7 +1274,10 @@ end
 # Evaluate lifted equations after setting the primal and parameter starts.
 # This uses the physical covariance for either scaling and factorization.
 function _set_auxiliary_starts!(model, ϵmin)
-    start(v) = JuMP.is_parameter(v) ? JuMP.parameter_value(v) : JuMP.start_value(v)
+    function start(v)
+        JuMP.is_parameter(v) && return JuMP.parameter_value(v)
+        return JuMP.is_fixed(v) ? JuMP.fix_value(v) : JuMP.start_value(v)
+    end
     value(expr) = JuMP.value(start, expr)
     for (σ, variance) in get(model.ext, :margin_starts, ())
         JuMP.set_start_value(σ, sqrt(max(ϵmin, value(variance))))

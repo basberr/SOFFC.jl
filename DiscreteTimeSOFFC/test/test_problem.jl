@@ -316,6 +316,31 @@ end
     maps = prob.fun.noise_maps()
     @test length(maps.process) == length(maps.sensor) == 1
     @test maps === prob.fun.noise_maps()
+
+    @testset "Complete covariance starts on build and update" begin
+        noisy = JuMPBackend(base; noise_order=1)
+        fresh = build_soffc(prob, noisy)
+        build_iniguess(fresh, 0.6)
+        switched = build_soffc(prob, base)
+        build_iniguess(switched, 0.6; chance_bounds=false)
+        solve!(switched, noisy; opts...)
+        @test is_solved(switched)
+        @test switched.ini.σ ≈ fresh.ini.σ
+        @test switched.ini.p ≈ fresh.ini.p
+
+        # Partial starts may contain a gain but no estimate covariance.
+        old = switched.ini
+        model = switched.mod
+        for form in (build_soffc(prob, noisy), switched)
+            form.ini = DiscreteTimeSOFFC.Iniguess(old.x, old.u, old.t, old.a, old.b,
+                old.c, old.g, old.h; old.K, old.L, old.s, old.p)
+            solve!(form; opts...)
+            @test is_solved(form)
+            @test form.ini.σ ≈ fresh.ini.σ
+        end
+        @test switched.mod === model
+    end
+
     @test q.autoscale === true
     @test isfinite(first(simulate!(Traj(q; n=4), q; cost_approx=true)))
     solve!(q, ric; iterative=true, opts...)

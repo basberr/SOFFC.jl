@@ -640,7 +640,7 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
     if opts.iterative
         _start_from_previous!(model)
     else
-        ini, fun = soffc.ini, soffc.fun
+        ini, fun = _jump_feedback_start!(soffc), soffc.fun
         tracing = soffc.helper_path == :tracing
         JuMP.set_start_value.(model[:x], ini.x)
         JuMP.set_start_value.(model[:u], ini.u)
@@ -654,8 +654,8 @@ function _update_soffc_model!(soffc, opts::SolveOptions; chol)
         # Divide by the scale frozen at the last build
         propagate_Σ || JuMP.set_start_value.(model[:s], (chol ? psd_to_chol(ini.s, ϵmin) : ini.s) ./ soffc.scale_s)
         JuMP.set_start_value.(model[:p], (chol ? psd_to_chol(ini.p, ϵmin) : ini.p) ./ soffc.scale_p)
-        propagate_Σ && !isnothing(ini.σ) && JuMP.set_start_value.(model[:σ],
-            (chol ? psd_to_chol(_σ_start(ini.σ), ϵmin) : _σ_start(ini.σ)) ./ soffc.scale_p)
+        propagate_Σ && JuMP.set_start_value.(model[:σ],
+            (chol ? psd_to_chol(ini.σ, ϵmin) : ini.σ) ./ soffc.scale_p)
     end
 
     JuMP.set_parameter_value.(model[:params], get_par_array(soffc.data.par))

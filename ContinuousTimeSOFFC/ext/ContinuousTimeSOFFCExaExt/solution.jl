@@ -11,17 +11,33 @@ function CTE.nominal_grid(sol::Union{DetSolution,SoocSolution,ContinuousTimeSOFF
     (;sol.t,sol.x,sol.u,P,S,Σ,L)
 end
 
+# Failed free-time iterates may have no finite horizon for a time grid.
+function _exa_times(sol)
+    isfinite(sol.tf) && return collect(CTE.times(sol))
+    t = fill(NaN, size(sol.x, 2))
+    t[1] = 0.0
+    return t
+end
+
+function _chance_solution(result)
+    CTE.is_solved(result) || @warn "ExaBackend: chance solve returned $(result.status), violation $(result.violation)"
+    return result.solution
+end
+
 function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
     _check_common(cfg,opts;chol)
     kind = cfg isa Det ? :det : :sooc
     result = _exa_run!(cfg,kind,b,opts;autoscale)
     chance = kind === :sooc && _exa_chance(b, cfg.data)
-    sol = chance ? result.solution : result
-    reduced = !isnothing(sol.nlp)
-    xopt,tsopt = sol.x,collect(CTE.times(sol))
-    uopt = reduced ? CTE.nominal_grid(sol).u : _from_exa_u(sol.u)
+    return _store_exa_openloop!(cfg, result; chance, opts.save_inifile)
+end
+
+function _store_exa_openloop!(cfg, result; chance, save_inifile)
+    sol = chance ? _chance_solution(result) : result
+    xopt,tsopt = sol.x,_exa_times(sol)
+    uopt = isnothing(sol.nlp) ? _from_exa_u(sol.u) : CTE.nominal_grid(sol).u
     cfg.solved = CTE.is_solved(result)
-    save = cfg.solved && opts.save_inifile
+    save = cfg.solved && save_inifile
     if cfg isa Det
         cfg.sol = DetSolution(xopt,uopt,tsopt,sol.tf,sol.nlp)
         save && saveload(get_filename(cfg);xopt,uopt,tsopt)
@@ -34,7 +50,8 @@ function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
         cfg.sol = SoocSolution(xopt,uopt,popt,tsopt,sol.tf,sol.nlp)
     end
     save && !chance && _save_warm(cfg,sol)
-    if reduced
+    # Invalid free-time iterates may have no native midpoint trajectory.
+    if cfg.discretization === :implicit_midpoint
         cfg.cost = result.objective
     else
         compute_cost!(cfg)
@@ -66,8 +83,7 @@ function ContinuousTimeSOFFC._solve_soffc!(soffc, b::ExaBackend, opts::SolveOpti
     result = _exa_run!(soffc, :soffc, b, opts; autoscale)
     if _exa_chance(b,soffc.data)
         soffc.chance = Base.structdiff(result, (; solution=nothing))
-        CTE.is_solved(result) || @warn "ExaBackend: chance solve returned $(result.status), violation $(result.violation)"
-        sol = result.solution
+        sol = _chance_solution(result)
     else
         sol = result
     end
@@ -79,7 +95,7 @@ function _store_exa_soffc!(soffc, sol, save; result=sol)
     grid = isnothing(sol.nlp) ? nothing : CTE.nominal_grid(sol)
     xopt = sol.x
     uopt = isnothing(grid) ? _from_exa_u(sol.u) : grid.u
-    tsopt = collect(CTE.times(sol))
+    tsopt = _exa_times(sol)
     T_val = CTE.final_time(sol)
     popt = sol.P
     # Only Riccati formulations supply S.

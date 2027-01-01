@@ -184,6 +184,23 @@ function check_reduced()
         @test is_solved(prob)
         @test 0.5 <= prob.sol.T <= 4.0 && prob.sol.T == prob.sol.nlp.x.t[end]
         check_cost(prob)
+        # A failed free-time iterate can have no usable midpoint grid.
+        engine = prob.engine.engine
+        invalid = copy(engine.cache[].last)
+        invalid[engine.nominal.oclk+1] = prob isa CT.Sooc ? NaN : -1.0
+        stats = (; solution=invalid, objective=Inf, status=CTE.MadNLP.MAXIMUM_ITERATIONS_EXCEEDED, iter=3)
+        failed = CTE._finish(engine, stats, 0., true, true)
+        @test isnothing(failed.nlp)
+        if prob isa CT.Sooc
+            result = (; solution=failed, status=:INNER_FAILED, violation=Inf, objective=Inf)
+            @test_logs (:warn, r"chance solve returned INNER_FAILED") begin
+                ext._store_exa_openloop!(prob, result; chance=true, save_inifile=false)
+            end
+            @test first(prob.sol.t) == 0 && all(isnan, prob.sol.t[2:end])
+        else
+            ext._store_exa_openloop!(prob, failed; chance=false, save_inifile=false)
+        end
+        @test !is_solved(prob) && prob.cost == Inf
     end
     @testset "Cost on unequal moment grids" begin
         # Mean-only penalties contribute to the value but leave Q unchanged.

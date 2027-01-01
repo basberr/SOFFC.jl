@@ -167,42 +167,36 @@ function _conditional_mass(rule,μ,C)
     T = eltype(C)
     lo,hi = max(T(-10.),(d[1]-h[1])/a),min(T(10.),(d[1]+h[1])/a)
     lo >= hi && return zero(T),zeros(T,2),zeros(T,2,2)
-    # Differentiate only the true endpoints. Interior cuts cancel between
-    # adjacent intervals and disk roots have singular derivatives at tangency.
+    # Resolve nearly rank-one Gaussians where the conditional mean crosses
+    # the boundary. Freeze split fractions, so cuts follow both moving limits
+    # without differentiating singular disk roots at tangency.
     lower, upper = _primal_value(lo), _primal_value(hi)
-    cuts = collect(range(lower,upper,length=1+ceil(Int,upper-lower)))
-    # Split where a conditional normal crosses either edge. This resolves
-    # nearly perfectly correlated coordinates without a dense 2D grid.
-    disk = rule.shape isa Disk
-    for k in (-10.,0.,10.)
-        y = d[2]-k*c
-        if disk
-            A = a*a+b*b
-            B = a*d[1]+b*y
-            D = A*h[1]^2-(a*y-b*d[1])^2
-            # At tangency a dual's partials can break a tie at zero.
-            # Only take square roots of strictly positive primal values.
-            _primal_value(D) > 0 || continue
-            root = sqrt(D)
-            roots = ((B-root)/A,(B+root)/A)
+    cuts = collect(range(0.0, 1.0; length=1+ceil(Int,upper-lower)))
+    ax, by, cy, x0, y0 = _primal_value.((a, b, c, d[1], d[2]))
+    for k in (-10, 0, 10)
+        yk = y0 - k*cy
+        if rule.shape isa Disk
+            A, B = ax*ax + by*by, ax*x0 + by*yk
+            D = A*h[1]^2 - (ax*yk-by*x0)^2
+            D > 0 || continue
+            roots = ((B-sqrt(D))/A, (B+sqrt(D))/A)
         else
-            iszero(_primal_value(b)) && continue
-            roots = ((y-h[2])/b,(y+h[2])/b)
+            iszero(by) && continue
+            roots = ((yk-h[2])/by, (yk+h[2])/by)
         end
         for z in roots
-            lower < _primal_value(z) < upper && push!(cuts,_primal_value(z))
+            α = (z-lower)/(upper-lower)
+            64eps(Float64) < α < 1-64eps(Float64) && push!(cuts, α)
         end
     end
     sort!(cuts)
     v = zero(SVector{6,T})
     for i in 2:length(cuts), (t,w) in rule.axis
         # A sine substitution smooths the square root at the disk rim.
-        left = i == 2 ? lo : cuts[i-1]
-        right = i == length(cuts) ? hi : cuts[i]
-        half = (right-left)/2
-        _primal_value(half) > 0 || continue
-        z = left+half*(1+sinpi(t/2))
-        height = if disk
+        half = (cuts[i]-cuts[i-1])/2
+        iszero(half) && continue
+        z = lo + (hi-lo)*(cuts[i-1] + half*(1+sinpi(t/2)))
+        height = if rule.shape isa Disk
             x = a*z-d[1]
             rad = (h[1]-x)*(h[1]+x)
             _primal_value(rad) > 0 ? sqrt(rad) : zero(rad)
@@ -215,6 +209,7 @@ function _conditional_mass(rule,μ,C)
         v += w*half*(π/2)*cospi(t/2)*_normal_pdf(z) *
              SVector(p,z*p,dl-du,(z^2-1)*p,z*(dl-du),l*dl-u*du)
     end
+    v *= hi-lo
     v[1], L' \ [v[2],v[3]], (L' \ [v[4] v[5];v[5] v[6]] / L)/2
 end
 
