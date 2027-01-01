@@ -198,16 +198,21 @@ _exa_chance(b::ExaBackend, data) = _exa_chance(b) || _exa_chance(data)
 
 _feedback_backend(data, b, form) = b
 function _feedback_backend(data, b::ExaBackend, form)
+    return b.formulation === form ? b : ExaBackend(b; formulation=form)
+end
+
+function _check_exa_events(data, b)
     _chance_boxes(data) && !isnothing(b.chance_bounds) &&
         throw(ArgumentError("Specify state chance bounds only once"))
     data.chance_path && !isnothing(b.chance_path) &&
         throw(ArgumentError("Specify path chance constraints only once"))
     !isnothing(data.target) && !isnothing(b.chance_terminal) &&
         throw(ArgumentError("Specify the target only once"))
-    return b.formulation === form ? b : ExaBackend(b; formulation=form)
+    return nothing
 end
 
 function _check_constraint_backend(data, fun, backend, sol_type)
+    backend isa ExaBackend && !(sol_type <: DetSolution) && _check_exa_events(data, backend)
     rows = fun.constraints
     isnothing(rows) && return
     backend isa JuMPBackend && return

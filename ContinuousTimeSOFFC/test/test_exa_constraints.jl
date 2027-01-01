@@ -82,6 +82,17 @@ import ContinuousTimeSOFFCExa
             @test q.sol.x[1,end] ≈ (open.chance_path ? sqrt(1.04)-0.2 : 0.8) atol=1e-4
         end
 
+        # Direct backend events use the same open-loop covariance.
+        direct = ExaBackend(b; chance_bounds=0.95)
+        open = build_problem(; noisy..., x_max=[1.0])
+        q = build_sooc(open, direct)
+        solve!(q; init=0.5, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,end] ≈ 1 - 1.64485363*0.2 atol=1e-4
+        duplicate = build_problem(; noisy..., x_max=[1.0], chance_bounds=true)
+        @test_throws ArgumentError build_sooc(duplicate, direct)
+        @test_throws ArgumentError build_soffc(duplicate, direct)
+
         # At a fixed initial state with P0=0, an active inequality is feasible.
         # The same mean with positive variance violates the initial margin.
         initial = (; args..., costs=(x,u,t,p) -> ((u[1]-1)^2, 0.0),
@@ -117,6 +128,25 @@ import ContinuousTimeSOFFCExa
                 @test last(q.chance.history).hit ≈ 0.95 atol=1e-5
             end
         end
+    end
+end
+
+@testset "Planar feedback targets" begin
+    for shape in (Disk((0,0),1), Rectangle((-1,-1),(1,1)))
+        prob = build_problem(; dim=(;N=7,nx=2,nu=2,nw=2,ny=2), T=1., x0=zeros(2),
+            P0=0.04*eye(2), dynamics=(x,u,t,p) -> (u, 0.1*eye(2)),
+            outputs=(x,t,p) -> (x, 0.3*eye(2)),
+            costs=(x,u,t,p) -> (sum(abs2,u), 5*(x[1]-1.5)^2 + x[2]^2),
+            target=InRegion((x,t,p)->x, shape; probability=0.95))
+        jump, exa = map((JuMPBackend(), ExaBackend())) do backend
+            q = build_soffc(prob, backend)
+            solve!(q; init=[0.6,0.0], print_iter=false, tol=1e-8)
+            @test is_solved(q)
+            V = q.sol.p[:,end] + q.sol.σ[:,end]
+            @test ContinuousTimeSOFFC._target_mass(shape, q.sol.x[:,end]..., V...) ≈ 0.95 atol=1e-5
+            q
+        end
+        @test jump.cost ≈ exa.cost atol=1e-5
     end
 end
 

@@ -1,7 +1,8 @@
 # From the repository root, julia --project=. ContinuousTimeSOFFC/test/test_exa_reduced.jl
 module ExaReducedTests
-using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
-import ContinuousTimeSOFFCExa: InRegion, Interval, Disk
+using Test, LinearAlgebra, ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa: InRegion, Interval, Disk, nominal_grid
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 import Serialization
 const CT = ContinuousTimeSOFFC

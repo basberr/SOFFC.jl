@@ -3,7 +3,7 @@
 using Test
 using ContinuousTimeSOFFC
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
-using ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
 

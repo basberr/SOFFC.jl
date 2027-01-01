@@ -82,11 +82,12 @@ to `build_det`, `build_sooc` or `build_soffc`, or switch with `solve!(soffc, bac
   Otherwise the default is `:cost_to_go`. Use `cross_terms=true` for mixed
   state–control cost curvature. Reduced covariance defaults to eliminated
   gains. Use `gain_policy=:explicit` to optimize one gain per interval.
-- Prefer the portable chance options on [`build_problem`](@ref). For SOFFC
+- Prefer the portable chance options on [`build_problem`](@ref). For SOOC and SOFFC
   you can also supply Exa events directly to the backend. In that case
   `chance_bounds` is a probability per state and node, `chance_path` supplies
   inequalities and `chance_terminal` takes a `ContinuousTimeSOFFCExa.InRegion`.
-  Check `is_solved(soffc)` and `soffc.chance`.
+  Check `is_solved` after the solve. SOFFC also exposes `soffc.chance`.
+  Deterministic solves ignore backend probability events.
 - `device` corresponds to Exa's `backend`. Pass extra solver options in
   `kwargs`, for example `kwargs=(; substeps=counts)` for reduced KKT.
 
@@ -192,7 +193,7 @@ end
 # `_solve_*!` fallbacks, solvers.jl)
 _backend_not_loaded(backend) =
     error("$(nameof(typeof(backend))) is not available: load its package first " *
-          "(for ExaBackend: `using ContinuousTimeSOFFCExa`).")
+          "(for ExaBackend: `import ContinuousTimeSOFFCExa`).")
 
 #---------------------------------------#
 #-------- Linear-solver hooks ----------#

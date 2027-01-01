@@ -493,7 +493,6 @@ function build_soffc(data::ProblemData, fun::Funcs, backend::AbstractBackend=JuM
 
     limits = _matrix_bounds(data.dim, backend, matrix_bounds)
     form = _feedback_formulation(data, backend, limits)
-    _feedback_backend(data, backend, form)
     disc, helper_path, colloc, sol = _problem_setup(data, fun, backend, SoffcSolution)
     TY = eltype(sol.x)
 

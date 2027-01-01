@@ -214,7 +214,7 @@ function _regrid!(formulation, disc::Symbol)
 end
 
 # Fallbacks for a backend whose package extension is not loaded (e.g.
-# `ExaBackend` without `using ContinuousTimeSOFFCExa`); see `_backend_not_loaded`.
+# `ExaBackend` without `import ContinuousTimeSOFFCExa`); see `_backend_not_loaded`.
 _solve_det!(::Det, backend::AbstractBackend, opts; kwargs...) = _backend_not_loaded(backend)
 _solve_sooc!(::Sooc, backend::AbstractBackend, opts; kwargs...) = _backend_not_loaded(backend)
 _solve_soffc!(soffc, backend::AbstractBackend, opts; kwargs...) = _backend_not_loaded(backend)

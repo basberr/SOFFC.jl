@@ -191,7 +191,8 @@ a centered isotropic Gaussian with standard deviation equal to the disk
 radius on each axis has only a 39.3% hit probability.
 
 Use either the problem-level `target` or the explicit backend event below.
-For separate SOFFC probability levels on both groups, let
+Backend events apply to SOOC and SOFFC. Deterministic solves ignore them.
+To set separate probability levels, let
 `obstacle(x, t)` return inequalities with feasible side `≤ 0` and
 `position(x)` return the two coordinates of the hand. Given a disk with
 the desired `center` and `radius`, combine the events as follows.

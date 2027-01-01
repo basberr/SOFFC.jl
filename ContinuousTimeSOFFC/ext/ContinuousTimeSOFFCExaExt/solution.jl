@@ -15,7 +15,8 @@ function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
     _check_common(cfg,opts;chol)
     kind = cfg isa Det ? :det : :sooc
     result = _exa_run!(cfg,kind,b,opts;autoscale)
-    sol = kind === :sooc && _exa_chance(cfg.data) ? result.solution : result
+    chance = kind === :sooc && _exa_chance(b, cfg.data)
+    sol = chance ? result.solution : result
     reduced = !isnothing(sol.nlp)
     xopt,tsopt = sol.x,collect(CTE.times(sol))
     uopt = reduced ? CTE.nominal_grid(sol).u : _from_exa_u(sol.u)
@@ -32,7 +33,7 @@ function _solve_openloop!(cfg,b,opts;chol=false,autoscale=false)
         end
         cfg.sol = SoocSolution(xopt,uopt,popt,tsopt,sol.tf,sol.nlp)
     end
-    save && _save_warm(cfg,sol)
+    save && !chance && _save_warm(cfg,sol)
     if reduced
         cfg.cost = result.objective
     else

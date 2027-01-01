@@ -1,6 +1,7 @@
 # Test the optional bridge from the repository root without a benchmark environment.
 module ExaBridgeTests
-using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+using Test, ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa
 
 @testset "ContinuousTimeSOFFC and Exa" verbose=true begin
     original = ContinuousTimeSOFFC.DIR_REF[]

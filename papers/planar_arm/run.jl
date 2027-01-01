@@ -13,7 +13,7 @@ CairoMakie.activate!(inline=true)
 
 #--- Load module ---#
 using ContinuousTimeSOFFC
-using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+import ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 
 # Set path to store the results (iniguess & figures)
 set_directories(@__DIR__)

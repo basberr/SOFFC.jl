@@ -74,14 +74,7 @@ function _target_options(cfg)
 end
 
 function _chance_options(cfg,b)
-    # Direct ExaBackend events remain SOFFC-specific. Portable problem
-    # options use the same maps and margins for open and closed loop.
-    if cfg isa Soffc
-        (; chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability) = b
-    else
-        chance_bounds = chance_path = chance_terminal = nothing
-        path_probability = terminal_probability = nothing
-    end
+    (; chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability) = b
     data, rows, bounds = cfg.data, cfg.fun.constraints, cfg.data.bounds
     margin = CTE._SigmaMargin(data.par.κ)
     ContinuousTimeSOFFC._chance_boxes(data) && (chance_bounds = margin)
@@ -111,7 +104,7 @@ function _exa_solve(prob, b::ExaBackend, opts::SolveOptions; _state_constraints=
     extra = Base.structdiff(b.kwargs, (;warm_state=nothing, fast_completion=nothing))
     chance = !isnothing(events)
     if !chance
-        # A deterministic or open-loop solve may share the SOFFC backend.
+        # A nominal solve may reuse a backend configured for chance constraints.
         extra = Base.structdiff(extra, (;chance_update=nothing, chance_tol=nothing,
             max_outer=nothing, penalty=nothing, variance_floor=nothing))
     end
@@ -150,7 +143,7 @@ function _exa_run!(cfg, kind::Symbol, b::ExaBackend, opts::SolveOptions; autosca
     prob = _exa_problem(kind, cfg.data, cfg.fun, cfg.problem_name;
         x0_fill=ini.x[:,1],
         (kind === :soffc ? (; b.formulation, b.noise_order, b.cross_terms) : (;))...)
-    chance = kind === :soffc ? _exa_chance(b,cfg.data) : kind === :sooc && _exa_chance(cfg.data)
+    chance = kind !== :det && _exa_chance(b, cfg.data)
     chance && (cfg.engine = nothing)
     key = chance ? nothing : _exa_key(cfg.fun, b, opts, autoscale)
     c = cfg.engine

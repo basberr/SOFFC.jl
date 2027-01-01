@@ -1,7 +1,8 @@
 module ExaChanceTests
 
-using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
-import ContinuousTimeSOFFCExa: InRegion, Interval, Disk
+using Test, ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa: InRegion, Interval, Disk, solve_chance
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 const ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
 
