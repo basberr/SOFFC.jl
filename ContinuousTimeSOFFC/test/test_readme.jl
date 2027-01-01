@@ -1,72 +1,35 @@
 using ContinuousTimeSOFFC
 
-const problem_name = "cartpole"
-
-# ── Parameters ───────────────────────────────────────────────────────────────
-par = (;
-    mp = 0.01,  # pole mass [kg]
-    mc = 1.0,   # cart mass [kg]
-    l  = 0.5,   # pole half-length [m]
-    g  = 9.81,  # gravity [m/s²]
-    σ  = 0.01,  # motor-noise amplitude
-    η  = 0.01,  # observation-noise amplitude
-)
-
-# ── Problem functions ─────────────────────────────────────────────────────────
-#
-# State:   x = [q, θ, q̇, θ̇]   (nx = 4)
-# Control: u = [F]            (nu = 1)
-# Output:  y = [q, θ]         (ny = 2)
-# t = optional explicit time dependence
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
 
 function dynamics(x, u, t, p)
-    (; mp, mc, l, g, σ) = p
-    q, θ, q̇, θ̇ = x
-    D = mc + mp * sin(θ)^2
-    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
-    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
-    f = [q̇, θ̇, q̈, θ̈]
-    G = [0 0; 0 0; σ*u[1]/D 0; 0 -σ*u[1]*cos(θ)/(l*D)]
-    return f, G
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
 end
 
 function costs(x, u, t, p)
-    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
-    return q + 0.5 * u[1]^2, q
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
 end
 
-outputs(x, t, p) = (x[1:2], p.η * eye(2))
-
-# ── Dimensions and settings ───────────────────────────────────────────────────
-dim = (; N=101, nx=4, nu=1, ny=2, nw=2)
+outputs(x, t, p) = (x, [p.η;;])
 
 prob = build_problem(;
-    problem_name, dim, par, dynamics, costs, outputs,
-    u_min=[-50.0], u_max=[50.0],
-    x_min=[-10.0, -2π, -50.0, -50.0],
-    x_max=[10.0, 2π, 50.0, 50.0],
-    x0=zeros(4),
-    P0=1e-4 * eye(4),    # initial state covariance
-    T=3.0,
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
 )
 
-deter = build_det(prob)
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
+
 solve!(deter; init=0.0)
-
-# Optimal deterministic trajectory
-deter.sol.x     # nx × N  states
-deter.sol.u     # nu × N  controls
-deter.sol.t     # time grid
-deter.cost      # ∫ ℓ dt + ϕ
-
-sooc = build_sooc(prob)
-solve!(sooc; init=0.0)
-
-sooc.sol.x   # nx × N  mean states
-sooc.sol.p   # nc × N  open-loop covariance vech(P)
-sooc.cost    # expected cost  ∫(ℓ + tr(QP)) dt + ϕ + tr(Qf P_N)
-
-soffc = build_soffc(prob)
+solve!(sooc; init=deter.sol)
 solve!(soffc; init=deter.sol)
 
 # Feedforward trajectory and covariances (vech per node)

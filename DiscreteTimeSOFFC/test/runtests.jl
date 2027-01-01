@@ -948,6 +948,8 @@ end
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
         @test is_solved(m.deter)
+        @test is_solved(m.sooc)
+        @test is_solved(m.soffc)
     end
     @testset "test_readme_sooc.jl" begin
         m = Module(:ReadmeSooc)
