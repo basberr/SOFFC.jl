@@ -76,6 +76,15 @@ function _foreach_chance_event(visit,p,x,t,par,path,terminal,path_probability,te
     end
 end
 
+# A free component can change the event or the normal used to project P0.
+function _initial_event(d,g,a,x,τ,tf)
+    _initial_clock(g,a,τ,tf) && return true
+    _free_initial(d) || return false
+    free = x[d.x0_lb .< d.x0_ub]
+    atzero = Dict(τ=>0.)
+    any(y -> !isdisjoint(Symbolics.get_variables(Symbolics.substitute(y,atzero)),free), [g;a])
+end
+
 # A fixed initial distribution need not give a fixed event. At t=0 an
 # explicit p.tf can still move a boundary or change its normal.
 function _initial_clock(g,a,τ,tf)
@@ -260,7 +269,10 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
         cpu = isnothing(backend) || backend === KA.CPU()
         # Preserve the established automatic mode for integrated targets.
         !isnothing(region) && !cpu && eval_on === :auto && (eval_on = :host)
+        _free_initial(p.data) && !isnothing(chance_path) && eval_on === :auto && (eval_on = :host)
         e = Engine(p;engine_opts...,eval_on)
+        _free_initial(p.data) && !isnothing(chance_path) && !isnothing(e.backend) &&
+            throw(ArgumentError("Free initial chance rows require eval_on=:host"))
         # Sweeps needs the original moment rows. Direct solvers accept
         # additional inequalities that read the covariance variables.
         ls = linear_solver === :auto ? (cpu ? :mumps : _is_metal(backend) ? :sds : :cudss) : linear_solver

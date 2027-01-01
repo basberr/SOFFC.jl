@@ -234,13 +234,13 @@ simulate the smooth actuator model alone.
 ## Nonlinear path and terminal constraints
 
 Use `path(x,t,p)` at every state node, including both endpoints, and
-`terminal(x,t,p)` only at the final node. You can supply either or both to
+`terminal(xf,T,p)` only at the final node. You can supply either or both to
 [`build_problem`](@ref). For example, keep a planar position outside an
 obstacle and finish within a disk centered at `(1, 0)`.
 
 ```julia
 path(x, t, p) = (x[1] - 0.5)^2 + (x[2] - 0.1)^2
-terminal(x, t, p) = (x[1] - 1)^2 + x[2]^2
+terminal(xf, T, p) = (xf[1] - 1)^2 + xf[2]^2
 
 prob = build_problem(;
     dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
@@ -249,20 +249,21 @@ prob = build_problem(;
     outputs = (x,t,p) -> (x, 0.1 * eye(2)),
     costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
     path,     path_min = p -> p.clearance^2,
-    terminal, term_max = p -> p.radius^2,
+    terminal, terminal_max = p -> p.radius^2,
 )
 ```
 
 | Callback | Lower limit | Upper limit |
 |---|---|---|
 | `path` | `path_min` | `path_max` |
-| `terminal` | `term_min` | `term_max` |
+| `terminal` | `terminal_min` | `terminal_max` |
 
-Return a smooth scalar or a fixed-length vector. Each limit can be a matching
-value or a function of `p`. Omit one side or use `-Inf` and `Inf` for individual
-unbounded sides. Every component needs a finite limit. Equal limits impose an
-equality. For a point target use coordinate equalities, since squared distance
-has zero gradient at the target.
+Return a smooth scalar or a fixed-length vector. **Omit both limits to
+set every component to zero.** For example, `terminal(xf,T,p) = xf[1] - 1`
+fixes the first terminal coordinate at 1. Supply just one limit for a one-sided inequality.
+Limits can be matching values or functions of `p`. For mixed bounds, use
+`-Inf` or `Inf` on unbounded sides and provide at least one finite limit
+per component. Equal finite limits impose an equality.
 
 The three arguments are the full state, physical time and parameters.
 By default all three formulations enforce the limits on the nominal
@@ -285,7 +286,7 @@ of landing in a disk.
 position(x,t,p) = x
 constraints = (;
     path, path_min = p -> p.clearance^2, chance_path = true,
-    terminal = (x,t,p) -> x[2], term_min = 0.0, term_max = 0.0,
+    terminal = (xf,T,p) -> xf[2],  # xf[2] == 0
     target = InRegion(position, Disk((1.0, 0.0), 0.1); probability=0.95),
 )
 reach = build_problem(;

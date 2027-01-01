@@ -21,12 +21,12 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
     tf = e.oclk == 0 ? nothing : w[e.code.otf+1]
     t = isnothing(tf) ? par[2] : par[2]*tf
     p = _with_tf(d,p,tf)
-    function add_block!(g,b,κ,stages)
+    function add_block!(g,b,κ,stages; atzero=false)
         # Trial covariances can be indefinite during line search.
         variance = ifelse(b < 0,0.,b) + variance_floor
         c = g + κ*sqrt(variance)
         split = lagged ? [g,κ^2*variance] : nothing
-        block = _event_block(e,stages,c,w,par,native,split)
+        block = _event_block(e,stages,c,w,par,native,split; initial=atzero)
         push!(blocks,block)
         for i in stages
             push!(initial,0.)
@@ -43,12 +43,12 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
                            path_probability,terminal_probability) do g,a,κ,nodes
         if first(nodes) == 1
             component += 1
-            if _initial_clock(g,a,par[2],tf)
+            if _initial_event(d,g,a,x,par[2],tf)
                 # Attach the initial event to the first stage's clock.
-                fixed = Dict([x;par[2]] .=> [e.x0c;0.])
+                fixed = Dict([x;par[2]] .=> [_initial_symbols(e);0.])
                 g0 = Symbolics.substitute(g,fixed)
                 a0 = [Symbolics.substitute(y,fixed) for y in a]
-                add_block!(g0,dot(a0,d.P0*a0),κ,1:1)
+                add_block!(g0,dot(a0,d.P0*a0),κ,1:1; atzero=true)
             else
                 z = zeros(e.nnode)
                 z[e.code.ox .+ (1:n)] .= e.x0c

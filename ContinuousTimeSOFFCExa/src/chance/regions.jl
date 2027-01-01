@@ -267,7 +267,7 @@ function _region_scale(e,z)
         tf = base.oclk == 0 ? e.prob.data.T : z[base.code.otf+1]
         t = tf/e.M
         if e isa ReducedEngine
-            x = (base.x0c + x)/2
+            x = (_initial_mean(base,z) + x)/2
             t /= 2
         end
         _,R,_ = _running_weights(code,x,u,t,_with_tf(e.prob.data,params(e),tf))

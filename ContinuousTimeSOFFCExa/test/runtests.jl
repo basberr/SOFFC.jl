@@ -10,6 +10,7 @@ include("chance_problems.jl")
 
 @testset "ContinuousTimeSOFFCExa" verbose=true begin
     include("test_problems.jl")
+    include("test_initial_mean.jl")
     include("test_lifting.jl")
     include("test_solve.jl")
     include("test_scaling.jl")

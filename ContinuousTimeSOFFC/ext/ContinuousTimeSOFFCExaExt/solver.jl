@@ -27,7 +27,8 @@ function _state_rows(cfg, kind)
     b = cfg.data.bounds
     result = NamedTuple[]
     for (name, block, lower, upper) in ((:path, rows.path, b.path_min, b.path_max),
-                                       (:terminal, rows.terminal, b.term_min, b.term_max))
+                                       (:terminal, rows.terminal, b.terminal_min, b.terminal_max),
+                                       (:boundary, rows.boundary, b.boundary_min, b.boundary_max))
         kind !== :det && ContinuousTimeSOFFC._tighten(cfg.data, name) && continue
         for (i, row) in enumerate(block)
             push!(result, (; name, i, value=row.value, lo=lower[i], hi=upper[i]))
@@ -87,7 +88,7 @@ function _chance_options(cfg,b)
     end
     # A joint hit probability can coexist with separate terminal inequalities.
     sides = if ContinuousTimeSOFFC._tighten(data, :terminal)
-        f = _chance_sides(cfg, rows.terminal, bounds.term_min, bounds.term_max)
+        f = _chance_sides(cfg, rows.terminal, bounds.terminal_min, bounds.terminal_max)
         (; f, margin)
     end
     (;chance_bounds, chance_path, path_probability, chance_terminal, terminal_probability,

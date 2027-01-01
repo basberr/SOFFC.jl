@@ -46,6 +46,13 @@ and the associated gain columns. An unselected block keeps its current
 scale. Use `autoscale=false` to preserve both scales. For an existing
 engine, pass the same choices as `target` to [`autoscale!`](@ref).
 
+Nominal path constraints from the [bridge](bridge.md) keep the same solver
+selection. The block solver groups the mean variables, constraint multipliers
+and inequality slacks by time stage. With mixed path and boundary constraints
+it pairs stages from opposite ends so that endpoint couplings stay within
+one block. For a fixed number of rows per node, the block sizes remain
+independent of the horizon length.
+
 Use the same guess and scaling to compare solvers.
 
 ```julia

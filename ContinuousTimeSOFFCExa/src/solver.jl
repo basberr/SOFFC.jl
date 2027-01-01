@@ -17,7 +17,8 @@ See [`solve`](@ref) for the Hessian choices and defaults.
 The options below describe the default full KKT system.
 
 `linear_solver = :auto` selects `:sweeps` with automatic moment scaling for
-Float64 CPU models with P, the standard sparse KKT layout and `nlp_scaling=false`.
+Float64 CPU models with P, the standard sparse KKT layout and
+`nlp_scaling=false`. The initial mean may be fixed, free or bounded.
 Explicit `:sweeps` on a deterministic model selects `:blocktridiag` on the
 standard CPU layout and a sparse direct solver otherwise.
 
@@ -27,7 +28,7 @@ Coupled first-order noise defaults to MadNLP's initialisation. Select `:madnlp` 
 MadNLP's own rule or `:adjoint` to try the adjoint even with an explicit
 least-squares limit. See `sweep_stats(engine).dual_init`.
 
-`structural_restoration = true` (the host default with `P`): when MadNLP's line search
+`structural_restoration = true` (host default with `P` and a fixed start): when MadNLP's line search
 fails, the point is first projected onto the flow rows (P, S re-solved; then x rolled
 out too) and kept if it passes MadNLP's own test for leaving restoration; MadNLP's
 elastic restoration runs otherwise (`initialization/restoration.jl`, `restoration_stats`).
@@ -96,9 +97,6 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     _check_removed_keywords(kwargs)
     if !isnothing(_state_constraints)
         isnothing(backend) || throw(ArgumentError("Nominal state constraints require a CPU solver"))
-        linear_solver in (:auto,:mumps,:ma97) || throw(ArgumentError(
-            "Nominal state constraints require a direct solver. Use :auto or :mumps."))
-        linear_solver === :auto && (linear_solver = :mumps)
         isnothing(warm) || throw(ArgumentError("Restart nominal state constraints with a trajectory guess"))
     end
     common = (; _state_constraints, guess, linear_solver, tol, print_level, nlp_scaling, autoscale,

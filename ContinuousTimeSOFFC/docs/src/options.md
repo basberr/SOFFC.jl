@@ -131,8 +131,8 @@ to return to JuMP.
 
 `ExaBackend()` defaults to full KKT. Problem-level constraints preserve the chosen KKT method.
 Probability events supplied directly to the backend default to reduced KKT. Both methods support fixed or free final time.
-Supply a fixed `x0`. Exa pins unspecified initial components to the guess.
-Initial boxes, matrix bounds, `chol=true` and callbacks taking `x̄` are unsupported.
+Both optimize free initial means and accept initial boxes.
+Matrix bounds, `chol=true` and callbacks taking `x̄` require JuMP.
 
 Use `solve!(soffc; iterative=true)` after a parameter update to reuse a
 compatible solver. See [`ExaBackend`](@ref) for the interface and the
@@ -285,13 +285,13 @@ simulate the smooth actuator model alone.
 ## Nonlinear path and terminal constraints
 
 Use `path(x,t,p)` at every state node, including both endpoints, and
-`terminal(x,t,p)` only at the final node. You can supply either or both to
+`terminal(xf,T,p)` only at the final node. You can supply either or both to
 [`build_problem`](@ref). For example, keep a planar position outside an
 obstacle and finish within a disk centered at `(1, 0)`.
 
 ```julia
 path(x, t, p) = (x[1] - 0.5)^2 + (x[2] - 0.1)^2
-terminal(x, t, p) = (x[1] - 1)^2 + x[2]^2
+terminal(xf, T, p) = (xf[1] - 1)^2 + xf[2]^2
 
 prob = build_problem(;
     dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
@@ -300,20 +300,21 @@ prob = build_problem(;
     outputs = (x,t,p) -> (x, 0.1 * eye(2)),
     costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
     path,     path_min = p -> p.clearance^2,
-    terminal, term_max = p -> p.radius^2,
+    terminal, terminal_max = p -> p.radius^2,
 )
 ```
 
 | Callback | Lower limit | Upper limit |
 |---|---|---|
 | `path` | `path_min` | `path_max` |
-| `terminal` | `term_min` | `term_max` |
+| `terminal` | `terminal_min` | `terminal_max` |
 
-Return a smooth scalar or a fixed-length vector. Each limit can be a matching
-value or a function of `p`. Omit one side or use `-Inf` and `Inf` for individual
-unbounded sides. Every component needs a finite limit. Equal limits impose an
-equality. For a point target use coordinate equalities, since squared distance
-has zero gradient at the target.
+Return a smooth scalar or a fixed-length vector. **Omit both limits to
+set every component to zero.** For example, `terminal(xf,T,p) = xf[1] - 1`
+fixes the first terminal coordinate at 1. Supply just one limit for a one-sided inequality.
+Limits can be matching values or functions of `p`. For mixed bounds, use
+`-Inf` or `Inf` on unbounded sides and provide at least one finite limit
+per component. Equal finite limits impose an equality.
 
 The three arguments are the full state, physical time and parameters.
 By default all three formulations enforce the limits on the nominal
@@ -322,10 +323,11 @@ trajectories. `chance_bounds` does not tighten these rows.
 
 With JuMP, collocation includes the interior points and mesh boundaries.
 For free time, put moving limits inside the callback, for example
-`terminal(x,t,p) = x[1] - p.speed*t` with `term_min=0.0`. At the final
-node `t = p.T`. ExaBackend supports nominal rows on the CPU with
-`method=:full_kkt` or `:reduced_kkt` and `linear_solver=:auto` or `:mumps`.
-Both use the physical state nodes. Midpoint integration adds no extra checks.
+`terminal(xf,T,p) = xf[1] - p.speed*T` with `terminal_min=0.0`. At the final
+node `T = p.T`. On CPU, ExaBackend supports nominal path and terminal
+constraints with `linear_solver=:auto`, `:sweeps` for full KKT, or
+`:blocktridiag` for reduced KKT with compatible gain policies. Both methods
+check the physical state nodes. Midpoint integration adds no extra checks.
 
 ## Chance constraints on nonlinear functions
 
@@ -341,7 +343,7 @@ of landing in a disk.
 position(x,t,p) = x
 constraints = (;
     path, path_min = p -> p.clearance^2, chance_path = true,
-    terminal = (x,t,p) -> x[2], term_min = 0.0, term_max = 0.0,
+    terminal = (xf,T,p) -> xf[2],  # xf[2] == 0
     target = InRegion(position, Disk((1.0, 0.0), 0.1); probability=0.95),
 )
 reach = build_problem(;
@@ -386,6 +388,24 @@ approximation. Check the resulting policy in simulation.
 Pass `x0=zeros(dim.nx)` to fix the initial mean or use `x0_min` and
 `x0_max` for a box. The corresponding terminal keywords are `xf`, `xf_min`
 and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
+
+Omit `x0` to optimize the entire initial mean. State bounds still apply at
+both endpoints. The initial covariance `P0` remains prescribed.
+
+Use `boundary(x0, xf, T, p)` to relate the endpoint means. For periodicity,
+omit both bounds so that `xf - x0 == 0` componentwise.
+
+```julia
+boundary(x0, xf, T, p) = xf - x0
+prob = build_problem(; dim, par, dynamics, costs, T=1.0, boundary)
+```
+
+Use `boundary_min` and `boundary_max` for other limits. Supplying only one
+gives a one-sided inequality. For free time, `T` is the trial duration.
+These rows apply to the mean in Det, SOOC and SOFFC. They do not impose
+periodicity on the covariance or feedback. On CPU, Exa supports coupled
+endpoint rows with `:sweeps` in full KKT and `:blocktridiag` in reduced KKT.
+A single problem can combine these rows with nominal path constraints.
 
 For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
 `P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,

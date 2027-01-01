@@ -68,6 +68,7 @@ include("linalg/blocktridiag_def.jl")
 include("linalg/blocktridiag.jl")
 include("linalg/blocktridiag_factor.jl")
 include("linalg/blocktridiag_solve.jl")
+include("linalg/chain.jl")
 include("linalg/kktorder.jl")
 
 # Structured full KKT solver.

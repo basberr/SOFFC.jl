@@ -26,13 +26,13 @@ function _constraint_rows(name, f, bounds, x, t, p, params; cse, symbolic_simpli
         isempty(bounds) || throw(ArgumentError("Bounds supplied without a $name callback"))
         return ()
     end
-    isempty(bounds) && throw(ArgumentError("Supply bounds for $name"))
-    applicable(f, x, t, p) || throw(ArgumentError("Expected $name(x, t, p)"))
+    applicable(f, x, t, p) || throw(ArgumentError(
+        name === :terminal ? "Expected terminal(xf, T, p)" : "Expected $name(x, t, p)"))
     values = f(x, t, p)
     values isa Real && (values = [values])
-    values isa AbstractVector && all(v -> v isa Real && !(v isa Bool), values) ||
-        throw(ArgumentError("$name must return a real scalar or vector"))
-    length(values) == length(bounds) || throw(DimensionMismatch(
+    values isa AbstractVector && !isempty(values) && all(v -> v isa Real && !(v isa Bool), values) ||
+        throw(ArgumentError("$name must return a real scalar or nonempty vector"))
+    isempty(bounds) || length(values) == length(bounds) || throw(DimensionMismatch(
         "$name returned $(length(values)) rows for $(length(bounds)) bounds"))
 
     return map(collect(values)) do v
@@ -51,10 +51,12 @@ end
 function _compile_constraints(path, terminal, data, x, t, p, params; kwargs...)
     bnd = data.bounds
     rows = _constraint_rows(:path, path, bnd.path_min, x, t, p, params; kwargs...)
-    final = _constraint_rows(:terminal, terminal, bnd.term_min, x, t, p, params; kwargs...)
+    final = _constraint_rows(:terminal, terminal, bnd.terminal_min, x, t, p, params; kwargs...)
     target = _compile_target(data.target, x, t, p, params; kwargs...)
     isempty(rows) && isempty(final) && isnothing(target) && return nothing
-    return (; path=rows, terminal=final, target)
+    constraints = (; path=rows, terminal=final, target)
+    _default_equalities!(bnd, constraints)
+    return constraints
 end
 
 _tighten(data, name) = !iszero(data.par.κ) &&
@@ -140,7 +142,7 @@ function _add_state_constraints!(model, data, fun, params, τ=range(0.0, 1.0; le
     nominal = kind === :det && !isnothing(target) ? target.nominal : nothing
     groups = (
         (:path, rows.path, bnd.path_min, bnd.path_max, 1:N),
-        (:terminal, rows.terminal, bnd.term_min, bnd.term_max, N:N))
+        (:terminal, rows.terminal, bnd.terminal_min, bnd.terminal_max, N:N))
     if !isnothing(nominal)
         groups = (groups..., (:target, nominal.rows, nominal.lo, nominal.hi, N:N))
     end

@@ -20,13 +20,20 @@ function _constraint_rows(name, f, bounds, x, t, p, params; cse, symbolic_simpli
         isempty(bounds) || throw(ArgumentError("Bounds supplied without a $name callback"))
         return ()
     end
-    isempty(bounds) && throw(ArgumentError("Supply bounds for $name"))
-    applicable(f, x, t, p) || throw(ArgumentError("Expected $name(x, t, p)"))
-    values = f(x, t, p)
+    if name === :boundary
+        x0 = Symbolics.variables(:x0, 1:length(x))
+        applicable(f, x0, x, t, p) || throw(ArgumentError("Expected boundary(x0, xf, T, p)"))
+        values = f(x0, x, t, p)
+        x = [x0; x]
+    else
+        applicable(f, x, t, p) || throw(ArgumentError(
+            name === :terminal ? "Expected terminal(xf, T, p)" : "Expected $name(x, t, p)"))
+        values = f(x, t, p)
+    end
     values isa Real && (values = [values])
-    values isa AbstractVector && all(v -> v isa Real && !(v isa Bool), values) ||
-        throw(ArgumentError("$name must return a real scalar or vector"))
-    length(values) == length(bounds) || throw(DimensionMismatch(
+    values isa AbstractVector && !isempty(values) && all(v -> v isa Real && !(v isa Bool), values) ||
+        throw(ArgumentError("$name must return a real scalar or nonempty vector"))
+    isempty(bounds) || length(values) == length(bounds) || throw(DimensionMismatch(
         "$name returned $(length(values)) rows for $(length(bounds)) bounds"))
 
     return map(collect(values)) do v
@@ -36,19 +43,22 @@ function _constraint_rows(name, f, bounds, x, t, p, params; cse, symbolic_simpli
         states = findall(xi -> xi in vars, x)
         value = _build_rgf_scalar(expr, x, t, params; cse)
         # Only the state coordinates used by this row enter its projected variance.
-        gradient = isempty(states) ? nothing :
+        gradient = name === :boundary || isempty(states) ? nothing :
             _build_rgf(Symbolics.gradient(expr, x[states]), x, t, params; cse)
         (; value, gradient, states, uses_time=t in vars, uses_T=p.T in vars)
     end
 end
 
-function _compile_constraints(path, terminal, data, x, t, p, params; kwargs...)
+function _compile_constraints(path, terminal, boundary, data, x, t, p, params; kwargs...)
     bnd = data.bounds
     rows = _constraint_rows(:path, path, bnd.path_min, x, t, p, params; kwargs...)
-    final = _constraint_rows(:terminal, terminal, bnd.term_min, x, t, p, params; kwargs...)
+    final = _constraint_rows(:terminal, terminal, bnd.terminal_min, x, t, p, params; kwargs...)
+    coupled = _constraint_rows(:boundary, boundary, bnd.boundary_min, x, t, p, params; kwargs...)
     target = _compile_target(data.target, x, t, p, params; kwargs...)
-    isempty(rows) && isempty(final) && isnothing(target) && return nothing
-    return (; path=rows, terminal=final, target)
+    isempty(rows) && isempty(final) && isempty(coupled) && isnothing(target) && return nothing
+    constraints = (; path=rows, terminal=final, boundary=coupled, target)
+    _default_equalities!(bnd, constraints)
+    return constraints
 end
 
 _tighten(data, name) = !iszero(data.par.κ) &&
@@ -134,7 +144,8 @@ function _add_state_constraints!(model, data, fun, params, τ; kind=:det)
     nominal = kind === :det && !isnothing(target) ? target.nominal : nothing
     groups = (
         (:path, rows.path, bnd.path_min, bnd.path_max, 1:N),
-        (:terminal, rows.terminal, bnd.term_min, bnd.term_max, N:N))
+        (:terminal, rows.terminal, bnd.terminal_min, bnd.terminal_max, N:N),
+        (:boundary, rows.boundary, bnd.boundary_min, bnd.boundary_max, N:N))
     if !isnothing(nominal)
         groups = (groups..., (:target, nominal.rows, nominal.lo, nominal.hi, N:N))
     end
@@ -143,6 +154,10 @@ function _add_state_constraints!(model, data, fun, params, τ; kind=:det)
         for j in nodes
             state = _fixed_state(bnd, j, N)
             xj = x[:, j]
+            if name === :boundary
+                state = [_fixed_state(bnd, 1, N); state]
+                xj = [x[:, 1]; xj]
+            end
             for (i, row) in enumerate(block)
                 lo, hi = lower[i], upper[i]
                 varies = free && (row.uses_T || (row.uses_time && j != 1))
@@ -218,13 +233,13 @@ function _check_constraint_backend(data, fun, backend, sol_type)
     backend isa JuMPBackend && return
     if backend isa ExaBackend
         # If all groups are chance events, Exa can use its existing outer solver.
-        nominal = any(!isempty(rows[name]) && (sol_type <: DetSolution || !_tighten(data, name))
-                      for name in (:path, :terminal))
-        nominal |= sol_type <: DetSolution && !isnothing(data.target)
-        nominal || return
-        direct = backend.linear_solver in (:auto, :mumps) ||
-                 (backend.method === :full_kkt && backend.linear_solver === :ma97)
-        isnothing(backend.device) && direct && return
+        det = sol_type <: DetSolution
+        path = !isempty(rows.path) && (det || !_tighten(data, :path))
+        endpoint = !isempty(rows.boundary) || (det && !isnothing(data.target)) ||
+                   (!isempty(rows.terminal) && (det || !_tighten(data, :terminal)))
+        path || endpoint || return
+        isnothing(backend.device) || throw(ArgumentError("Nominal state constraints require an Exa CPU solver"))
+        return
     end
-    throw(ArgumentError("Nominal state constraints require JuMP or an Exa CPU direct solver"))
+    throw(ArgumentError("Nominal state constraints require JuMP or an Exa CPU solver"))
 end

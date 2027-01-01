@@ -1,7 +1,7 @@
 # Sparse state rows shared by the two KKT methods and full-KKT chance events.
 
 # One scalar event, evaluated at successive state nodes or only at T.
-# Only initial events that depend on the duration need an NLP row.
+# Coupled endpoint rows gather their two nodes once per evaluation.
 struct _EventBlock
     stages::UnitRange{Int}
     value!::Function
@@ -10,9 +10,26 @@ struct _EventBlock
     cols::Vector{Int}
     hrow::Vector{Int}
     hcol::Vector{Int}
+    inputs::Union{Nothing,Vector{Int}}
 end
 
-function _event_block(e,stages,c,w,par,native,split)
+# Keep fixed coordinates constant even in a partially free initial block.
+function _initial_symbols(e)
+    d = e.prob.data
+    _free_initial(d) || return e.x0c
+    z = _vars(:x0,e.nx)
+    [d.x0_lb[i] == d.x0_ub[i] ? e.x0c[i] : z[i] for i in 1:e.nx]
+end
+
+function _event_block(e,stages,c,w,par,native,split; initial=false)
+    inputs = nothing
+    if initial && _free_initial(e.prob.data)
+        stage = only(stages)
+        # One stage (including its clock) followed by the initial mean.
+        offset = (stage-1)*e.nnode
+        inputs = [offset+1:offset+e.nnode; _initial_columns(e)]
+        w = [w; _vars(:x0,e.nx)]
+    end
     # Restrict the Hessian to variables used by the event.
     used = Set(Symbolics.get_variables(c))
     cols = findall(z -> Symbolics.value(z) in used,w)
@@ -36,7 +53,11 @@ function _event_block(e,stages,c,w,par,native,split)
     cg = isnothing(e.backend) ? :rgf : :eval
     emit(args...) = _compile_expr(_emit_expr(:iip,args...),cg,_eltype(e))
     jac! = native ? emit(df,w,par) : emit(df,w,y,par)
-    _EventBlock(stages,emit(values,w,par),jac!,emit(V,w,y,par),cols,cols[I],cols[J])
+    # Patterns are stage-relative, even when some columns are nonlocal.
+    if !isnothing(inputs)
+        cols = inputs[cols] .- (only(stages)-1)*e.nnode
+    end
+    _EventBlock(stages,emit(values,w,par),jac!,emit(V,w,y,par),cols,cols[I],cols[J],inputs)
 end
 
 @inline function _event_lane!(out,x,y,f,par,width,first_stage,nz,i)
@@ -66,7 +87,11 @@ function _event_eval!(out,x,s,which,y=nothing)
         nz = which === :value! ? (s.lagged ? 2 : 1) : which === :jac! ? length(b.cols) : length(b.hrow)
         vals = view(out,start+1:start+m*nz)
         weights = isnothing(y) ? nothing : view(y,row+1:row+m)
-        if isnothing(s.backend)
+        if !isnothing(b.inputs)
+            v = view(x,b.inputs)
+            p = _at(s.par[],only(b.stages))
+            isnothing(weights) ? f(vals,v,p) : f(vals,v,weights,p)
+        elseif isnothing(s.backend)
             for i in 1:m
                 _event_lane!(vals,x,weights,f,s.par[],s.width,first(b.stages),nz,i)
             end
@@ -94,7 +119,7 @@ end
 
 # Both methods store x at the right endpoint of each interval. Reduced
 # midpoint sampling is only used for the dynamics and moment integrals.
-function _add_state_constraints(core, v, e, rows)
+function _add_state_constraints(core, v, e, rows, events)
     d = e.prob.data
     T = _eltype(e)
     w, par = _vars(:w,e.nnode), _vars(:par,length(e.par[]))
@@ -106,13 +131,16 @@ function _add_state_constraints(core, v, e, rows)
         t *= tf
         p[findfirst(==(:T),keys(d.params))] = tf
     end
+    x0 = _initial_symbols(e)
     blocks = _EventBlock[]
     jrow,jcol,hrow,hcol = Int[],Int[],Int[],Int[]
     lower,upper = T[],T[]
 
     function add!(expr, stages, row; initial=false)
         isempty(stages) && return
-        if isdisjoint(Symbolics.get_variables(expr), w)
+        variables = Symbolics.get_variables(expr)
+        coupled = initial || row.name === :boundary
+        if isdisjoint(variables,w) && !(coupled && !isdisjoint(variables,x0))
             # Fixed rows do not belong in the KKT system. A new solve
             # rechecks them with the current parameters and boundary data.
             value = _compile_expr(_emit_expr(:scalar,expr,par),:rgf,T)
@@ -124,9 +152,14 @@ function _add_state_constraints(core, v, e, rows)
             end
             return
         end
-        b = _event_block(e,stages,expr,w,par,true,nothing)
+        b = _event_block(e,stages,expr,w,par,true,nothing; initial=coupled)
         push!(blocks,b)
         for i in stages
+            # Register only rows that actually reach the NLP, in the same
+            # order as the Jacobian. Fixed rows above have no multiplier.
+            stage = row.name === :boundary ? 0 : i
+            push!(events.rows,stage)
+            row.lo == row.hi || push!(events.slacks,stage)
             push!(lower,row.lo)
             push!(upper,row.hi)
             offset = (i-1)*e.nnode
@@ -139,9 +172,10 @@ function _add_state_constraints(core, v, e, rows)
     terminal = findall(d.xf_lb .== d.xf_ub)
     fixed = findall(d.x_lb .== d.x_ub)
     for row in rows
-        expr = Symbolics.Num(row.value(x,t,p))
+        state = row.name === :boundary ? [x0; x] : x
+        expr = Symbolics.Num(row.value(state,t,p))
         if row.name === :path
-            initial = Symbolics.substitute(expr,Dict([x;par[2]] .=> [e.x0c;0.]))
+            initial = Symbolics.substitute(expr,Dict([x;par[2]] .=> [x0;0.]))
             # The first stage carries the first copy of a free horizon.
             add!(initial,1:1,row; initial=true)
         end

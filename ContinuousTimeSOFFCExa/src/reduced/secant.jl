@@ -108,6 +108,25 @@ function base_solve!(base,x)
     end
 end
 
+function solve_updates!(B::ChainSolver,Z,U)
+    if B.use_fallback || size(Z,2) == 1
+        for z in eachcol(Z)
+            MN.solve_linear_system!(B,z)
+        end
+        return
+    end
+    CT.solve_chain!(B,Z)
+    n = size(U,1)
+    for (j,z) in enumerate(eachcol(Z))
+        copyto!(B.rhs_buf,view(U,:,j))
+        fill!(view(B.rhs_buf,n+1:length(z)),0.)
+        # Keep the scalar refinement and sparse retry for difficult columns.
+        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > max(1e-9,32eps(eltype(B.csc)))
+            MN.solve_linear_system!(B,copyto!(z,B.rhs_buf))
+        end
+    end
+end
+
 function solve_updates!(base,Z,U)
     for z in eachcol(Z)
         base_solve!(base,z)
@@ -242,14 +261,11 @@ function solver_model(a;_state_constraints=nothing,backend=nothing,memory=6,max_
     hessian === :exact && (memory = 0)
     n = length(a.meta.x0)
     if !isnothing(_state_constraints)
-        isnothing(backend) && linear_solver in (:auto,:mumps) ||
-            throw(ArgumentError("Reduced nominal state rows require CPU :mumps"))
-        linear_solver = :mumps
+        isnothing(backend) || throw(ArgumentError("Nominal state constraints require a CPU solver"))
     end
     block_compatible = n == a.e.nvar
     !block_compatible && linear_solver === :blocktridiag && throw(ArgumentError(
         ":blocktridiag does not support explicit feedback gains"))
-    layout = isnothing(backend) && block_compatible && linear_solver !== :mumps ? CT.sweep_layout(a.e) : nothing
     e = a.e
     solver = Ref{Solver}()
     function objective(a)
@@ -275,12 +291,18 @@ function solver_model(a;_state_constraints=nothing,backend=nothing,memory=6,max_
         reset_next!
     end
     reset_sr1! = iszero(memory) ? nothing : () -> solver[].reset_sr1!()
-    m = model(e,merge(callbacks,handles),a.meta,_state_constraints)
+    stages = CT.StateStages()
+    m = model(e,merge(callbacks,handles),a.meta,_state_constraints,stages)
     # MadNLP adds one primal slack per inequality. The objective updates
     # act only on the original variables, but inertia counts all primals.
-    ns = isnothing(_state_constraints) ? 0 : count(m.meta.lcon .!= m.meta.ucon)
+    ns = length(stages.slacks)
+    layout = isnothing(backend) && block_compatible && linear_solver !== :mumps ?
+        CT.sweep_layout(e, stages) : nothing
+    # Allocate the chain's batched right-hand sides for all SR1 columns.
+    general_chain = !local_midpoint(e) || CT._has_interior(stages,e.M) ||
+                    (CT._free_initial(e.prob.data) && isempty(stages.rows))
     options = (;linear_solver=Solver,kkt_backend=backend,sweep_layout=layout,reduced_nvar=n,reduced_slacks=ns,
-        general_chain=!local_midpoint(e),sr1_memory=memory,
+        general_chain,sr1_memory=memory,
         intermediate_callback=RoundoffFilter.Guard(reset_sr1!),
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
         tol=default_tol(T),acceptable_tol=T === Float32 ? 1e-3 : 1e-10,

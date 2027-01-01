@@ -29,7 +29,8 @@ function stage_block(e,i,cols)
             push!(entries,(j,ix[c],1.),(j,id[c],-e.dtau/2))
         else
             push!(entries,(j,ix[c],0.5))
-            i > 1 && push!(entries,(j,ix[c]-e.nnode,0.5))
+            left = left_column(e,i,c)
+            left == 0 || push!(entries,(j,left,0.5))
         end
     end
     # Constant coefficients leave an empty block with no variable indices.

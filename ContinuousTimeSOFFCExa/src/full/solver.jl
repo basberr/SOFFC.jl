@@ -20,6 +20,9 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         throw(ArgumentError("linear_solver=:sweeps requires a CPU backend. " *
             "Omit backend for sweeps or use linear_solver=:auto on the GPU."))
     end
+    if _free_initial(prob.data)
+        structural_restoration = false
+    end
     auto_sweeps = T === Float64 && linear_solver === :auto && e.hasP && cpu && standard_layout && !nlp_scaling
     if linear_solver === :auto
         linear_solver = auto_sweeps ? :sweeps : _is_metal(e.model_backend) ? :sds :
@@ -69,10 +72,12 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     # domain (an unconverged solution's gains) is built with its gains shrunk instead,
     # the recursion's own ladder (_START_SCALES), rather than refused
     model = nothing
+    stages = nothing
     scales = gmode === :recursion && gain !== nothing ? _START_SCALES : (1.0,)
     for (i, a) in enumerate(scales)
         try
-            model = Base.invokelatest(build_model, e; _chance, _state_constraints, x_guess=xg, u_guess=ug, tf_guess=tf,
+            stages = StateStages()
+            model = Base.invokelatest(build_model, e; _chance, _state_constraints, _stages=stages, x_guess=xg, u_guess=ug, tf_guess=tf,
                 P_guess=pg, S_guess=sg, Σ_guess=Σg,
                 L_guess=gain === nothing ? nothing : a .* gain)
             break
@@ -199,9 +204,10 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
     end
     ls === StructuralMa97 && (opts[:ma97_pairing] = pairing)
     use_kkt_ordering && (opts[:kkt_ordering] = StructuralOrdering(pairing))
-    ls === BlockTridiagSolver && (opts[:sweep_layout] = sweep_layout(e))
+    if ls === BlockTridiagSolver || ls === SweepSolver
+        opts[:sweep_layout] = sweep_layout(e, stages)
+    end
     if ls === SweepSolver
-        opts[:sweep_layout] = sweep_layout(e)
         # With coupled first-order noise, even a small adjoint residual can
         # lead the next step outside the feasible covariance domain.
         # An explicit least-squares limit requests MadNLP's initialization.
@@ -212,7 +218,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         end
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
         # one (an unexpected layout) the fallback orders the KKT itself
-        opts[:sweep_pairing] = _try_kkt_pairing(e, opts[:sweep_layout])
+        isnothing(_state_constraints) && (opts[:sweep_pairing] = _try_kkt_pairing(e, opts[:sweep_layout]))
         # Leave margin for MadNLP's refinement check on the full KKT system.
         rtol_cap = T === Float64 ? _SWEEP_RTOL : 1e-5
         opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), rtol_cap)

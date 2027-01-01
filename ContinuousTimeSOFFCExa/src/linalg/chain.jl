@@ -1,4 +1,4 @@
-# Factor and solve the reduced KKT system as a chain of coupled time stages.
+# Factor and solve a KKT system with variable block sizes as a chain of coupled time stages.
 
 # Endpoint averaging couples both primal and dual rows to the previous
 # node. Store the chain in reverse time so the lower link E_i has
@@ -16,7 +16,7 @@ struct ChainStage{T}
     tmp::Matrix{T}
 end
 
-mutable struct ChainSolver{T} <: CT.AbstractBlockTridiagSolver{T}
+mutable struct ChainSolver{T} <: AbstractBlockTridiagSolver{T}
     csc::SparseMatrixCSC{T,Int32}
     stages::Vector{ChainStage{T}}
     work::Vector{T}
@@ -32,15 +32,39 @@ mutable struct ChainSolver{T} <: CT.AbstractBlockTridiagSolver{T}
     nfallback::Int
 end
 
-function ChainSolver(A,L,nrhs=1)
+# The sweep preconditioner removes the moment variables and rows. Its
+# remaining indices still refer to the original KKT order through original.
+function ChainSolver(A,L,nrhs=1; original=1:L.n)
     T = eltype(A)
-    n,M = L.n,L.M
-    size(A) == (n,n) && n == L.nvar+M*L.nrow && L.nvar-M*L.nnode in (0,1) ||
-        throw(ArgumentError("unexpected reduced KKT dimensions"))
-    indices = [vcat((i-1)*L.nnode .+ (1:L.nnode),
-                    L.nvar+(i-1)*L.nrow .+ (1:L.nrow)) for i in 1:M]
-    # The extra clock tf_0 appears only in the first clock equality.
-    L.nvar > M*L.nnode && push!(indices[1],L.nvar)
+    n,M = length(original),L.M
+    size(A) == (n,n) || throw(DimensionMismatch("unexpected chain dimensions"))
+    events = hasproperty(L,:events) ? L.events : StateStages()
+    nv = L.nvar - length(events.slacks)
+    nr = L.n - length(events.rows)
+    indices = [Int[] for _ in 1:M]
+    for (j,k) in enumerate(original)
+        stage = if k <= M*L.nnode
+            cld(k,L.nnode)
+        elseif k <= nv
+            k in L.vT ? M : 1  # terminal weight, or initial clock and mean
+        elseif k <= L.nvar
+            events.slacks[k-nv]
+        elseif k <= nr
+            min(M,cld(k-L.nvar,L.nrow))
+        else
+            events.rows[k-nr]
+        end
+        push!(indices[max(1,stage)],j)
+    end
+    if 0 in events.rows
+        # Fold the chain into (1,M), (2,M-1), ... so the mixed endpoint
+        # Hessian and boundary multipliers are local to the first pair.
+        for i in 1:fld(M,2)
+            append!(indices[i], indices[M+1-i])
+        end
+        resize!(indices,cld(M,2))
+        M = length(indices)
+    end
     reverse!(indices)
     stage, pos = zeros(Int,n), zeros(Int,n)
     for i in 1:M, (j,k) in enumerate(indices[i])
@@ -70,13 +94,13 @@ function ChainSolver(A,L,nrhs=1)
                    zeros(T,d,m),zeros(T,d,m),zeros(T,d,nrhs),zeros(T,m,nrhs))
     end
     m = maximum(s->length(s.cols),stages)
-    ChainSolver(A,stages,zeros(T,CT._sytrf_lwork(T,maximum(length,indices))),zeros(T,m,m),
+    ChainSolver(A,stages,zeros(T,_sytrf_lwork(T,maximum(length,indices))),zeros(T,m,m),
                 zeros(T,n),zeros(T,n),zeros(T,n),0,0,0,false,nothing,0)
 end
 
-MN.introduce(::ChainSolver) = "Block-tridiagonal midpoint solver"
+MadNLP.introduce(::ChainSolver) = "Block-tridiagonal stage solver"
 
-function MN.factorize!(B::ChainSolver)
+function MadNLP.factorize!(B::ChainSolver)
     B.use_fallback = false
     B.in_pos = B.in_zero = B.in_neg = 0
     values = nonzeros(B.csc)
@@ -94,9 +118,9 @@ function MN.factorize!(B::ChainSolver)
     # every SR1 column and every iterative refinement solve.
     for i in reverse(eachindex(B.stages))
         s = B.stages[i]
-        CT._sytrf!(s.D,s.piv,B.work) == 0 || return CT._activate_fallback!(B)
-        p,z,q = CT._bk_inertia(s.D,s.piv)
-        z == 0 || return CT._activate_fallback!(B)
+        _sytrf!(s.D,s.piv,B.work) == 0 || return _activate_fallback!(B)
+        p,z,q = _bk_inertia(s.D,s.piv)
+        z == 0 || return _activate_fallback!(B)
         B.in_pos += p
         B.in_neg += q
         isempty(s.cols) && continue
@@ -146,37 +170,18 @@ function solve_chain!(B::ChainSolver,x)
     x
 end
 
-function solve_updates!(B::ChainSolver,Z,U)
-    if B.use_fallback || size(Z,2) == 1
-        for z in eachcol(Z)
-            MN.solve_linear_system!(B,z)
-        end
-        return
-    end
-    solve_chain!(B,Z)
-    n = size(U,1)
-    for (j,z) in enumerate(eachcol(Z))
-        copyto!(B.rhs_buf,view(U,:,j))
-        fill!(view(B.rhs_buf,n+1:length(z)),0.)
-        # Keep the scalar refinement and sparse retry for difficult columns.
-        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > max(1e-9,32eps(eltype(B.csc)))
-            MN.solve_linear_system!(B,copyto!(z,B.rhs_buf))
-        end
-    end
-end
-
-function MN.solve_linear_system!(B::ChainSolver{T},x::AbstractVector{T}) where T
-    B.use_fallback && return CT._solve_fallback!(B,x)
+function MadNLP.solve_linear_system!(B::ChainSolver{T},x::AbstractVector{T}) where T
+    B.use_fallback && return _solve_fallback!(B,x)
     copyto!(B.rhs_buf,x)
     solve_chain!(B,x)
     # Large bound diagonals can amplify cancellation in the Schur updates.
     # Refine with the same factors before retrying with the sparse solver.
     for attempt in 1:3
-        err = CT._sym_csc_berr(B.csc,x,B.rhs_buf,B.res_buf,B.abs_buf)
+        err = _sym_csc_berr(B.csc,x,B.rhs_buf,B.res_buf,B.abs_buf)
         err <= max(1e-9,32eps(eltype(B.csc))) && return x
         (attempt == 3 || !isfinite(err)) && break
         x .+= solve_chain!(B,B.res_buf)
     end
-    CT._activate_fallback!(B)
-    CT._solve_fallback!(B,copyto!(x,B.rhs_buf))
+    _activate_fallback!(B)
+    _solve_fallback!(B,copyto!(x,B.rhs_buf))
 end

@@ -74,6 +74,7 @@ function oracle(e)
         O.scatter!(out)
     end
     function sync!()
+        CT._free_initial(e.prob.data) && return
         if local_midpoint(e)
             d[1:e.nx] .= .-e.x0c
         else
@@ -88,8 +89,9 @@ end
 # Sparse Hessian coordinates follow the same column order as pack_curvature!.
 function append_triangle!(O,ids)
     for j in eachindex(ids), i in j:lastindex(ids)
-        push!(O.I,ids[i])
-        push!(O.J,ids[j])
+        # A free initial mean is stored after its clock.
+        push!(O.I,max(ids[i],ids[j]))
+        push!(O.J,min(ids[i],ids[j]))
     end
     O
 end

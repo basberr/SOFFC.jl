@@ -29,7 +29,7 @@
         v = a.meta.x0 + .08randn(rng,length(a.meta.x0))
         ordinary = a.cb.obj(v)
         b = mid.chance_oracle(a,p;chance_path=(x,t)->[x[1]^2+x[1]*x[2]+.1sin(t)-.02,x[2]-.01],
-            chance_terminal=(x,t)->x[2]^2-.01,path_probability=[.95,.99],penalty=2.,lagged)
+            chance_terminal=(xf,T)->xf[2]^2-.01,path_probability=[.95,.99],penalty=2.,lagged)
         if lagged
             b.w.chance.anchor .= .2
             b.w.chance.λ .= .3
@@ -54,7 +54,7 @@ end
                      mass_matrix=M_plant,formulation=:covariance)
     # Both state components and the off-diagonal covariance affect the margin.
     path(x,t) = [sin(x[1])+x[1]*x[2]+t-1.1,x[2]-5.]
-    opts = (;chance_path=path,chance_terminal=(x,t)->x[1]^2+x[2]-.1,
+    opts = (;chance_path=path,chance_terminal=(xf,T)->xf[1]^2+xf[2]-.1,
             path_probability=[.95,.99],terminal_probability=.9,variance_floor=1e-12,penalty=3.)
     for (native,lagged) in ((true,false),(false,false),(false,true))
         e = Engine(p)

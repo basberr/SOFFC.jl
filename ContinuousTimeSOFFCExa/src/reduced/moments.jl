@@ -310,7 +310,8 @@ function refresh_stage!(z,e,v,i)
     n,m = e.nx,e.nu
     if !local_midpoint(e)
         for j in 1:n
-            left = i == 1 ? e.x0c[j] : v[ix[j]-e.nnode]
+            col = left_column(e,i,j)
+            left = col == 0 ? e.x0c[j] : v[col]
             z[j] = (left+v[ix[j]])/2
         end
     else

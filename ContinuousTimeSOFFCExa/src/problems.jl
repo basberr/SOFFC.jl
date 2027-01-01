@@ -22,7 +22,9 @@ struct ProblemData
     T::Float64
     Tmin::Float64
     Tmax::Float64
-    x0::Vector{Float64}
+    x0::Vector{Float64}           # fixed value or a feasible starting mean
+    x0_lb::Vector{Float64}        # empty for a completely fixed initial state
+    x0_ub::Vector{Float64}
     P0::Matrix{Float64}
     # Terminal second-order weight: empty = derived from `phi`, a matrix = that
     # constant, a function of x = follows the endpoint (makes S_N a variable).
@@ -50,38 +52,25 @@ function _psd_box(nx::Int)
     (lb, fill(Inf, _np(nx)))
 end
 
-"""
-    _terminal_box(xf, xf_lb, xf_ub, x_lb, x_ub, nx) -> (lb, ub)
-
-The terminal box from `xf` (NaN = free) or `xf_lb`/`xf_ub`, intersected with the
-path box so a contradiction is reported here and not as an infeasible solve.
-"""
-function _terminal_box(xf, xf_lb, xf_ub, x_lb, x_ub, nx::Int)
-    (xf !== nothing && (xf_lb !== nothing || xf_ub !== nothing)) && error(
-        "pass either `xf` or `xf_lb`/`xf_ub`, not both: `xf` is the shorthand for " *
-        "`xf_lb = xf_ub = xf` with NaN meaning free.")
-    vec_of(v, name) = (w = collect(float.(v));
-        length(w) == nx || error("$name has length $(length(w)), expected nx = $nx"); w)
-    lo = fill(-Inf, nx)
-    hi = fill(Inf, nx)
-    if xf !== nothing
-        v = vec_of(xf, "xf")
-        for i in 1:nx
-            isnan(v[i]) || (lo[i] = hi[i] = v[i])
-        end
-    else
-        xf_lb === nothing || (lo .= replace(vec_of(xf_lb, "xf_lb"), NaN => -Inf))
-        xf_ub === nothing || (hi .= replace(vec_of(xf_ub, "xf_ub"), NaN => Inf))
+# Intersect each endpoint with the path box. NaN leaves a coordinate free.
+function _endpoint_box(name, value, lower, upper, x_lb, x_ub, nx)
+    if value !== nothing
+        isnothing(lower) && isnothing(upper) ||
+            error("Specify either $name or $(name)_lb and $(name)_ub")
+        lower = upper = value
     end
-    lb, ub = collect(float.(x_lb)), collect(float.(x_ub))
-    out_lb, out_ub = max.(lb, lo), min.(ub, hi)
+    function endpoint(v, fallback, key)
+        isnothing(v) && return fill(fallback, nx)
+        length(v) == nx || error("$key has length $(length(v)), expected nx = $nx")
+        return replace(collect(float.(v)), NaN => fallback)
+    end
+    lo = max.(x_lb, endpoint(lower, -Inf, "$(name)_lb"))
+    hi = min.(x_ub, endpoint(upper, Inf, "$(name)_ub"))
     for i in 1:nx
-        out_lb[i] <= out_ub[i] || error(
-            "the terminal box for state $i is empty: [$(lo[i]), $(hi[i])] against a " *
-            "path box of [$(lb[i]), $(ub[i])].  A terminal condition is intersected " *
-            "with the path bounds, so it has to lie inside them.")
+        lo[i] <= hi[i] && lo[i] < Inf && hi[i] > -Inf ||
+            error("Empty $name box at state $i after applying the path bounds")
     end
-    (out_lb, out_ub)
+    return lo, hi
 end
 
 function _check_initial_state_box(x0, x_lb, x_ub)
@@ -92,13 +81,29 @@ function _check_initial_state_box(x0, x_lb, x_ub)
     return nothing
 end
 
-function ProblemData(; problem_name="problem", nx, nu, nw, ny=0, N, T, Tmin=T, Tmax=T, x0, P0, Qf=zeros(0, 0),
-    params=nothing,
+function _initial_box(x0, lower, upper, guess, x_lb, x_ub, nx)
+    if !isnothing(x0) && isnothing(lower) && isnothing(upper) && !any(isnan, x0)
+        length(x0) == nx || error("x0 has length $(length(x0)), expected $nx")
+        _check_initial_state_box(x0, x_lb, x_ub)
+        return x0, Float64[], Float64[]
+    end
+    lo, hi = _endpoint_box(:x0, x0, lower, upper, x_lb, x_ub, nx)
+    # A completely fixed box uses the original constant initial condition.
+    lo == hi && return lo, Float64[], Float64[]
+    start = isnothing(guess) ? zeros(nx) : collect(float.(guess))
+    length(start) == nx || throw(DimensionMismatch("invalid x0_guess length"))
+    all(isfinite, start) || throw(ArgumentError("x0_guess must be finite"))
+    return clamp.(start, lo, hi), lo, hi
+end
+
+function ProblemData(; problem_name="problem", nx, nu, nw, ny=0, N, T, Tmin=T, Tmax=T,
+    x0=nothing, x0_lb=nothing, x0_ub=nothing, x0_guess=nothing,
+    P0, Qf=zeros(0, 0), params=nothing,
     x_lb=fill(-Inf, nx), x_ub=fill(Inf, nx),
     xf=nothing, xf_lb=nothing, xf_ub=nothing,
     u_lb=fill(-Inf, nu), u_ub=fill(Inf, nu))
     # Sizes are checked here: the kernels read these arrays under @inbounds.
-    for (nm, v, n) in ((:x0, x0, nx), (:x_lb, x_lb, nx), (:x_ub, x_ub, nx),
+    for (nm, v, n) in ((:x_lb, x_lb, nx), (:x_ub, x_ub, nx),
         (:u_lb, u_lb, nu), (:u_ub, u_ub, nu))
         length(v) == n || error("$nm has length $(length(v)), expected $n")
     end
@@ -118,12 +123,14 @@ function ProblemData(; problem_name="problem", nx, nu, nw, ny=0, N, T, Tmin=T, T
     Tmax > Tmin && pars !== nothing && haskey(pars, :tf) && error(
         "`tf` is a reserved parameter name with a free horizon: the maps receive the " *
         "horizon variable as `p.tf`.  Rename your parameter.")
-    xflb, xfub = _terminal_box(xf, xf_lb, xf_ub, x_lb, x_ub, nx)
-    _check_initial_state_box(x0, x_lb, x_ub)
-    ProblemData(String(problem_name), nx, nu, nw, ny, N, float(T), float(Tmin), float(Tmax), x0, P0,
+    xflb, xfub = _endpoint_box(:xf, xf, xf_lb, xf_ub, x_lb, x_ub, nx)
+    x0, lo, hi = _initial_box(x0, x0_lb, x0_ub, x0_guess, x_lb, x_ub, nx)
+    ProblemData(String(problem_name), nx, nu, nw, ny, N, float(T), float(Tmin), float(Tmax), x0, lo, hi, P0,
         Qf isa Function ? Qf : Matrix{Float64}(Qf), pars,
         x_lb, x_ub, xflb, xfub, u_lb, u_ub)
 end
+
+_free_initial(d::ProblemData) = !isempty(d.x0_lb)
 
 "Number of declared scalar parameters; 0 when none were declared."
 _npar(d::ProblemData) = d.params === nothing ? 0 : length(d.params)

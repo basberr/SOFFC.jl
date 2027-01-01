@@ -51,26 +51,15 @@ function _exa_data(data::ProblemData, problem_name; x0_fill=nothing)
     (; dim, bounds, par) = data
     (; nx, nu, nw, ny, N) = dim
     (; x0_min, x0_max, P0, xf_min, xf_max) = bounds
-    free = isnan.(x0_min) .& isnan.(x0_max)
-    if any(free)
-        x0_fill === nothing &&
-            error("ExaBackend needs a fixed initial state: x0 has free (NaN) components $(findall(free)) and no guess to pin them to.")
-        @warn "ExaBackend fixes the initial state: the free (NaN) components $(findall(free)) of x0 " *
-              "are pinned to the initial guess at t = 0, $(round.(x0_fill[1:nx][free]; sigdigits=6))." maxlog = 1
-        x0_min = ifelse.(free, x0_fill[1:nx], x0_min)
-        x0_max = ifelse.(free, x0_fill[1:nx], x0_max)   # keep non-free entries: a box still errors below
-    end
-    (x0_min == x0_max && all(isfinite, x0_min)) ||
-        error("ExaBackend needs a fixed initial state (x0_min == x0_max, finite, or NaN = free, pinned to the guess); got a box.")
     free_time(data) && hasproperty(par, :tf) &&
         error("ExaBackend with a free horizon passes it to the maps as `tf`: rename the parameter `tf` of data.par.")
 
-    x0 = x0_min
     pnames = Tuple(propertynames(par))
     params = isempty(pnames) ? nothing : NamedTuple{pnames}(Tuple(float.(get_par_array(par))))
 
     return CTE.ProblemData(; problem_name=isempty(problem_name) ? "ctsoffc" : problem_name,
-        nx, nu, nw, ny, N, T=data.T, Tmin=data.T_min, Tmax=data.T_max, x0, P0, params,
+        nx, nu, nw, ny, N, T=data.T, Tmin=data.T_min, Tmax=data.T_max, P0, params,
+        x0_lb=x0_min, x0_ub=x0_max, x0_guess=x0_fill,
         x_lb=copy(bounds.x_min), x_ub=copy(bounds.x_max),
         xf_lb=copy(xf_min), xf_ub=copy(xf_max),
         u_lb=copy(bounds.u_min), u_ub=copy(bounds.u_max))

@@ -159,7 +159,7 @@ end
 build_funcs(dynamics, costs, data::ProblemData; kwargs...) = build_funcs(dynamics, costs, nothing, data; kwargs...)
 
 function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
-    path=nothing, terminal=nothing,
+    path=nothing, terminal=nothing, boundary=nothing,
     symbolic_simplify::Bool=false,
     cse::Bool=true) where {TD<:Function,TC<:Function,TO<:Union{Function,Nothing}}
 
@@ -173,7 +173,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
 
     dynamics_expr, costs_expr, outputs_expr, uses_mean =
         _build_model_expressions(dim, dynamics, costs, outputs, x, u, t, par_sym, x̄)
-    constraints = _compile_constraints(path, terminal, data, x, t, par_sym, par_array;
+    constraints = _compile_constraints(path, terminal, boundary, data, x, t, par_sym, par_array;
         cse, symbolic_simplify)
     has_outputs = outputs !== nothing
 
@@ -331,7 +331,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
         has_mass, uses_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
         constraints,
-        (; dynamics, costs, outputs, path, terminal, has_cost_mean))
+        (; dynamics, costs, outputs, path, terminal, boundary, has_cost_mean))
 end
 
 # Symbolics' dense inverse expands minors even for a diagonal weight. Keep

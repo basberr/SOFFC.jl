@@ -221,6 +221,8 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
     # none at t = M unless there is a tail, the tf row one at every stage.
     nzs = (M - 1) * (nx + (hasP ? np : 0) + (hasW ? np : 0)) +
           (tl === nothing ? 0 : np) + (cd.ntf > 0 ? M : 0)
+    ninitial = length(d.x0_lb)
+    nzs += ninitial
     otail = tl === nothing ? 0 : M * cd.nnode
     rtail = tl === nothing ? 0 : M * nrow
     ntv = tl === nothing ? 0 : tl.nv
@@ -252,13 +254,19 @@ function Engine(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt, g
     onnzh = (M - 1) * length(ob.l_hrow) + length(ob.phi_hrow)
     Engine{T,typeof(prob),typeof(cd),typeof(backend),typeof(x0d),typeof(olr),typeof(par)}(
         prob, cd, backend, M, nx, nu, np, cd.nnode, cd.nflow, cd.nPS, nrow,
-        M * cd.nnode + ntv + nclk, M * nrow + ntr, T(_kernel_step(d)), hasP, hasW,
+        M * cd.nnode + ntv + nclk + ninitial, M * nrow + ntr, T(_kernel_step(d)), hasP, hasW,
         nzs, length(cd.jrow), nzs + M * length(cd.jrow) + ntj,
         M * length(cd.hrow) + nth, otail, rtail, oclk, Ref{Any}(nothing),
         x0d, p0d, sTd, par, x0c, p0c, sTc, model_backend,
         _to_backend(backend, zeros(T, M)), _to_backend(backend, zeros(T, onnzh)),
         olr, olc, opr, opc)
 end
+
+# The optional first node follows the tail and initial clock. Its fixed
+# components have equal bounds, so every node uses the same state ordering.
+_initial_columns(e::Engine) = e.nvar-e.nx+1:e.nvar
+_initial_mean(e::Engine, v, fixed=e.x0c) =
+    _free_initial(e.prob.data) ? view(v, _initial_columns(e)) : fixed
 
 """
     _check_mass_pd(prob)

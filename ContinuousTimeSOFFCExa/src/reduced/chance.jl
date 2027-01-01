@@ -30,7 +30,7 @@ function chance_rows(p,grid,path,terminal,path_probability,terminal_probability,
         # Hessian entries, even for a large state vector.
         dc = free ? [a;Sy.derivative(c,tf)] : a
         I,J,H = findnz(Sy.sparsejacobian(a,vars))
-        moving = first(nodes)==1 && CT._initial_clock(c,a,τ,tf)
+        moving = first(nodes)==1 && CT._initial_event(d,c,a,x,τ,tf)
         f! = kernel(CT._emit_expr(:iip,[c;dc;H],z),T)
         for i in nodes
             push!(rows,ChanceRow(i,grid.edge[i],i==1 && moving,κ,f!,I,J,zeros(T,1+length(dc)+length(H))))
@@ -47,13 +47,18 @@ function chance_workspace(a,p;chance_path=nothing,chance_terminal=nothing,
     rows = chance_rows(p,r.grid,chance_path,chance_terminal,path_probability,terminal_probability,T)
     m,n = length(rows),a.e.nx
     state = CT._chance_state(m,variance_floor,penalty,lagged,region)
-    stages = lagged && !isnothing(chance_path) ? (1:a.e.M) :
-             lagged || !isnothing(region) ? (a.e.M:a.e.M) : (1:0)
     # Each free-time event uses its own stage clock, including the final map.
     free = a.e.oclk != 0
     z = copy(r.terminal)
     free && push!(z,p.data.T)
     indices = [free ? [first(ranges(a.e,i));clock(a.e,i)] : first(ranges(a.e,i)) for i in 1:a.e.M]
+    if CT._free_initial(p.data)
+        first_node = CT._initial_columns(a.e)
+        pushfirst!(indices,free ? [first_node;clock(a.e,1)] : first_node)
+    end
+    last = length(indices)
+    stages = lagged && !isnothing(chance_path) ? (1:last) :
+             lagged || !isnothing(region) ? (last:last) : (1:0)
     ids = findall(row -> row.node != 1 || row.moving_initial, rows)
     (;state...,rows,ids,stages,indices,z,Va=zeros(T,n),
       curvature=[zeros(T,n+free,n+free) for _ in stages],
@@ -70,7 +75,7 @@ function chance_geometry!(w,e,v)
     for id in s.ids
         row = s.rows[id]
         i = row.node-1
-        x = i==0 ? e.x0c : view(v,first(ranges(e,i)))
+        x = i==0 ? CT._initial_mean(e,v) : view(v,first(ranges(e,i)))
         copyto!(s.z,1,x,1,n)
         s.z[n+1] = i*e.dtau
         e.oclk == 0 || (s.z[end] = v[clock(e,max(1,i))])
@@ -143,12 +148,13 @@ function add_mean_gradient!(out,e,s,P,Σ)
         row = s.rows[i]
         μ = s.μ[i]
         μ == 0 && (!s.lagged || s.λ[i] == 0) && continue
-        b = max(1,row.node-1)
+        fixed_start = !CT._free_initial(e.prob.data)
+        b = max(1,row.node-fixed_start)
         g = view(out,s.indices[b])
         k = length(g)
         dc = view(row.data,2:k+1)
         a = view(dc,1:n)
-        if row.moving_initial
+        if row.moving_initial && fixed_start
             # x₀ is fixed. Only the duration can change this event.
             g[end] += μ*dc[end]
             s.lagged && μ > 0 && (s.curvature[1][end,end] += s.ρ[]*dc[end]^2)
@@ -166,7 +172,7 @@ function add_mean_gradient!(out,e,s,P,Σ)
         weight = s.lagged ? s.λ[i]*row.κ^2/s.anchor[i] : μ*row.κ/σ
         for j in eachindex(row.hrow)
             col = row.hcol[j]
-            row.moving_initial && col <= n && continue
+            row.moving_initial && fixed_start && col <= n && continue
             g[col] += weight*row.data[k+1+j]*s.Va[row.hrow[j]]
         end
     end
@@ -257,7 +263,7 @@ function priced_forward!(a,w,v,Hu)
     Inf
 end
 
-# Only events depending on the duration can change at the initial node.
+# Check events that cannot change with the initial mean or the duration.
 function check_initial_chance(a,tol,probability)
     r,s = a.w.r,a.w.chance
     n = a.e.nx

@@ -403,7 +403,7 @@ function _unflatten(e::Engine, sol::AbstractVector)
     hasS = e.hasW && !_covariance(e.prob)
     S = Matrix{Float64}(undef, hasS ? np : 0, hasS ? N : 0)
     @inbounds begin
-        X[:, 1] .= e.x0c
+        X[:, 1] .= _initial_mean(e, v)
         for t in 1:M, k in 1:nx
             X[k, t+1] = v[(t-1)*nnode+c.ox+k]
         end

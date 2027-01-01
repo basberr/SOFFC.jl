@@ -125,7 +125,13 @@ function _initial_values(e::Engine; midpoint=false, x_guess=nothing, u_guess=not
     lv = fill(-Inf, e.nvar)
     uv = fill(Inf, e.nvar)
     sv = zeros(e.nvar)
-    left = e.x0c
+    if _free_initial(d)
+        ids = _initial_columns(e)
+        lv[ids], uv[ids] = d.x0_lb, d.x0_ub
+        start = isnothing(x_guess) ? e.x0c : view(x_guess, :, 1)
+        sv[ids] .= clamp.(start, d.x0_lb, d.x0_ub)
+    end
+    left = _initial_mean(e, sv)
     tf = _initial_time(d, tf_guess)
     p = _with_tf(d, params(e), tf)
     for t in 1:M

@@ -267,7 +267,8 @@ function scatter_gradient!(out,e,gs)
         for j in 1:n
             if !local_midpoint(e)
                 out[ix[j]] += g[j]/2
-                i > 1 && (out[ix[j]-e.nnode] += g[j]/2)
+                left = left_column(e,i,j)
+                left == 0 || (out[left] += g[j]/2)
                 isempty(id) || (out[id[j]] += g[n+m+j])
             else
                 out[ix[j]] += g[j]

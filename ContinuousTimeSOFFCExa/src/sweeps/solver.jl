@@ -241,7 +241,7 @@ and multiplier magnitude, or `nothing` when no adjoint was attempted.
 """
 function sweep_stats(S::SweepSolver)
     c = S.cnt
-    n_inner_fb = S.inner isa BlockTridiagSolver ? S.inner.nfallback : 0
+    n_inner_fb = S.inner isa AbstractBlockTridiagSolver ? S.inner.nfallback : 0
     (; solves=c.nsolve, iterations=c.nit, per_solve=c.nsolve == 0 ? 0.0 : round(c.nit / c.nsolve; digits=1),
         max=c.maxit_seen, unconverged=c.nfail, fallbacks=c.nfallback, maxit_fallbacks=c.nmaxit,
         direct_factorizations=c.ndirect, inner_fallbacks=n_inner_fb,

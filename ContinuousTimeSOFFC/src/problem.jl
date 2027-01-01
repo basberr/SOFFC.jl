@@ -86,6 +86,21 @@ function _constraint_bounds(lo, hi, name)
     return lower, upper
 end
 
+# Only tracing tells us how many zero equalities a callback supplies.
+# Use the same compiled row counts when set_par! resolves fresh bounds.
+function _default_equalities!(bounds, rows)
+    isnothing(rows) && return
+    for (block, lo, hi) in (
+        (rows.path, bounds.path_min, bounds.path_max),
+        (rows.terminal, bounds.terminal_min, bounds.terminal_max),
+        (rows.boundary, bounds.boundary_min, bounds.boundary_max),
+    )
+        isempty(lo) || continue
+        fill!(resize!(lo, length(block)), 0.0)
+        fill!(resize!(hi, length(block)), 0.0)
+    end
+end
+
 function _endpoint(value, lo, hi, n, name)
     value === nothing && return (nothing, _box(lo, hi, n, name)...)
     isnothing(lo) && isnothing(hi) || throw(ArgumentError(
@@ -107,7 +122,8 @@ function _resolve_bounds(dim, par, bounds_orig, free)
     x0, x0_min, x0_max = _endpoint(d.x0, d.x0_min, d.x0_max, nx, :x0)
     xf, xf_min, xf_max = _endpoint(d.xf, d.xf_min, d.xf_max, nx, :xf)
     path_min, path_max = _constraint_bounds(d.path_min, d.path_max, :path)
-    term_min, term_max = _constraint_bounds(d.term_min, d.term_max, :term)
+    terminal_min, terminal_max = _constraint_bounds(d.terminal_min, d.terminal_max, :terminal)
+    boundary_min, boundary_max = _constraint_bounds(d.boundary_min, d.boundary_max, :boundary)
     P0 = d.P0 === nothing ? 1e-6 * eye(nx) : Matrix{Float64}(_shape(:P0, d.P0, (nx, nx)))
     all(isfinite, P0) && issymmetric(P0) &&
         eigmin(Symmetric(P0)) >= -100eps(Float64) * max(1, opnorm(P0, Inf)) ||
@@ -115,16 +131,16 @@ function _resolve_bounds(dim, par, bounds_orig, free)
     iszero(view(P0, idx_s, idx_ξ)) || throw(ArgumentError(
         "P0 must have zero initial cross-covariance between physical states and ξ"))
     return (; x_min, x_max, u_min, u_max, x0, x0_min, x0_max, xf, xf_min, xf_max, P0,
-        path_min, path_max, term_min, term_max)
+        path_min, path_max, terminal_min, terminal_max, boundary_min, boundary_max)
 end
 
 function _validate_chance_rows(bounds, chance_path, chance_terminal)
     for (name, enabled, lo, hi) in (
         (:path, chance_path, bounds.path_min, bounds.path_max),
-        (:terminal, chance_terminal, bounds.term_min, bounds.term_max))
+        (:terminal, chance_terminal, bounds.terminal_min, bounds.terminal_max))
         enabled isa Bool || throw(ArgumentError("chance_$name must be true or false"))
         enabled || continue
-        isempty(lo) && throw(ArgumentError("chance_$name requires $name and its bounds"))
+        isempty(lo) && throw(ArgumentError("chance_$name requires $name with explicit inequality bounds"))
         any(lo .== hi) && throw(ArgumentError("Cannot tighten a $name equality"))
     end
 end
@@ -161,7 +177,8 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
     x0_min=nothing, x0_max=nothing,
     xf_min=nothing, xf_max=nothing,
     path_min=nothing, path_max=nothing,
-    term_min=nothing, term_max=nothing,
+    terminal_min=nothing, terminal_max=nothing,
+    boundary_min=nothing, boundary_max=nothing,
     chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
     symb=(), cost_scale=1.0)
 
@@ -177,7 +194,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
         x0, xf, P0,
         x_min, x_max, u_min, u_max,
         x0_min, x0_max, xf_min, xf_max,
-        path_min, path_max, term_min, term_max,
+        path_min, path_max, terminal_min, terminal_max, boundary_min, boundary_max,
     ))
     bounds = _resolve_bounds(dim, params, bounds_orig, T_min < T_max)
 
@@ -195,7 +212,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
 end
 
 """
-    build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
+    build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing, boundary=nothing,
                   chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
                   par=(;), problem_name="", ...)
 
@@ -222,10 +239,14 @@ Define `dynamics(x,u,t,p)` returning `f` when `nw=0`, `(f,G)` or `(f,G,M)`, and
 `outputs(x,t,p)` returning `(g,H)` for SOFFC. Append the nominal mean `x̄` to
 these three callbacks for mean-dependent models. Local derivatives hold it fixed.
 
-Supply `path(x,t,p)` at all state nodes and/or `terminal(x,t,p)`
+Supply `path(x,t,p)` at all state nodes and/or `terminal(xf,T,p)`
 at the final node. Each returns a scalar or vector evaluated on the nominal state.
-Use `path_min` or `path_max` for `path` and `term_min` or `term_max` for `terminal`.
-Bounds can be scalars, matching vectors or functions of `p`. Equal bounds impose equality.
+Use `path_min` or `path_max` for `path` and `terminal_min` or `terminal_max` for `terminal`.
+For coupled endpoints, use `boundary(x0, xf, T, p)` with `boundary_min` and/or
+`boundary_max`. These constraints always apply to the mean. At the final node,
+both callbacks receive `T = p.T`, including for free time.
+Omit both bounds to constrain every component to zero. A single bound gives
+a one-sided inequality. Bounds can be scalars, matching vectors or functions of `p`.
 For SOOC and SOFFC, `chance_bounds=true` tightens state bounds. Use
 `chance_path=true` or `chance_terminal=true` for the corresponding inequalities.
 Each finite side receives a margin of `p.κ` standard deviations. All three
@@ -236,12 +257,12 @@ Det enforces membership at the mean. SOOC and SOFFC use the projected Gaussian.
 
 Set `cost_scale` to multiply the entire cost (default 1). Use `p.T` for the horizon. Compilation options include `cse` and `symbolic_simplify`.
 """
-function build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
+function build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing, boundary=nothing,
     chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
     par=(;), problem_name::String="", cse=true, symbolic_simplify=false, kwargs...)
     data = ProblemData(_parse_dim(dim), _normalize_par(par);
         chance_bounds, chance_path, chance_terminal, target, kwargs...)
-    fun = build_funcs(dynamics, costs, outputs, data; path, terminal, cse, symbolic_simplify)
+    fun = build_funcs(dynamics, costs, outputs, data; path, terminal, boundary, cse, symbolic_simplify)
     return Problem(problem_name, data, fun)
 end
 
@@ -262,8 +283,9 @@ function set_par!(prob::Union{Problem,Det,Sooc,Soffc}; kwargs...)
         isfinite(p.T) && p.T > 0 || throw(ArgumentError("T must be finite and positive"))
     end
     bounds = _resolve_bounds(data.dim, p, data.bounds_orig, free_time(data))
+    _default_equalities!(bounds, prob.fun.constraints)
     _validate_chance_rows(bounds, data.chance_path, data.chance_terminal)
-    for key in (:path_min, :term_min)
+    for key in (:path_min, :terminal_min, :boundary_min)
         length(bounds[key]) == length(data.bounds[key]) ||
             throw(DimensionMismatch("Changing the number of $key rows requires rebuilding the problem"))
     end

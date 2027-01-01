@@ -21,7 +21,7 @@ end
 Return states at the NLP grid times and the largest sampled state-box violation.
 Steps land on all control knots, including the half-grid interpolation knots.
 At a jump both stage evaluations on one side use that interval's control."""
-function simulate(p,U;linear=true,steps=16,reference=nothing,tf=p.data.T)
+function simulate(p,U;linear=true,steps=16,reference=nothing,tf=p.data.T,x0=p.data.x0)
     d = p.data
     m = d.N-1
     size(U) == (d.nu,m) || throw(DimensionMismatch("one control per interval"))
@@ -35,7 +35,7 @@ function simulate(p,U;linear=true,steps=16,reference=nothing,tf=p.data.T)
         CT._u1(p,p.mass_matrix,x,t,par) \ rhs
     end
     X = zeros(d.nx,d.N)
-    x = copy(d.x0)
+    x = copy(x0)
     X[:,1] = x
     h = tf/(m*steps)
     u = zeros(d.nu)
@@ -66,8 +66,8 @@ end
 
 # Separate integration error from the difference to the NLP trajectory.
 function check(p,X,U,nq;linear=true,steps=16,tf=p.data.T)
-    coarse = simulate(p,U;linear,tf,steps)
-    fine = simulate(p,U;linear,tf,steps=2steps,reference=X)
+    coarse = simulate(p,U;linear,tf,steps,x0=X[:,1])
+    fine = simulate(p,U;linear,tf,steps=2steps,reference=X,x0=X[:,1])
     q,v = 1:nq,nq+1:2nq
     delta = fine.X-X
     (;linear,steps=2steps,angle=maximum(abs,delta[q,:]),speed=maximum(abs,delta[v,:]),

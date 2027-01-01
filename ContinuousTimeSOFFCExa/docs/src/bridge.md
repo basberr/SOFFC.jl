@@ -10,9 +10,21 @@ problem passed to `solve!`. For the direct Exa API, start with the
 Full KKT uses implicit Euler. Reduced KKT uses implicit midpoint. Choose
 full KKT for a comparison on the same grid as JuMP's implicit Euler method.
 
-Use a fixed initial state for such comparisons. Exa pins free `NaN` components
-to the initial guess and rejects a nontrivial initial box. Mean-dependent
-callbacks with `x̄`, matrix bounds and `chol=true` require JuMP. Both backends
+Both methods support fixed, free and bounded initial means. Use `NaN` in
+`x0` for free coordinates or supply `x0_min` and `x0_max`. The guess only
+initializes the free coordinates. `P0` stays fixed. Couple the endpoint means
+with `boundary(x0, xf, T, p)`. As for `path` and `terminal`, omitting both
+bounds sets the callback to zero. For example, `boundary = (x0, xf, T, p) -> xf - x0`
+imposes periodicity. Use `boundary_min` or `boundary_max` for a one-sided limit.
+
+Use at least four nodes. On CPU, leave `linear_solver=:auto`. Adding a
+nominal path, a free initial mean or a coupled boundary preserves the
+usual [linear solver selection](backends.md). To select the structured
+solvers explicitly, use `:sweeps` with full KKT or `:blocktridiag` with
+reduced KKT. Reduced KKT with explicit feedback gains still requires
+`:mumps` on CPU.
+
+Mean-dependent callbacks with `x̄`, matrix bounds and `chol=true` require JuMP. Both backends
 accept `cross_terms=true` and `noise_order=1` for SOFFC.
 
 ## Solve a model
@@ -185,9 +197,11 @@ The unqualified region constructors above belong to `ContinuousTimeSOFFC`.
 The standalone Exa interface uses `Exa.InRegion` and a separate probability.
 
 The path includes both endpoints. Only the last node receives terminal
-constraints. Both methods support nominal rows on the CPU with
-`linear_solver=:auto` or `:mumps`. These rows require a rebuild on each
-solve, so `iterative=true` reuses the trajectory without the multipliers.
+constraints. Nominal rows require the CPU. Each path multiplier and its
+inequality slack stay in the corresponding time block. The structured
+solver can pair stages from opposite ends of the trajectory to handle
+a coupled boundary at the same time. Nominal rows require a rebuild on
+each solve, so `iterative=true` reuses the trajectory without the multipliers.
 
 For SOOC and SOFFC, `chance_path` and `chance_terminal` independently tighten each
 finite side by `p.κ` projected standard deviations. Both default to `false`.

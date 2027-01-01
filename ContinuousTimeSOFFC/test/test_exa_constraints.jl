@@ -11,21 +11,43 @@ import ContinuousTimeSOFFCExa
         outputs=(x,t,p) -> (x, [0.2;;]), par=(; center=2.0, radius=1.0))
     prob = build_problem(; args...,
         path=(x,t,p) -> x[1]^2 - (0.25 + 8*(t-0.5)^2)^2, path_max=0.0,
-        terminal=(x,t,p) -> (x[1]-p.center)^2, term_max=p -> p.radius^2)
+        terminal=(xf,T,p) -> (xf[1]-p.center)^2, terminal_max=p -> p.radius^2)
     free = build_problem(; args..., T_min=0.5, T_max=3.0, xf=[1.0],
-        terminal=(x,t,p) -> x[1]^2 + t*p.T, term_max=5.0)
+        terminal=(xf,T,p) -> xf[1]^2 + T*p.T, terminal_max=5.0)
 
     @testset "Nominal $method" for method in (:full_kkt, :reduced_kkt)
         b = ExaBackend(; method)
         # For this linear system with additive noise the mean minimizes
         # control effort on either side of the active midpoint constraint.
         deter = build_det(prob, b)
-        for q in (deter, build_sooc(prob, b), build_soffc(prob, b))
+        soffc = build_soffc(prob, b)
+        for q in (deter, build_sooc(prob, b), soffc)
             solve!(q; init=1.0, print_iter=false, tol=1e-8)
             @test is_solved(q)
             @test q.cost ≈ 1.25 atol=1e-4
             @test vec(q.sol.x) ≈ [0.0, 0.125, 0.25, 0.625, 1.0] atol=1e-4
         end
+        # :auto keeps the inequality slacks local to the time blocks.
+        exa = ContinuousTimeSOFFCExa
+        engine = soffc.engine.engine
+        ls = engine.cache[].solver.kkt.linear_solver
+        chain = method === :full_kkt ? ls.inner : ls.base
+        @test chain isa exa.ChainSolver
+        @test length(chain.stages) == args.dim.N - 1
+        @test chain.nfallback == 0
+        if method === :full_kkt
+            @test exa.sweep_stats(engine).direct_factorizations == 0
+        end
+
+        # A scalar path equality fixes each state. The fixed initial row is
+        # checked at construction and has no multiplier in the KKT system.
+        linear_solver = method === :full_kkt ? :sweeps : :blocktridiag
+        structured = ExaBackend(; method, linear_solver)
+        follow = build_problem(; args..., path=(x,t,p) -> x[1] - t)
+        q = build_sooc(follow, structured)
+        solve!(q; init=0.5, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test vec(q.sol.x) ≈ collect(0.:0.25:1.) atol=1e-6
         set_par!(prob; radius=1.25)
         solve!(deter; iterative=true, print_iter=false)
         @test is_solved(deter)
@@ -45,7 +67,7 @@ import ContinuousTimeSOFFCExa
         dynamics=(x,u,t,p) -> ([u[1]], [0.0;;]), costs=(x,u,t,p) -> ((u[1]-2)^2, 0.0),
         outputs=(x,t,p) -> (x, [10.0;;]))
     constraints = (; path=(x,t,p) -> x[1]^2, path_max=1.0,
-        terminal=(x,t,p) -> x[1], term_min=-1.0, term_max=1.0)
+        terminal=(xf,T,p) -> xf[1], terminal_min=-1.0, terminal_max=1.0)
     @testset "Chance $method" for method in (:full_kkt, :reduced_kkt)
         b = ExaBackend(; method)
         for mode in (false, :path, :terminal, true)
@@ -74,7 +96,7 @@ import ContinuousTimeSOFFCExa
         # Open-loop state constraints use P. Controls retain their nominal limits.
         for event in ((; x_max=[1.0], chance_bounds=true),
                       (; path=constraints.path, path_max=1.0, chance_path=true),
-                      (; terminal=constraints.terminal, term_max=1.0, chance_terminal=true))
+                      (; terminal=constraints.terminal, terminal_max=1.0, chance_terminal=true))
             open = build_problem(; noisy..., event..., u_min=[-1.0], u_max=[1.5])
             q = build_sooc(open, b)
             solve!(q; init=0.5, print_iter=false, tol=1e-8)
@@ -107,7 +129,7 @@ import ContinuousTimeSOFFCExa
         # A half-line becomes a single scalar event with its own quantile.
         # Its probability and the separate terminal margin must stay distinct.
         half = InRegion((x,t,p) -> x[1], Interval(-Inf,1); probability=0.95)
-        mixed = build_problem(; noisy..., terminal=constraints.terminal, term_max=1.0,
+        mixed = build_problem(; noisy..., terminal=constraints.terminal, terminal_max=1.0,
             chance_terminal=true, target=half)
         q = build_soffc(mixed, b)
         solve!(q; init=0.5, print_iter=false, tol=1e-8)
@@ -155,7 +177,7 @@ end
         dynamics=(x,u,t,p) -> ([u[1]-0.25x[1]], [0.25+0.04x[1]+0.03u[1];;]),
         outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
         costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], 6*(x[1]-1.6)^2),
-        terminal=(x,t,p) -> x[1]^2, term_max=1., chance_terminal=true)
+        terminal=(xf,T,p) -> xf[1]^2, terminal_max=1., chance_terminal=true)
     @test_throws ArgumentError build_soffc(prob, ExaBackend(formulation=:cost_to_go))
     for order in (0, 1)
         jump, exa = map((JuMPBackend, ExaBackend)) do backend

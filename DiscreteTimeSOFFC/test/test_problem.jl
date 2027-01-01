@@ -272,7 +272,7 @@ end
     @test build_soffc(prob, JuMPBackend(base; chance_bounds=true)).formulation === :covariance
     @test build_soffc(prob, JuMPBackend(base; noise_order=1)).formulation === :covariance
     for event in ((; path=(x,t,p)->x[1], path_max=2., chance_path=true),
-                  (; terminal=(x,t,p)->x[1], term_max=2., chance_terminal=true),
+                  (; terminal=(xf,T,p)->xf[1], terminal_max=2., chance_terminal=true),
                   (; target=InRegion((x,t,p)->x[1], Interval(-2,2); probability=0.95)))
         bounded = build_problem(; args..., event...)
         @test build_soffc(bounded, base).formulation === :covariance
