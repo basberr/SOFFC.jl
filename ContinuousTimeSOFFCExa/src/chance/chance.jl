@@ -19,23 +19,35 @@ still sees the commanded input, so it can penalize its full quadratic effort.
     return (lower+upper)/2 + (upper-lower)/2*((a+b)/(sqrt(a*a+ϵ^2)+sqrt(b*b+ϵ^2)))
 end
 
+# The bridge can supply a one-sided standard-deviation multiplier directly,
+# avoiding a round trip through a Gaussian CDF in the tails.
+struct _SigmaMargin
+    κ::Float64
+end
+_scalar_level(x) = x isa Union{Real,_SigmaMargin}
+function _sigma_multiplier(q)
+    q isa _SigmaMargin && return q.κ
+    0.5 < q < 1 || throw(ArgumentError("chance probabilities must lie in (0.5, 1)"))
+    sqrt(2.)*erfcinv(2*(1-Float64(q)))
+end
+
 # Events may ignore the plant parameters, including the free-time clock.
 _event_value(f, x, t, par) = !isnothing(par) && applicable(f, x, t, par) ? f(x,t,par) : f(x,t)
 
 function _with_bounds(p,bounds,path,probability)
     isnothing(bounds) && return path,probability
-    bounds isa Real && .5 < bounds < 1 ||
+    bounds isa _SigmaMargin || bounds isa Real && .5 < bounds < 1 ||
         throw(ArgumentError("chance_bounds must be a probability in (0.5, 1)"))
     d = p.data
     lo,hi = findall(isfinite,d.x_lb),findall(isfinite,d.x_ub)
     isempty(lo) && isempty(hi) && return path,probability
-    tail(i) = isfinite(d.x_lb[i]) && isfinite(d.x_ub[i]) ? (1+bounds)/2 : bounds
+    tail(i) = !(bounds isa _SigmaMargin) && isfinite(d.x_lb[i]) && isfinite(d.x_ub[i]) ? (1+bounds)/2 : bounds
     probs = tail.([lo;hi])
     if !isnothing(path)
         m = length(_event_value(path,d.x0,0.,_pnum(d)))
-        qs = probability isa Real ? fill(probability,m) : collect(probability)
+        qs = _scalar_level(probability) ? fill(probability,m) : collect(probability)
         length(qs)==m || throw(DimensionMismatch("one probability per path constraint"))
-        append!(probs,qs)
+        probs = vcat(probs,qs)
     end
     function events(x,t,par=nothing)
         box = [d.x_lb[lo] .- x[lo]; x[hi] .- d.x_ub[hi]]
@@ -54,11 +66,10 @@ function _foreach_chance_event(visit,p,x,t,par,path,terminal,path_probability,te
         y = _event_value(f,x,t,par)
         g = y isa Number ? [y] : collect(y)
         isempty(g) && throw(ArgumentError("empty chance event"))
-        probs = prob isa Real ? fill(prob,length(g)) : collect(prob)
+        probs = _scalar_level(prob) ? fill(prob,length(g)) : collect(prob)
         length(probs)==length(g) || throw(DimensionMismatch("one probability per constraint"))
         for (c,q) in zip(g,probs)
-            0.5 < q < 1 || throw(ArgumentError("chance probabilities must lie in (0.5, 1)"))
-            κ = sqrt(2.)*erfcinv(2*(1-Float64(q)))
+            κ = _sigma_multiplier(q)
             a = Symbolics.gradient(Symbolics.Num(c),x)
             visit(Symbolics.Num(c),a,κ,nodes)
         end
@@ -100,11 +111,18 @@ function _chance_state(m,variance_floor,penalty,lagged=false,region=nothing)
       region,outer_cost=Ref(0.),sweeps=Ref(0))
 end
 
+_event_level(probability,index) = _scalar_level(probability) ? probability : probability[index]
+
+# Fixed initial margins need no derivative regularization. Match JuMP for
+# κ-based bounds, preserving the requested floor for probability-based events.
+_initial_floor(probability,index,floor) = _event_level(probability,index) isa _SigmaMargin ? 0.0 : floor
+
 function _check_initial_margin(margin,tol,index,probability)
     margin <= tol && return
-    q = probability isa Real ? probability : probability[index]
+    q = _event_level(probability,index)
+    level = q isa _SigmaMargin ? "κ=$(q.κ)" : "probability $q"
     throw(ArgumentError("path chance constraint violated at the fixed initial state " *
-        "(component $index, probability $q, margin $margin, tolerance $tol)"))
+        "(component $index, $level, margin $margin, tolerance $tol)"))
 end
 
 # The derivative of the augmented term is the projected multiplier.
@@ -154,6 +172,7 @@ end
                  chance_terminal=nothing, terminal_probability=.99, ...)
 
 Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
+A `SOOCProblem` uses its open-loop covariance for all state events.
 The default method is `:reduced_kkt`. Each inner solve defaults to `max_iter=500`.
 `init` accepts the same inputs as [`solve`](@ref).
 Precision and GPU options follow [`solve`](@ref). For `eltype=Float32`,
@@ -170,7 +189,7 @@ Combine any of the following options. Probabilities must lie in (0.5, 1).
   the entire interval, disk or rectangle.
 
 Reduced KKT defaults to `gain_policy=:eliminated` and `substeps=:auto`.
-Use `gain_policy=:explicit` for held gains, gain bounds or a gain guess.
+Use `gain_policy=:explicit` for held gains or a gain guess.
 
 Full KKT with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` (NVIDIA default)
 uses native inequalities, including one joint probability row per bounded target.
@@ -187,10 +206,11 @@ Check the returned `status` for convergence of the chance constraints.
 statistics describe the final subproblem. To restart, call `solve_chance`
 again with the events and `guess=result.solution`.
 """
-function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
+function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,linear_solver=:auto,
+        _terminal_sides=nothing,
         chance_bounds=nothing,chance_path=nothing,chance_terminal=nothing,path_probability=.99,
         terminal_probability=.99,variance_floor=1e-12,gain_policy=nothing,
-        init=nothing,guess=nothing,L_guess=nothing,L_lb=nothing,L_ub=nothing,substeps=nothing,
+        init=nothing,guess=nothing,L_guess=nothing,substeps=nothing,
         chance_update=:auto,penalty=10.,chance_tol=nothing,tol=nothing,eltype=nothing,
         max_outer=chance_update === :coupled ? 25 : chance_update === :lagged ? 50 : 150,
         backend=nothing,eval_on=:auto,codegen=:auto,verbose=false,
@@ -198,23 +218,41 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         x_guess=nothing,u_guess=nothing,tf_guess=nothing,
         print_iter::Bool=false,print_level=print_iter ? MadNLP.INFO : MadNLP.ERROR,
         warm_start=nothing,mu_init=nothing,kwargs...)
-    _check_scaling_keywords(kwargs)
+    _check_removed_keywords(kwargs)
     guess = _initial_guess(p, init, guess, method, tf_guess)
-    _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
+    if p isa SOOCProblem
+        linear_solver === :sweeps && throw(ArgumentError("SOOC chance constraints require a direct full solver or reduced KKT"))
+    else
+        _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
+    end
     T = _solver_type(eltype,backend)
     tol = something(tol,T === Float32 ? 1e-4 : 1e-8)
     chance_tol = something(chance_tol,T === Float32 ? 1e-4 : 1e-6)
     max_outer isa Integer && max_outer>0 && isfinite(chance_tol) && chance_tol>0 ||
         throw(ArgumentError("max_outer and chance_tol must be positive"))
     chance_path,path_probability = _with_bounds(p,chance_bounds,chance_path,path_probability)
-    isnothing(chance_path) && isnothing(chance_terminal) &&
+    isnothing(chance_path) && isnothing(chance_terminal) && isnothing(_terminal_sides) &&
         throw(ArgumentError("supply finite bounds, a path or a terminal target"))
     chance_update in (:auto,:coupled,:lagged,:anderson) ||
         throw(ArgumentError("chance_update must be :auto, :coupled, :lagged or :anderson"))
     native = method === :full_kkt && linear_solver !== :sweeps
     side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor;native)
-    events = (;chance_path,chance_terminal=side,path_probability,terminal_probability,variance_floor,penalty,region)
-    guesses = (;guess,x_guess,u_guess,tf_guess,L_guess,L_lb,L_ub)
+    if !isnothing(_terminal_sides)
+        # Keep a joint region event separate from the per-side scalar margins.
+        if isnothing(side)
+            side = _terminal_sides.f
+            region === nothing && (terminal_probability = _terminal_sides.margin)
+        else
+            # A one-sided interval has already become a scalar event.
+            first_side = side
+            side = (x,t,p) -> [first_side(x,t,p); _terminal_sides.f(x,t,p)]
+            count = length(_terminal_sides.f(p.data.x0,0.,_pnum(p.data)))
+            terminal_probability = [terminal_probability; fill(_terminal_sides.margin,count)]
+        end
+    end
+    side_probability = !isnothing(_terminal_sides) && !isnothing(region) ? _terminal_sides.margin : terminal_probability
+    events = (;chance_path,chance_terminal=side,path_probability,terminal_probability=side_probability,variance_floor,penalty,region)
+    guesses = (;guess,x_guess,u_guess,tf_guess,L_guess)
     engine_opts = (;backend,eltype=T,codegen,verbose,use_cache,cache_dir)
     if method === :full_kkt
         gain_policy in (nothing,:explicit) || throw(ArgumentError("full KKT uses explicit gains"))
@@ -230,7 +268,7 @@ function solve_chance(p::SOFFCProblem; method=:reduced_kkt,linear_solver=:auto,
         native && chance_update in (:lagged,:anderson) &&
             throw(ArgumentError("native inequalities have no outer chance update"))
         lagged = !native && chance_update !== :coupled
-        s = _full_chance(e,native,chance_tol;lagged,events...)
+        s = _full_chance(e,native,chance_tol;lagged,region_probability=terminal_probability,events...)
         # A small initial barrier keeps the start close to active bounds.
         μ0 = isnothing(mu_init) && isnothing(warm_start) && (native || lagged) ? 1e-3 : mu_init
         # A large push away from zero can swamp the initial estimate variance
@@ -261,8 +299,10 @@ function _solve_native(e,ips,s,tol)
     _remember!(e,st)
     sol = _finish(e,st,t,true,true)
     # Fixed initial events have no NLP rows. Their multipliers stay zero.
-    s.c[s.ids] .= Array(st.constraints)[e.ncon+1:end]
-    s.μ[s.ids] .= Array(st.multipliers)[e.ncon+1:end]
+    # Nominal state rows, when present, follow the chance rows.
+    rows = e.ncon+1:e.ncon+length(s.ids)
+    s.c[s.ids] .= Array(st.constraints)[rows]
+    s.μ[s.ids] .= Array(st.multipliers)[rows]
     hit = if !isnothing(s.region)
         # Report the physical probability even at an infeasible final iterate.
         probability = only(_native_region_eval!(zeros(1),Array(st.solution),s.endpoint,
@@ -361,7 +401,8 @@ function _solve_augmented(e,s,max_outer,chance_tol,update)
                 scale = _region_scale(e,z)
                 step *= scale
             end
-            a = _region_update(r,step,scale,prior,chance_tol,2max_penalty*scale)
+            a = _region_update(r,step,scale,prior,chance_tol,2max_penalty*scale;
+                               openloop=e.prob isa SOOCProblem)
             if isnothing(a)
                 valid = false
                 residual = violation = Inf

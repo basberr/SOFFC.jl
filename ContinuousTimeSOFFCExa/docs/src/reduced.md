@@ -35,7 +35,7 @@ both noise orders.
 | `gain_policy` | Feedback | CPU `linear_solver=:auto` |
 |---|---|---|
 | `:eliminated` (default) | Varies within each interval. At order one, an inner iteration reconciles the gain and noise. | `:blocktridiag` |
-| `:explicit` | One optimized gain per interval. Accepts `L_guess`, `L_lb` and `L_ub`. | `:mumps` |
+| `:explicit` | One optimized gain per interval. Accepts `L_guess`. | `:mumps` |
 
 On CPU, deterministic, open-loop and cost-to-go solves default to `:blocktridiag`.
 Use `:mumps` to compare direct solvers on the same grid. Leave

@@ -2,7 +2,7 @@
 # Only the backend changes: the user functions, dimensions and settings are identical.
 # The backend is given to build_det/build_soffc (build_funcs is backend-agnostic).
 using ContinuousTimeSOFFC
-using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+import ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 
 backend = ExaBackend(linear_solver=:sweeps, device=nothing, eval_on=:host)
 

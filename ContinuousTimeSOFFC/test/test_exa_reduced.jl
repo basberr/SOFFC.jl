@@ -1,6 +1,8 @@
 # From the repository root, julia --project=. ContinuousTimeSOFFC/test/test_exa_reduced.jl
 module ExaReducedTests
-using Test, LinearAlgebra, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+using Test, LinearAlgebra, ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa: InRegion, Interval, Disk, nominal_grid
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 import Serialization
 const CT = ContinuousTimeSOFFC
@@ -138,23 +140,23 @@ function check_reduced()
     @test is_solved(s) && s.engine.engine === engine
     @test nlp.L(0.3) == old
     reduced_cov = ExaBackend(b;noise_order=1)
-    @test reduced_cov.gain_policy === :eliminated
+    @test reduced_cov.gain_policy === :auto
     @test ExaBackend(method=:reduced_kkt,formulation=:covariance).gain_policy === :eliminated
     @test ExaBackend(reduced_cov;method=:full_kkt).gain_policy === :explicit
-    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :explicit
-    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :eliminated
+    @test ExaBackend(reduced_cov;noise_order=0).gain_policy === :auto
+    @test ExaBackend(ExaBackend(noise_order=1);method=:reduced_kkt).gain_policy === :auto
     held = ExaBackend(reduced_cov;gain_policy=:explicit)
     @test ExaBackend(held;linear_solver=:mumps).gain_policy === :explicit
     for (policy,bc) in ((:explicit,held),(:eliminated,reduced_cov))
-        @test bc.formulation === :covariance
         c = build_soffc(o,f,bc;problem_name=s.problem_name)
+        @test c.formulation === :covariance
         set_par!(c;η=0.21)
         solve!(c;init=s.sol,opts...)
         @test is_solved(c)
         @test c.ini.u_mid == s.sol.nlp.u.values
         @test c.engine.engine.gain_policy == policy
         @test isnothing(c.sol.nlp.S) == (policy == :explicit)
-        @test iszero(c.sol.s) == (policy == :explicit)
+        @test isnothing(c.sol.s) == (policy == :explicit)
         @test c.sol.σ == c.sol.nlp.Σ.values[:,c.sol.nlp.nodes]
         @test c.lqg.L == map(c.sol.nlp.L,c.sol.t)
         replay = Traj(c;n=2)
@@ -182,6 +184,23 @@ function check_reduced()
         @test is_solved(prob)
         @test 0.5 <= prob.sol.T <= 4.0 && prob.sol.T == prob.sol.nlp.x.t[end]
         check_cost(prob)
+        # A failed free-time iterate can have no usable midpoint grid.
+        engine = prob.engine.engine
+        invalid = copy(engine.cache[].last)
+        invalid[engine.nominal.oclk+1] = prob isa CT.Sooc ? NaN : -1.0
+        stats = (; solution=invalid, objective=Inf, status=CTE.MadNLP.MAXIMUM_ITERATIONS_EXCEEDED, iter=3)
+        failed = CTE._finish(engine, stats, 0., true, true)
+        @test isnothing(failed.nlp)
+        if prob isa CT.Sooc
+            result = (; solution=failed, status=:INNER_FAILED, violation=Inf, objective=Inf)
+            @test_logs (:warn, r"chance solve returned INNER_FAILED") begin
+                ext._store_exa_openloop!(prob, result; chance=true, save_inifile=false)
+            end
+            @test first(prob.sol.t) == 0 && all(isnan, prob.sol.t[2:end])
+        else
+            ext._store_exa_openloop!(prob, failed; chance=false, save_inifile=false)
+        end
+        @test !is_solved(prob) && prob.cost == Inf
     end
     @testset "Cost on unequal moment grids" begin
         # Mean-only penalties contribute to the value but leave Q unchanged.
@@ -243,26 +262,27 @@ function check_restarts()
     end
 
     o, f = setup()
-    ub = fill(50., 1, 1)
+    substeps = ones(Int, o.dim.N - 1)
     b = ExaBackend(method=:reduced_kkt, formulation=:covariance, gain_policy=:explicit,
-        kwargs=(; L_ub=ub, warm_state=false))
+        kwargs=(; substeps, warm_state=false))
     cfg = build_soffc(o, f, b)
     solve!(cfg; init=0., opts...)
     @test is_solved(cfg)
     old = cfg.engine.engine
     L = stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)
-    @test maximum(L) > 0.3
+    @test !iszero(L)
     start = CTE.build_iniguess(old.prob, cfg.sol; method=:reduced_kkt)
     @test start.L == L && start.u == cfg.sol.nlp.u.values
     copy_cfg = build_soffc(o, f, b)
     build_iniguess(copy_cfg, cfg.sol)
     @test copy_cfg.ini.L_mid == L
-    ub[1] = 0.3
+    # A mutated grid option rebuilds the model while preserving the held gains.
+    substeps[1] = 2
     solve!(cfg; iterative=true, opts...)
     @test is_solved(cfg) && cfg.engine.engine !== old
-    @test maximum(stack(cfg.sol.nlp.L, cfg.sol.nlp.u.t)) <= 0.3 + 1e-7
     e = cfg.engine.engine
-    @test e.cache[].a.meta.x0[e.nominal.nvar+1:end] ≈ min.(vec(L), 0.3)
+    @test e.cache[].a.counts == substeps
+    @test e.cache[].a.meta.x0[e.nominal.nvar+1:end] ≈ vec(L)
     solve!(cfg; iterative=true, opts...)
     @test is_solved(cfg) && cfg.engine.engine === e
 end

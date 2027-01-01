@@ -192,14 +192,11 @@ end
 
 # Only formulation=:covariance with gain_policy=:explicit adds feedback
 # gains to the decision vector. The nominal callbacks see the mean variables.
-function covariance_oracle(e,k,nominal,base,counts,w,L_guess,L_lb,L_ub)
+function covariance_oracle(e,k,nominal,base,counts,w,L_guess)
     T = CT._eltype(e)
-    n,m,M = e.nx,e.nu,e.M
-    L = isnothing(L_guess) ? riccati_gains(w,k) : copy(L_guess)
-    lo = repeat(vec(something(L_lb,fill(-Inf,m,n))),M)
-    hi = repeat(vec(something(L_ub,fill(Inf,m,n))),M)
-    all(lo .<= hi) || throw(ArgumentError("inconsistent gain bounds"))
-    meta = (;x0=T[base.x0;clamp.(vec(L),lo,hi)],lvar=T[base.lvar;lo],uvar=T[base.uvar;hi])
+    L = isnothing(L_guess) ? riccati_gains(w,k) : L_guess
+    meta = (; x0=T[base.x0; vec(L)], lvar=T[base.lvar; fill(-Inf,length(L))],
+            uvar=T[base.uvar; fill(Inf,length(L))])
     # Nominal stencils have zero columns in the gain block.
     meanpart(v) = view(v,1:e.nvar)
     function nominal_grad!(out,v)

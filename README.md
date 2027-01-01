@@ -58,32 +58,51 @@ using DiscreteTimeSOFFC
 
 The [continuous](ContinuousTimeSOFFC/README.md#getting-started) and
 [discrete](DiscreteTimeSOFFC/README.md#getting-started) packages use the same
-construction API. For example, after loading either package, this scalar model
-can be solved with three different formulations.
+construction API. Load either package to run this example.
+
+An overdamped spring with unit damping has one state, the displacement `x[1]`.
+The two controls are the applied force `f` and the added stiffness `k`.
+Increasing the total stiffness `p.k0 + k` helps suppress random
+displacements, even when the mean is zero.
 
 ```julia
-dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
-costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
+
+function dynamics(x, u, t, p)
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
+end
+
+function costs(x, u, t, p)
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
+end
+
 outputs(x, t, p) = (x, [p.η;;])
 
 prob = build_problem(;
-    problem_name = "toy",
-    dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
-    par = (; σ=0.1, η=0.05),
-    T = 1.0, x0 = [1.0],
-    dynamics, costs, outputs,
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
 )
 
 deter = build_det(prob)    # deterministic open-loop control
 sooc  = build_sooc(prob)   # stochastic optimal open-loop control
 soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
-solve!(soffc)
+
+solve!(deter; init=0.0)
+solve!(sooc; init=deter.sol)
+solve!(soffc; init=deter.sol)
 ```
 
-Each builder prepares a problem and reserves space for its solution.
-Here `solve!` optimises only `soffc`. The three problems share the
-parameters and compiled functions. Use
-`set_par!(prob; σ=0.2)` to update all three before their next solves.
+Compare the added stiffness in `deter.sol.u[2, :]`, `sooc.sol.u[2, :]`
+and `soffc.sol.u[2, :]`. The three problems share the parameters and
+compiled functions. Use `set_par!(prob; σ=0.2)` to update all three
+before their next solves.
 
 ## Paper scripts
 

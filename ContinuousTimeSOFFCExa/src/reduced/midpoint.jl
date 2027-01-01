@@ -55,26 +55,19 @@ Automatic moment subdivision uses the initial guess and stays fixed during
 optimization. The returned callbacks share scratch space within this model."""
 function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=true,
         cache_dir=CT.DEFAULT_CACHE_DIR, reduced_engine=nothing, P0=Matrix(p.data.P0), L_guess=nothing,
-        L_lb=nothing,L_ub=nothing,tf_guess=nothing,
+        tf_guess=nothing,
         gain_policy=default_gain_policy(p,reduced_engine),
         exact=!CT._covariance(p),guess...)
     gain_policy = check_gain_policy(p, gain_policy)
-    if gain_policy === :eliminated
-        any(!isnothing,(L_guess,L_lb,L_ub)) && throw(ArgumentError(
-            "gain guesses and bounds require gain_policy=:explicit"))
+    if !isnothing(L_guess)
+        CT._covariance(p) || throw(ArgumentError("L_guess requires formulation=:covariance"))
+        gain_policy === :explicit || throw(ArgumentError("L_guess requires gain_policy=:explicit"))
     end
-    !CT._covariance(p) && any(!isnothing,(L_guess,L_lb,L_ub)) &&
-        throw(ArgumentError("gain inputs require formulation=:covariance"))
     engine = isnothing(reduced_engine) ? CT._reduced_engine(p;gain_policy,use_cache,cache_dir) :
              CT._check_reduced_engine(p,reduced_engine,gain_policy)
     e = engine.nominal
-    if CT._covariance(p)
-        isnothing(L_guess) || size(L_guess)==(e.nu,e.nx,e.M) ||
-            throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
-        for b in (L_lb,L_ub)
-            isnothing(b) || size(b)==(e.nu,e.nx) || throw(DimensionMismatch("gain bounds must be nu × nx"))
-        end
-    end
+    isnothing(L_guess) || size(L_guess)==(e.nu,e.nx,e.M) ||
+        throw(DimensionMismatch("L_guess must be nu × nx × (N-1)"))
     T = CT._eltype(e)
     meta = map(v -> convert(Vector{T},v), CT._initial_values(e; guess..., tf_guess, midpoint=true))
     nominal = Midpoint.oracle(e)
@@ -87,22 +80,22 @@ function problem(p::CT.AbstractOptimalControlProblem; substeps=:auto, use_cache=
     w = workspace(e,k,P0,Qf,counts)
     initial = initial_cost!(w,e,k,v)
     if substeps === :auto
-        counts = automatic_counts(w,e,k,initial,L_guess,L_lb,L_ub)
+        counts = automatic_counts(w,e,k,initial,L_guess)
         if any(>(1),counts)
             w = workspace(e,k,P0,Qf,counts)
             initial = initial_cost!(w,e,k,v)
         end
     end
     if k.covariance && gain_policy === :explicit
-        return covariance_oracle(e,k,nominal,meta,counts,w,L_guess,L_lb,L_ub)
+        return covariance_oracle(e,k,nominal,meta,counts,w,L_guess)
     end
     policy = gain_policy === :eliminated ? policy_storage(w,e,k) : nothing
     build_oracle(e,k,nominal,meta,counts,w,initial,policy)
 end
 
-function automatic_counts(w,e,k,cost,L,L_lb=nothing,L_ub=nothing)
+function automatic_counts(w,e,k,cost,L)
     counts = select_grid(w.r,e,cost)
-    k.covariance && refine_covariance_grid!(counts,w,k,e.dtau,L,L_lb,L_ub)
+    k.covariance && refine_covariance_grid!(counts,w,k,e.dtau,L)
     counts
 end
 
@@ -116,7 +109,7 @@ function reselect_grid(a,v)
     explicit = k.covariance && !hasproperty(a,:policy)
     L = if explicit
         ids = e.nvar+1:length(v)
-        reshape(clamp.(view(v,ids),view(meta.lvar,ids),view(meta.uvar,ids)),e.nu,e.nx,e.M)
+        reshape(view(v,ids),e.nu,e.nx,e.M)
     end
     counts = automatic_counts(w,e,k,initial,L)
     counts == a.counts && return nothing

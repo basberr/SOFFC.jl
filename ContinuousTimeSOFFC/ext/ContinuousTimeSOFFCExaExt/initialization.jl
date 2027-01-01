@@ -38,7 +38,7 @@ function CTE.build_iniguess(prob::CTE.AbstractOptimalControlProblem, sol::Contin
         elseif prob isa CTE.SOFFCProblem && sol isa ContinuousTimeSOFFC.SoffcSolution && !isempty(sol.p)
             if _covariance(prob) && same && !isnothing(sol.L) && !isnothing(sol.σ)
                 return (; x, u, tf, P=sol.p, Σ=sol.σ, L=sol.L[:,:,2:end])
-            elseif !iszero(sol.s)
+            elseif !isnothing(sol.s) && !iszero(sol.s)
                 return (; x, u, tf, P=sample(sol.p), S=sample(sol.s))
             end
         end
@@ -76,7 +76,7 @@ end
 # Full KKT can complete a nominal guess with Exa's own flow equations.
 # Reduced KKT propagates the moments inside its objective.
 function ContinuousTimeSOFFC.build_iniguess(soffc::Soffc, sol::Union{DetSolution,SoocSolution};
-    chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
+    chance_bounds::Bool=true, method::Symbol=:ode_exact)
     b = soffc.backend
     if !(b isa ExaBackend) || soffc.discretization === :implicit_midpoint ||
             get(b.kwargs, :fast_completion, true) === false

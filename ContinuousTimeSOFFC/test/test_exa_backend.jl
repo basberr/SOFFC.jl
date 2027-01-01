@@ -3,7 +3,7 @@
 using Test
 using ContinuousTimeSOFFC
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
-using ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa
 using LinearAlgebra
 using Random
 
@@ -390,7 +390,7 @@ end
     @test cov.cost ≈ ctg.cost rtol = 1e-7
     @test cov_sw.cost ≈ cov.cost rtol = 1e-7
     @test relerr(cov.sol.x, ctg.sol.x) < 1e-6 && relerr(cov.sol.u, ctg.sol.u) < 1e-5
-    @test iszero(cov.sol.s) && all(iszero, cov.lqg.S)   # no cost-to-go in this formulation
+    @test isnothing(cov.sol.s) && all(M -> all(isnan, M), cov.lqg.S)   # no cost-to-go in this formulation
     @test cov.sol.σ ≈ reduce(hcat, vech.(cov.lqg.Σ))
     @test iszero(cov.sol.σ[:, 1]) && any(>(0), cov.sol.σ[:, 2:end])
     # Both solutions now store Exa's stage gains on the right endpoint nodes.
@@ -409,14 +409,14 @@ end
 
     # noise_order = 1 with additive noise and a constant H: the first-order terms vanish
     first_order = ExaBackend(noise_order=1)
-    @test backend.formulation === :cost_to_go
-    @test first_order.formulation === :covariance
+    @test backend.formulation === :auto && ctg.formulation === :cost_to_go
+    @test first_order.formulation === :auto
     @test ExaBackend(first_order; noise_order=0) == backend
     cov0 = ExaBackend(first_order; noise_order=0, formulation=:covariance)
     @test cov0 == ExaBackend(formulation=:covariance)
     @test ExaBackend(cov0; cross_terms=true).formulation === :covariance
     n1 = run(first_order)
-    @test is_solved(n1)
+    @test is_solved(n1) && n1.formulation === :covariance
     @test n1.cost ≈ ctg.cost rtol = 1e-6
     @test relerr(gains(n1, :K), gains(ctg, :K)) < 1e-5
     # a state-dependent H: K = P C' E[HHᵀ]⁻¹ with E[HHᵀ] ≥ HHᵀ (here C = 1)

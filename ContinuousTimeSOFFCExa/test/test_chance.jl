@@ -163,6 +163,30 @@ end
     end
 end
 
+@testset "Moving quadrature endpoints" begin
+    ct = ContinuousTimeSOFFCExa
+    disk = ct._rule(Disk((0,0),1))
+    rect = ct._rule(Rectangle((-1,-1),(1,1)))
+    hit(rule, v) = first(ct._conditional_mass(rule, v[1:2], [v[3] v[4]; v[4] v[5]]))
+    vxy = 0.02
+    # Conditional cuts on the rim, a few ulps away, or just inside the disk.
+    δ = [1e-4, 0., 0., 0., 0.]
+    for x in (0., 0.2, 0.7, 0.9), y in (0., 1e-6, 1e-4)
+        z = [x, y, 0.04, 0., 0.04]
+        H = ct.ForwardDiff.hessian(v -> hit(disk, v), z)
+        fd = (hit(disk, z+δ) - 2*hit(disk, z) + hit(disk, z-δ))/δ[1]^2
+        @test H[1,1] ≈ fd atol=1e-5
+    end
+    # A rectangle cut almost coincident with either endpoint must still
+    # carry the derivative of the moving integration limit.
+    for sign in (-1, 1)
+        z = [sign*0.9, sign*(0.95+1e-15), 0.04, vxy, 0.04]
+        g = ct.ForwardDiff.gradient(v -> hit(rect, v), z)
+        fd = (hit(rect, z+δ) - hit(rect, z-δ))/(2δ[1])
+        @test g[1] ≈ fd atol=1e-6
+    end
+end
+
 @testset "Native bounded terminal probability derivatives" begin
     ct = ContinuousTimeSOFFCExa
     nlp = ct.ExaModels.NLPModels

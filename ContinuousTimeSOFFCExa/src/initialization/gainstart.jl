@@ -92,14 +92,13 @@ Riccati P rows and a lifted W make no such promise).  `nothing` if no start was 
 """
 const _START_SCALES = (1.0, 0.5, 0.25, 0.125, 0.0)
 function _gain_recursion(e::Engine, v::Vector{Float64}; gm::_GainMap=_gain_map(e),
-    maxpass::Int=50, tol::Float64=1e-9, halvings::Int=8, lb=nothing, ub=nothing)
+    maxpass::Int=50, tol::Float64=1e-9, halvings::Int=8)
     t0 = time()
     inside = _closed_loop_domain(e)
     gidx = reduce(vcat, collect.(gm.idx))
     w, scale = nothing, NaN
     for a in _START_SCALES
         c = copy(v); c[gidx] .*= a
-        lb === nothing || (c[gidx] .= clamp.(c[gidx], lb[gidx], ub[gidx]))
         _moments_valid!(gm, e, c, inside) && (w = c; scale = a; break)
     end
     w === nothing && return nothing, (passes=0, converged=false, change=NaN, zero_start=true,
@@ -114,8 +113,7 @@ function _gain_recursion(e::Engine, v::Vector{Float64}; gm::_GainMap=_gain_map(e
         Lt = _gain_target(gm, e, w, y)
         Lt === nothing && (why = :gain_block; pass -= 1; break)
         Lold = w[gidx]
-        Lnew = copy(vec(Lt))                 # stage b in column b: the order of gidx
-        lb === nothing || (Lnew .= clamp.(Lnew, lb[gidx], ub[gidx]))
+        Lnew = vec(Lt)                 # stage b in column b: the order of gidx
         change = maximum(abs, Lnew - Lold) / max(maximum(abs, Lnew), eps())
         α, cand, Jc, bad = 1.0, nothing, J, :domain
         for _ in 0:halvings

@@ -271,7 +271,8 @@ function check_initial_chance(a,tol,probability)
         row.evaluate!(row.data,s.z)
         normal = view(row.data,2:n+1)
         mul!(s.Va,r.P[1],normal)
-        σ = sqrt(projected_variance(normal,s.Va,r.P[1]) + s.variance_floor)
+        floor = CT._initial_floor(probability,index,s.variance_floor)
+        σ = sqrt(projected_variance(normal,s.Va,r.P[1]) + floor)
         s.c[i] = row.data[1] + row.κ*σ
         CT._check_initial_margin(s.c[i],tol,index,probability)
     end
@@ -280,6 +281,24 @@ end
 function chance_oracle(a,p;kwargs...)
     s = chance_workspace(a,p;kwargs...)
     (;e,k,nominal,meta,counts) = a
+    if k.openloop
+        # The state covariance is P alone. Propagate its node prices
+        # through the ordinary open-loop adjoint without a regulator.
+        w = merge(a.w,(;chance=s))
+        zero_estimate = zero.(w.r.allP)
+        function open_forward!(v,Hu)
+            cost = refresh!(w,e,k,v)
+            isfinite(cost) || return cost
+            explicit_penalty!(w,e,v,zero_estimate,cost)
+        end
+        function open_pullback!(out,Hu)
+            workspace_gradient!(out,e,k,w,Hu)
+            add_mean_gradient!(out,e,s,w.r.allP,zero_estimate)
+        end
+        callbacks = moment_callbacks(e,nominal,meta.x0,open_forward!,open_pullback!)
+        return merge(a,(;cb=chance_curvature(callbacks.cb,e,s), w,
+            callbacks.invalidate!,callbacks.ensure_gradient!))
+    end
     if !hasproperty(a,:policy)
         w = merge(a.w,(;chance=s))
         b = covariance_oracle(e,k,nominal,meta,counts,w)

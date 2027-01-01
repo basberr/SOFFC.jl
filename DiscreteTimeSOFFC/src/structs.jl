@@ -141,10 +141,10 @@ end
     SoffcSolution
 
 Solution of a `Soffc` problem: mean states `x` (nx×N), controls `u` (nu×N), the
-a priori estimation-error covariance `p = vech(P⁻)` and cost-to-go `s = vech(S)`
-per node (nc×N), the closed-loop state-estimate covariance `σ = vech(Σ)` (nc×N,
-only with chance bounds, else `nothing`), node times `t` and horizon `T`. The
-same quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg` (with
+a priori estimation-error covariance `p = vech(P⁻)`, node times `t` and
+horizon `T`. The direct solve returns the gain `L` and either `s = vech(S)`
+for `:cost_to_go` or `σ = vech(Σ)` for `:covariance`. A missing matrix is
+`nothing`. The same quantities as matrices, with the gains `K`, `L`, are in `soffc.lqg` (with
 explicit delays `δ > 0` the LQG is delay-augmented and `p`, `s`, `σ` hold its
 current-state block).
 """
@@ -152,11 +152,13 @@ mutable struct SoffcSolution{TY<:Real} <: AbstractSolution
     x::Matrix{TY}
     u::Matrix{TY}
     p::Matrix{TY}
-    s::Matrix{TY}
+    s::Union{Nothing,Matrix{TY}}
     σ::Union{Nothing,Matrix{TY}}
     t::Vector{TY}
     T::TY
+    L::Union{Nothing,Array{TY,3}}
 end
+SoffcSolution(x,u,p,s,σ,t,T) = SoffcSolution(x,u,p,s,σ,t,T,nothing)
 
 _placeholder_t(T, N) = collect(range(0.0, T; length=N))
 DetSolution(dim::Dimensions; T=1.0) =
@@ -183,7 +185,7 @@ from the previous solution (after e.g. a `set_par!`): parameters and start value
 are updated in place.
 """
 Base.@kwdef struct SolveOptions
-    tol::Float64 = 1e-6
+    tol::Union{Nothing,Float64} = nothing
     max_iter::Int = 500
     print_iter::Bool = true
     warm_start::Bool = false
@@ -222,7 +224,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     TA<:Function,TB<:Union{Function,Nothing},TC<:Union{Function,Nothing},TH<:Union{Function,Nothing},
     TL<:Function,TP<:Function,
     TQ<:Function,TQF<:Function,TR<:Function,
-    TOracle}
+    TNoise, TN, TOracle, TConstraints}
 
     f_fun::TF
     g_fun::TO       # Nothing when outputs not provided
@@ -232,6 +234,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     B_fun::TB
     C_fun::TC       # Nothing when outputs not provided
     H_fun::TH       # Nothing when outputs not provided
+    noise_maps::TNoise  # Lazy Jacobians of process and observation noise for noise_order=1
 
     ℓ_fun::TL
     ϕ_fun::TP
@@ -239,6 +242,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     Q_fun::TQ
     Qf_fun::TQF
     R_fun::TR
+    N_fun::TN       # vec(½ ℓ_xu), or nothing when mixed curvature vanishes
 
     i_nnzA::Vector{CartesianIndex{2}}
     i_nnzB::Vector{CartesianIndex{2}}
@@ -272,7 +276,8 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     uses_mean::Bool      # True if any user callback accepts the nominal mean state x̄
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
-    # The user maps and build options: (; dynamics, costs, outputs,
+    constraints::TConstraints    # Compiled state constraints and target coordinates
+    # The user maps and build options: (; dynamics, costs, outputs, path, terminal,
     # filter_exact, semi_implicit).
     user_fun::Any
 end
@@ -297,8 +302,13 @@ Base.propertynames(p::Params) = propertynames(getfield(p, :data))
 mutable struct ProblemData{P<:AbstractParams,B<:NamedTuple,D<:NamedTuple}
     dim::Dimensions              # Grid size and model dimensions
     par::P                       # Current parameters, including the horizon T
-    bounds::B                    # Resolved state/control limits, endpoint values and limits, and P0
-    bounds_orig::D               # Original user inputs (arrays, functions or nothing)
+    bounds::B                    # Resolved bounds, endpoint values and P0
+    bounds_orig::D               # Original user inputs before bound resolution
+
+    const chance_bounds::Bool
+    const chance_path::Bool
+    const chance_terminal::Bool
+    const target::Union{Nothing,InRegion}
 
     # Scalar time limits determine how the horizon is modelled, independently of the arrays above.
     # Discrete time requires T_min == T_max == par.T. Both limits track updates to T.
@@ -433,7 +443,7 @@ mutable struct Lqg{TY<:Real}
         S = [zeros(nx, nx) for _ in 1:N]
         P⁻ = [zeros(nx, nx) for _ in 1:N]
         P⁺ = [zeros(nx, nx) for _ in 1:N]
-        Σ = [fill(eltype(P0)(NaN), nx, nx) for _ in 1:N]   # NaN until computed (chance_bounds)
+        Σ = [fill(eltype(P0)(NaN), nx, nx) for _ in 1:N]   # NaN until propagated or supplied by a covariance solve
 
         Sβ[N] = deepcopy(Qfβ)
         S[N] = deepcopy(Qf)
@@ -453,9 +463,10 @@ end
 """
     Soffc{TY}
 
-Container for the Stochastic Optimal Feedback-Feedforward Control problem.
-Built by `build_soffc`; results in `soffc.sol.x/u/p/s(/σ)`, `soffc.cost`, and as
-matrices with the gains in `soffc.lqg` (`P⁻`, `P⁺`, `S`, `Σ`, `K`, `L`).
+Container for stochastic optimal feedforward-feedback control.
+`build_soffc` resolves the backend request in `soffc.formulation`.
+After solving, read the trajectory in `soffc.sol`, the expected cost in
+`soffc.cost` and the available matrices and gains in `soffc.lqg` (`P⁻`, `P⁺`, `S`, `Σ`, `K`, `L`).
 
 Solved either as the complete SOFFC NLP (`solve!(soffc)`), or by the bi-level
 approximation: restricting the policy search to the family of SOOC solutions
@@ -481,12 +492,13 @@ mutable struct Soffc{TY<:Real}
     λ::TY     # λ of the last bi-level (fixed-λ or searched) solve; NaN after a complete solve
 
     backend::AbstractBackend  # how the NLP is modelled/solved (see JuMPBackend)
-    chance_bounds::Union{Bool,Symbol}
+    formulation::Symbol  # Resolved SOFFC formulation for this problem
+    chance_bounds::Bool
 
     # Internal "built-with" state of the current JuMP model (rebuild detection)
     chol::Bool
     helper_path::Symbol       # :tracing | :oracle
-    autoscale::Union{Bool,Symbol} # autoscale: false | true | :P | :S (rescale the P/S variables and rows)
+    autoscale::Union{Bool,Symbol} # :P scales both P and Σ, :S scales S, true scales both groups
     scale_p::Vector{TY}       # variable-facing scale for `p` and `σ`
     scale_s::Vector{TY}       # variable-facing scale for `s`
 

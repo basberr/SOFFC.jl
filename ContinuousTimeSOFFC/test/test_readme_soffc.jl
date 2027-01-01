@@ -2,7 +2,7 @@ using ContinuousTimeSOFFC
 
 backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing, discretization=:gaussradau, chance_bounds=false)
 
-#using ContinuousTimeSOFFCExa   # loads the ExaBackend extension
+#import ContinuousTimeSOFFCExa   # loads the ExaBackend extension
 #backend = ExaBackend(linear_solver=:ma97, device = nothing, eval_on = :host) #:ma97
 
 const problem_name = "cartpole"

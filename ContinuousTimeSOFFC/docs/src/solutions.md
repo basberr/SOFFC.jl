@@ -63,9 +63,10 @@ solve!(soffc; init=deter.sol)
 soffc.sol.x   # nx × N  mean states
 soffc.sol.u   # nu × N  open-loop control
 soffc.sol.p   # nc × N  estimation error covariance vech(P)
-soffc.sol.s   # nc × N  cost-to-go vech(S)
+soffc.sol.L   # nu × nx × N  feedback gains from the direct solve
+soffc.sol.s   # nc × N  cost-to-go vech(S), when available
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), when available
-soffc.cost    # expected cost
+soffc.cost    # approximate expected cost
 
 # Covariances as matrices
 soffc.lqg.P   # Vector of nx × nx matrices — estimation error covariance P(t)
@@ -79,11 +80,10 @@ soffc.lqg.K   # Vector of nx × ny matrices — Kalman gains
 The state estimate $\hat x(t)$ has covariance $\Sigma(t)$ about the mean
 trajectory. State chance constraints use the closed-loop state covariance
 $\Sigma(t) + P(t)$.
-JuMP propagates `Σ` when chance bounds are enabled or any entry of
-`Σ_min` or `Σ_max` is finite. Exa also provides it for full KKT
-covariance solves and both reduced SOFFC formulations. Use `soffc.sol.σ`
-for packed values and `soffc.lqg.Σ` for matrices. See [Using ExaBackend](@ref)
-for the solver choices.
+With JuMP, `soffc.formulation` determines which matrix is available.
+The `:cost_to_go` solve returns `sol.s` and the `:covariance` solve returns
+`sol.σ`. The other field is `nothing`. Reduced Exa solves may return both.
+See [Using ExaBackend](@ref) for the solver choices.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last

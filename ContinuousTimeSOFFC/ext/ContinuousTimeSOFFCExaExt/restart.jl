@@ -3,7 +3,7 @@
 # Store the primal-dual restart beside the saved solution unless
 # ExaBackend(kwargs = (; warm_state = false)) disables it.
 _warm_path(cfg) = get_filename(cfg) * ".warm"
-_use_warm(cfg) = get(cfg.backend.kwargs, :warm_state, true) !== false &&
+_use_warm(cfg) = isnothing(cfg.fun.constraints) && get(cfg.backend.kwargs, :warm_state, true) !== false &&
     (!(cfg isa Det) || cfg.discretization === :implicit_midpoint)
 
 # The SOFFC model a warm state belongs to (a :covariance noise-0 and noise-1 NLP have the
@@ -18,7 +18,7 @@ function _save_warm(cfg, sol)
             (version=2, ws=CTE.warm_state(sol), x=Matrix(sol.x), u=Matrix(sol.u),
                 node_u=isnothing(sol.nlp) ? nothing : cfg.sol.u,
                 form=_form(sol.engine.prob), disc=cfg.discretization,
-                policy=cfg isa Soffc ? cfg.backend.gain_policy : :explicit))
+                policy=cfg isa Soffc ? ContinuousTimeSOFFC._feedback_backend(cfg.data, cfg.backend, cfg.formulation).gain_policy : :explicit))
     catch err
         err isa InterruptException && rethrow()
         @debug "ExaBackend: warm state not saved" exception = err
@@ -45,7 +45,7 @@ function _load_warm(cfg, b::ExaBackend, xg, ug)
         form = get(d, :form, (:cost_to_go, 0))
         # Older solves always included any mixed curvature present in the cost.
         legacy_match = form == (b.formulation, b.noise_order) &&
-            (b.cross_terms || cfg.fun.user_fun.N_fun === nothing)
+            (b.cross_terms || cfg.fun.N_fun === nothing)
         (form == _form(b) || legacy_match) || return nothing
     end
     same(a, c) = size(a) == size(c) && isapprox(a, c; rtol=1e-8, atol=1e-10)
@@ -58,7 +58,7 @@ function _load_warm(cfg, b::ExaBackend, xg, ug)
     return d.ws
 end
 
-# Snapshot array options such as L_ub and substeps, leaving solver and
+# Snapshot array options such as substeps, leaving solver and
 # device objects alone. The backend itself may still refer to the live arrays.
 _snapshot(x) = x
 _snapshot(x::AbstractArray) = copy(x)

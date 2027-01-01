@@ -44,7 +44,8 @@ kind_of
 
 ## Experimental state chance constraints
 
-[`solve_chance`](@ref) requires a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
+[`solve_chance`](@ref) supports `SOOCProblem` and `SOFFCProblem` with fixed or free final time.
+Feedback problems require `formulation=:covariance`.
 See [State chance constraints](chance.md) for the probability model and
 [Chance solver options and status](@ref) for defaults and convergence checks.
 

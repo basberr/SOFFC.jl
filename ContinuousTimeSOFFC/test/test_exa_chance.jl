@@ -1,6 +1,8 @@
 module ExaChanceTests
 
-using Test, ContinuousTimeSOFFC, ContinuousTimeSOFFCExa
+using Test, ContinuousTimeSOFFC
+import ContinuousTimeSOFFCExa
+import ContinuousTimeSOFFCExa: InRegion, Interval, Disk, solve_chance
 import ContinuousTimeSOFFC: Dimensions, ProblemData, build_funcs
 const ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
 
@@ -19,9 +21,9 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test ExaBackend(chance_path=path).method === :reduced_kkt
     @test ExaBackend(chance_terminal=InRegion(position,Interval(0.,1.))).method === :reduced_kkt
     @test ExaBackend(ExaBackend(); chance_bounds=0.95).method === :full_kkt
-    @test b.formulation === :covariance && b.gain_policy === :eliminated
+    @test b.formulation === :auto && b.gain_policy === :auto
     cleared = ExaBackend(b; chance_bounds=nothing, chance_path=nothing)
-    @test cleared.formulation === :cost_to_go && cleared.gain_policy === :explicit
+    @test cleared.formulation === :auto && cleared.gain_policy === :auto
     @test cleared.path_probability == b.path_probability
     @test ExaBackend(b; method=:full_kkt).gain_policy === :explicit
     @test ExaBackend(b; noise_order=1).chance_path === path
@@ -32,7 +34,7 @@ path(x,t,p) = x[2]^2 - 4 - t*p.η
     @test_throws ArgumentError ExaBackend(chance_bounds=0.95, formulation=:cost_to_go)
     @test ExaBackend(b; eltype=Float32).eltype === Float32
     @test_throws ArgumentError ExaBackend(kwargs=(;chance_bounds=0.9))
-    @test JuMPBackend(chance_bounds=:state).chance_bounds === :state
+    @test JuMPBackend(chance_bounds=true).chance_bounds
 
     d = Dimensions(N=11,nx=2,nu=1,nw=1,ny=1,nn=1)
     settings = (; T=1.5, x0=zeros(2), P0=[.001 0.; 0. .001],

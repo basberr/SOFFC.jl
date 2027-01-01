@@ -22,60 +22,54 @@ The package also supports deterministic optimal control and stochastic optimal o
 
 # Getting started
 
-```julia 
+An overdamped spring with unit damping has one state, the displacement `x[1]`.
+The two controls are the applied force `f` and the added stiffness `k`.
+Increasing the total stiffness `p.k0 + k` helps suppress random
+displacements, even when the mean is zero.
+
+```julia
 using ContinuousTimeSOFFC
 
-# Problem name
-const problem_name = "cartpole_continuous"
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
 
-# Scalar problem parameters
-par = (; mp=0.01, mc=1.0, l=0.5, g=9.81, σ=0.01, η=0.01)
-
-# Dynamics, costs, outputs
 function dynamics(x, u, t, p)
-    (; mp, mc, l, g, σ) = p
-    q, θ, q̇, θ̇ = x
-    D = mc + mp * sin(θ)^2
-    q̈ = (u[1] + mp * sin(θ) * (l * θ̇^2 + g * cos(θ))) / D
-    θ̈ = -(g * sin(θ) + q̈ * cos(θ)) / l
-    f = [q̇, θ̇, q̈, θ̈]
-    G = [ 0 0; 0 0; σ*u[1]/D  0; 0  -σ*u[1]*cos(θ)/(l*D)]
-    return f, G
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
 end
 
 function costs(x, u, t, p)
-    # Track an upright pole at rest.
-    q = 6.0 * (x[2] - π)^2 + 0.3 * (x[3]^2 + x[4]^2)
-    return q + 0.5 * u[1]^2, q
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
 end
 
-outputs(x, t, p) = (x[1:2], p.η * eye(2))
+outputs(x, t, p) = (x, [p.η;;])
 
-dim = (; N=101, nx=4, nu=1, ny=2, nw=2)
 prob = build_problem(;
-    problem_name, dim, par, dynamics, costs, outputs,
-    T=1.0, x0=zeros(dim.nx), P0=1e-4 * eye(dim.nx),
-    u_min=[-50.0], u_max=[50.0],
-    x_min=[-10.0, -2π, -50.0, -50.0],
-    x_max=[ 10.0,  2π,  50.0,  50.0],
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
 )
 
-# Use a noise-free trajectory to initialise the feedback controller.
-deter = build_det(prob)
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
+
 solve!(deter; init=0.0)
-
-soffc = build_soffc(prob)
+solve!(sooc; init=deter.sol)
 solve!(soffc; init=deter.sol)
-
-soffc.sol.x, soffc.sol.u    # mean states and open-loop controls
-soffc.sol.p, soffc.sol.s    # vech of the estimation covariance P and cost-to-go S
-soffc.lqg.K, soffc.lqg.L    # Kalman and control gains
 ```
 
-`build_problem` compiles the model once. Choose `build_det` for a noise-free
-plan, `build_sooc` for an open-loop plan under uncertainty or `build_soffc`
-for feedback from noisy observations. Each builder prepares a problem that
-`solve!` optimises. The [settings guide](docs/src/options.md#parameter-dependent-settings)
+Compare the added stiffness in `deter.sol.u[2, :]`, `sooc.sol.u[2, :]`
+and `soffc.sol.u[2, :]`. The three problems share the parameters and
+compiled functions. Use `set_par!(prob; σ=0.2)` to update all three
+before their next solves.
+
+For a more detailed example, follow the [cart-pole tutorial](docs/src/getting_started.md).
+The [settings guide](docs/src/options.md#parameter-dependent-settings)
 shows how to define bounds as functions of the parameters.
 
 To use ExaModels and MadNLP, load `ContinuousTimeSOFFCExa` and pass

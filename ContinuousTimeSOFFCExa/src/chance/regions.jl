@@ -85,6 +85,7 @@ end
 # native full KKT. Other shapes require one integrated probability.
 function _terminal_event(p,event,q,floor; native=false)
     isnothing(event) && return nothing,nothing
+    q isa _SigmaMargin && return event,nothing
     event isa InRegion || throw(ArgumentError("use chance_terminal=InRegion(map, region)"))
     q isa Real && .5 < q < 1 || throw(ArgumentError("expected one terminal probability in (0.5, 1)"))
     shape = event.region
@@ -155,6 +156,9 @@ end
 _box(d::Disk) = d.center,SVector(d.radius,d.radius)
 _box(r::Rectangle) = (r.upper+r.lower)/2,(r.upper-r.lower)/2
 _box(i::Interval) = [(i.upper+i.lower)/2],[(i.upper-i.lower)/2]
+_primal_value(x) = x
+_primal_value(x::ForwardDiff.Dual) = _primal_value(ForwardDiff.value(x))
+
 function _conditional_mass(rule,μ,C)
     center,h = _box(rule.shape)
     d = center-μ
@@ -163,27 +167,26 @@ function _conditional_mass(rule,μ,C)
     T = eltype(C)
     lo,hi = max(T(-10.),(d[1]-h[1])/a),min(T(10.),(d[1]+h[1])/a)
     lo >= hi && return zero(T),zeros(T,2),zeros(T,2,2)
-    cuts = collect(range(lo,hi,length=1+ceil(Int,ForwardDiff.value(hi-lo))))
-    # Split where a conditional normal crosses either edge. This resolves
-    # nearly perfectly correlated coordinates without a dense 2D grid.
-    disk = rule.shape isa Disk
-    for k in (-10.,0.,10.)
-        y = d[2]-k*c
-        if disk
-            A = a*a+b*b
-            B = a*d[1]+b*y
-            D = A*h[1]^2-(a*y-b*d[1])^2
-            # At tangency a dual's partials can break a tie at zero.
-            # Only take square roots of strictly positive primal values.
-            ForwardDiff.value(D) > 0 || continue
-            root = sqrt(D)
-            roots = ((B-root)/A,(B+root)/A)
+    # Resolve nearly rank-one Gaussians where the conditional mean crosses
+    # the boundary. Freeze split fractions, so cuts follow both moving limits
+    # without differentiating singular disk roots at tangency.
+    lower, upper = _primal_value(lo), _primal_value(hi)
+    cuts = collect(range(0.0, 1.0; length=1+ceil(Int,upper-lower)))
+    ax, by, cy, x0, y0 = _primal_value.((a, b, c, d[1], d[2]))
+    for k in (-10, 0, 10)
+        yk = y0 - k*cy
+        if rule.shape isa Disk
+            A, B = ax*ax + by*by, ax*x0 + by*yk
+            D = A*h[1]^2 - (ax*yk-by*x0)^2
+            D > 0 || continue
+            roots = ((B-sqrt(D))/A, (B+sqrt(D))/A)
         else
-            iszero(b) && continue
-            roots = ((y-h[2])/b,(y+h[2])/b)
+            iszero(by) && continue
+            roots = ((yk-h[2])/by, (yk+h[2])/by)
         end
         for z in roots
-            lo < z < hi && push!(cuts,z)
+            α = (z-lower)/(upper-lower)
+            64eps(Float64) < α < 1-64eps(Float64) && push!(cuts, α)
         end
     end
     sort!(cuts)
@@ -191,11 +194,12 @@ function _conditional_mass(rule,μ,C)
     for i in 2:length(cuts), (t,w) in rule.axis
         # A sine substitution smooths the square root at the disk rim.
         half = (cuts[i]-cuts[i-1])/2
-        z = cuts[i-1]+half*(1+sinpi(t/2))
-        height = if disk
+        iszero(half) && continue
+        z = lo + (hi-lo)*(cuts[i-1] + half*(1+sinpi(t/2)))
+        height = if rule.shape isa Disk
             x = a*z-d[1]
             rad = (h[1]-x)*(h[1]+x)
-            ForwardDiff.value(rad) > 0 ? sqrt(rad) : zero(rad)
+            _primal_value(rad) > 0 ? sqrt(rad) : zero(rad)
         else
             h[2]
         end
@@ -205,6 +209,7 @@ function _conditional_mass(rule,μ,C)
         v += w*half*(π/2)*cospi(t/2)*_normal_pdf(z) *
              SVector(p,z*p,dl-du,(z^2-1)*p,z*(dl-du),l*dl-u*du)
     end
+    v *= hi-lo
     v[1], L' \ [v[2],v[3]], (L' \ [v[4] v[5];v[5] v[6]] / L)/2
 end
 
@@ -252,12 +257,20 @@ end
 # Scale the multiplier step by the mean diagonal of the first control
 # weight so it follows a uniform change in objective units.
 function _region_scale(e,z)
-    if e isa Engine
+    if e isa Engine || e.prob isa SOOCProblem
+        # The reduced open-loop workspace omits the feedback control weight.
+        # Evaluate it at the first midpoint for consistent objective scaling.
+        base = e isa Engine ? e : e.nominal
         code = _weight_code(e.prob,_coefficient_key(e))
-        x = z[e.code.ox .+ (1:e.nx)]
-        u = z[e.code.ou .+ (1:e.nu)]
-        tf = e.oclk == 0 ? e.prob.data.T : z[e.code.otf+1]
-        _,R,_ = _running_weights(code,x,u,tf/e.M,_with_tf(e.prob.data,params(e),tf))
+        x = z[base.code.ox .+ (1:e.nx)]
+        u = z[base.code.ou .+ (1:e.nu)]
+        tf = base.oclk == 0 ? e.prob.data.T : z[base.code.otf+1]
+        t = tf/e.M
+        if e isa ReducedEngine
+            x = (base.x0c + x)/2
+            t /= 2
+        end
+        _,R,_ = _running_weights(code,x,u,t,_with_tf(e.prob.data,params(e),tf))
     else
         R = first(e.cache[].a.w.r.nodes).c.R
         e.nominal.oclk == 0 || (R = R / z[e.nominal.code.otf+1])
@@ -266,7 +279,7 @@ function _region_scale(e,z)
     isfinite(scale) && scale > 0 ? scale : 1.
 end
 
-function _region_update(r,step,scale,prior,tol,max_step)
+function _region_update(r,step,scale,prior,tol,max_step; openloop=false)
     a = _region_margin(r)
     isnothing(a) && return nothing
     # A moving target can cross several standard deviations per second.
@@ -281,6 +294,12 @@ function _region_update(r,step,scale,prior,tol,max_step)
         step *= .5
     elseif a.c*prior > 0 && .85abs(prior) < abs(a.c) < abs(prior)-tol
         step = min(2step,max_step)
+    end
+    # With no feedback gains, the covariance can be fixed. Near a boundary
+    # the probability gradient can then move the mean across the whole region.
+    # Limit the induced curvature step*g*g' to the local quadratic scale.
+    if openloop && !iszero(a.g)
+        step = min(step, (scale + 2norm(r.W)) / dot(a.g,a.g))
     end
     centering = a.hit < .5
     λ = max(0.,r.λ + (centering ? min(step,scale) : step)*a.c)

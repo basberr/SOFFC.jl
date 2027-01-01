@@ -323,8 +323,9 @@ solve during `build_iniguess`).
 
 Reduced KKT takes the mean trajectory and computes the moments internally.
 It preserves the optimized midpoint controls when the grids match.
-For other methods a SOFFC solution also supplies `P`, `S` and, when present,
-`Σ`. Full KKT covariance restarts also reuse the saved feedback gains.
+For other methods a SOFFC solution supplies the available moments.
+JuMP covariance restarts reuse saved gains and propagate the moments on
+the target grid with the requested noise order.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -339,7 +340,7 @@ build_iniguess(soffc, deter.sol)
 function build_iniguess(soffc::Soffc,
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     Kopt=nothing, Lopt=nothing, sopt=nothing, popt=nothing,
-    σopt=nothing, chance_bounds::Union{Bool,Symbol}=true,
+    σopt=nothing, chance_bounds::Bool=true,
     method::Symbol=:ode_exact)
 
     ini = _openloop_iniguess(soffc.data, soffc.fun, soffc.discretization, soffc.colloc,
@@ -349,15 +350,17 @@ function build_iniguess(soffc::Soffc,
         return nothing
     end
 
-    if isnothing(Kopt)
+    covariance = soffc.backend isa JuMPBackend && _needs_covariance(soffc)
+    if isnothing(Kopt) || (isnothing(sopt) && !_needs_covariance(soffc)) || covariance
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, ini.t, ini.t[end], soffc.discretization)
-        solve!(soffc.lqg; lqg_method=method, chance_bounds, colloc=soffc.colloc)
+        solve!(soffc.lqg; lqg_method=method, chance_bounds=chance_bounds || covariance, colloc=soffc.colloc)
+        covariance && _covariance_start!(soffc, ini, topt, Lopt)
         tsrc, K, L, S, P, Σ = soffc.lqg.tspan, soffc.lqg.K, soffc.lqg.L,
         vech.(soffc.lqg.S), vech.(soffc.lqg.P), vech.(soffc.lqg.Σ)
     else
         @info "Creating initial guess from loaded file."
-        tsrc, K, L, S, P, Σ = topt, Kopt, Lopt, sopt, popt, σopt
+        tsrc, K, L, S, P, Σ = topt, Kopt, Lopt, something(sopt, zero(popt)), popt, σopt
     end
 
     Kguess, Lguess, sguess, pguess, σguess = _pack_or_interp(tsrc, ini.t, K, L, S, P, Σ)
@@ -369,7 +372,7 @@ function build_iniguess(soffc::Soffc,
 end
 
 function build_iniguess(soffc::Soffc, uguess::_UGuess;
-    chance_bounds::Union{Bool,Symbol}=true,
+    chance_bounds::Bool=true,
     method::Symbol=:ode_exact)
     x_mat, u_mat, tsolver = _integrate_x_from_u(soffc.data, soffc.fun,
         soffc.discretization, soffc.colloc, uguess; method=method)
@@ -377,8 +380,11 @@ function build_iniguess(soffc::Soffc, uguess::_UGuess;
 end
 
 function build_iniguess(soffc::Soffc, sol::AbstractSolution;
-    chance_bounds::Union{Bool,Symbol}=true, method::Symbol=:ode_exact)
+    chance_bounds::Bool=true, method::Symbol=:ode_exact)
     soffc.discretization === :implicit_midpoint && return _midpoint_guess!(soffc,sol,method)
+    if sol isa SoffcSolution && soffc.backend isa JuMPBackend && _needs_covariance(soffc)
+        return build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method, Lopt=sol.L)
+    end
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, method)
     sol isa SoffcSolution || return nothing
 
@@ -386,16 +392,103 @@ function build_iniguess(soffc::Soffc, sol::AbstractSolution;
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     ini.p .= onto(sol.p)
-    if !isnothing(sol.L) && soffc.backend isa ExaBackend && soffc.backend.formulation === :covariance
+    if !isnothing(sol.L) && _needs_covariance(soffc)
         ini.L .= sol.t == ini.t ? sol.L : interp(sol.t, sol.L, ini.t)
         fill!(ini.s, 0)
-    elseif !all(iszero, sol.s)
+    elseif !isnothing(sol.s) && !all(iszero, sol.s)
         ini.s .= onto(sol.s)
     end
     sol.σ === nothing || (ini.σ .= onto(sol.σ))
     _clamp_moments!(soffc)
     @info "Restored available moments and gains from the SOFFC solution."
     return nothing
+end
+
+# A cost-to-go or partial guess can omit the estimate covariance. Complete
+# it with the current noise model before building or refreshing JuMP starts.
+function _jump_feedback_start!(soffc)
+    ini = soffc.ini
+    if _needs_covariance(soffc) && (isnothing(ini.L) || isnothing(ini.σ) || !all(isfinite, ini.σ))
+        build_iniguess(soffc, ini.x, ini.u, ini.t)
+        ini = soffc.ini
+        if !all(isfinite, ini.σ)
+            @warn "Estimate covariance initialization failed. Starting Σ at zero."
+            fill!(ini.σ, 0)
+        end
+    end
+    return ini
+end
+
+# Do not interpolate through a pinned zero gain at the first node.
+function _gain_start(topt, Lopt, t)
+    gains = stack_to_3d(Lopt)
+    length(t) == length(topt) && t ≈ topt && return gains
+    pinned = size(gains,3) > 2 && iszero(view(gains,:,:,1))
+    nodes = (pinned ? 2 : 1):length(topt)
+    result = interp(topt[nodes], gains[:,:,nodes], t; type=:linear)
+    pinned && fill!(view(result,:,:,1), 0)
+    return result
+end
+
+# Complete the moments with the gain that JuMP will actually start from.
+function _covariance_start!(soffc, ini, topt, Lopt)
+    (; lqg, backend, fun, colloc) = soffc
+    (; x, u, t) = ini
+    (; P, Σ, L, Q, R, Qf) = lqg
+    cross = backend.cross_terms && !isnothing(fun.N_fun)
+    isnothing(Lopt) && !cross && backend.noise_order == 0 && return
+    par = _at_time(get_par_array(soffc.data.par), t[end])
+    args(j) = (x[:,j], u[:,j], t[j], x[:,j], par)
+    mixed = cross ? [reshape(fun.N_fun(args(j)...), size(x,1), size(u,1)) for j in eachindex(t)] : nothing
+    if !isnothing(Lopt) || cross
+        # Reject an incomplete Riccati or Lyapunov integration as a unit.
+        prevL, prevΣ = copy.(L), copy.(Σ)
+        prevS = isnothing(Lopt) ? copy.(lqg.S) : nothing
+        continuous = lqg.continuous_riccati
+        if isnothing(Lopt)
+            err = solve_discrete_S!(lqg, colloc; mixed)
+        else
+            gains = _gain_start(topt, Lopt, t)
+            foreach(copyto!, L, eachslice(gains; dims=3))
+            _hold_gain_endpoint!(L, soffc.discretization)
+            err = 0.0
+        end
+        isfinite(err) && (err = solve_discrete_Σ!(lqg, colloc))
+        if !isfinite(err) || !all(m -> all(isfinite, m), L) || !all(m -> all(isfinite, m), Σ)
+            @warn "Feedback initialization failed. Keeping the original LQG gains and moments."
+            L .= prevL
+            Σ .= prevΣ
+            isnothing(prevS) || (lqg.S .= prevS)
+            lqg.continuous_riccati = continuous
+        end
+    end
+    backend.noise_order == 1 && _refine_noise_start!(lqg, colloc, fun.noise_maps(), args)
+    cost = [_covariance_cost(Q[j], R[j], cross ? mixed[j] : nothing, L[j], P[j], Σ[j]) for j in eachindex(t)]
+    lqg.cost = dot(Qf, P[end] + Σ[end]) + integrate_cost(cost, t, soffc.discretization, colloc)
+end
+
+# Freeze the noise corrections during each pass. Keep the last usable
+# moments if a forward solve fails or the fixed-point steps start growing.
+function _refine_noise_start!(lqg, colloc, maps, args)
+    isempty(maps.process) && isempty(maps.sensor) && return
+    (; P, Σ, K, L, G, H) = lqg
+    previous = Inf
+    for _ in 1:6
+        GG = [_process_covariance(nothing, maps, G[j], P[j], Σ[j], L[j], args(j)...) for j in eachindex(P)]
+        invHH = [inv(_sensor_covariance(maps, H[j], P[j], Σ[j], args(j)...)) for j in eachindex(P)]
+        prevP, prevΣ, prevK = copy.(P), copy.(Σ), copy.(K)
+        err = solve_discrete_P!(lqg, colloc; GG, invHH)
+        err = max(err, solve_discrete_Σ!(lqg, colloc))
+        step = maximum(j -> max(norm(P[j] - prevP[j]), norm(Σ[j] - prevΣ[j])), eachindex(P))
+        if !isfinite(err) || !isfinite(step) || step > previous
+            P .= prevP
+            Σ .= prevΣ
+            K .= prevK
+            break
+        end
+        P ≈ prevP && Σ ≈ prevΣ && break
+        previous = step
+    end
 end
 
 # Apply entrywise diagnostic bounds to warm starts in physical coordinates.

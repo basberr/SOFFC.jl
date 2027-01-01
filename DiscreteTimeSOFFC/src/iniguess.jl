@@ -176,9 +176,8 @@ solution `sol` (`deter.sol`, `sooc.sol` or `soffc.sol`), or from a mean trajecto
 completed by a (delay-free) discrete LQG solve around the trajectory, stored in
 `soffc.lqg`, unless given (`Kopt`, …, typically from a saved SOFFC file).
 
-From `deter.sol` or `sooc.sol` only `x` and `u` are used. From a SOFFC solution
-(`soffc.sol`) its `P⁻`, `S` and, when present, `Σ` are reloaded as well; the gains
-still come from the LQG solve.
+From `deter.sol` or `sooc.sol` only `x` and `u` are used. A SOFFC solution
+also supplies the available moments and, for covariance feedback, the gains.
 
 The recommended guess for a SOFFC solve is the LQG completion of the
 deterministic solution:
@@ -190,22 +189,26 @@ soffc = build_soffc(prob)
 solve!(soffc; init=deter.sol)
 ```
 
-`chance_bounds` (default `true`) is forwarded to the LQG completion, which then
-fills `ini.σ`, the guess of the chance-constrained model.
+Covariance starts reuse supplied feedback gains and propagate the moments
+on the target grid. For cost-to-go, `chance_bounds=true` also fills `ini.σ`.
 """
 function build_iniguess(soffc::Soffc,
     xopt::AbstractMatrix, uopt::AbstractMatrix, topt::AbstractVector;
     Kopt=nothing, Lopt=nothing, sopt=nothing,
-    popt=nothing, σopt=nothing, chance_bounds::Union{Bool,Symbol}=true)
+    popt=nothing, σopt=nothing, chance_bounds::Bool=true)
 
     # the open-loop covariance is not needed: the LQG provides P⁻
     ini = _openloop_iniguess(soffc.data, soffc.fun, xopt, uopt, topt; with_P=false)
     tguess = ini.t
 
-    if isnothing(Kopt)
+    if isnothing(Kopt) || isnothing(sopt) || _needs_covariance(soffc)
         @info "Completing initial guess with LQG solution."
         soffc.lqg = build_lqg(soffc.data, soffc.fun, ini.x, ini.u, tguess; δ=0.0)
-        solve!(soffc.lqg; chance_bounds=chance_bounds)
+        if _needs_covariance(soffc)
+            _covariance_start!(soffc, ini, topt, Lopt)
+        else
+            solve!(soffc.lqg; chance_bounds)
+        end
 
         Kguess = stack_to_3d(soffc.lqg.K)
         Lguess = stack_to_3d(soffc.lqg.L)
@@ -216,7 +219,7 @@ function build_iniguess(soffc::Soffc,
         @info "Creating initial guess from loaded file."
         Kguess = interp(topt, stack_to_3d(Kopt), tguess)
         Lguess = interp(topt, stack_to_3d(Lopt), tguess)
-        sguess = interp(topt, sopt, tguess)
+        sguess = interp(topt, something(sopt, zero(popt)), tguess)
         pguess = interp(topt, popt, tguess)
         σguess = interp(topt, σopt, tguess)
     end
@@ -226,24 +229,76 @@ function build_iniguess(soffc::Soffc,
     return _clamp_moments!(soffc)
 end
 
-build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Union{Bool,Symbol}=true) =
+build_iniguess(soffc::Soffc, uguess::_UGuess; chance_bounds::Bool=true) =
     build_iniguess(soffc, _rollout(soffc.data, soffc.fun, uguess)...; chance_bounds)
 
-build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Union{Bool,Symbol}=true) =
+build_iniguess(soffc::Soffc, sol::AbstractSolution; chance_bounds::Bool=true) =
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
 
-# From a SOFFC solution: x, u and the gains as above (LQG solve around x, u), then
-# the solution's own P⁻, S and (when it has one) Σ, interpolated if the grids differ.
-function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Union{Bool,Symbol}=true)
+# A cost-to-go start can reuse P⁻ and S directly.
+function build_iniguess(soffc::Soffc, sol::SoffcSolution; chance_bounds::Bool=true)
+    if _needs_covariance(soffc)
+        return build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds, Lopt=sol.L)
+    end
     build_iniguess(soffc, sol.x, sol.u, sol.t; chance_bounds)
     ini = soffc.ini
     onto(v) = (size(v, 2) == length(ini.t) && sol.t ≈ ini.t) ? v : interp(sol.t, v, ini.t)
     ini.p .= onto(sol.p)
-    ini.s .= onto(sol.s)
+    isnothing(sol.s) || (ini.s .= onto(sol.s))
     sol.σ === nothing || (ini.σ .= onto(sol.σ))
     _clamp_moments!(soffc)
-    @info "Initial guess from a SOFFC solution: P⁻, S$(sol.σ === nothing ? "" : ", Σ") reloaded, gains from the LQG solve."
+    @info "Restored available moments and gains from the SOFFC solution."
     return nothing
+end
+
+# A cost-to-go or partial guess can omit the estimate covariance. Complete
+# it with the current noise model before building or refreshing JuMP starts.
+function _jump_feedback_start!(soffc)
+    ini = soffc.ini
+    if _needs_covariance(soffc) && (isnothing(ini.L) || isnothing(ini.σ) || !all(isfinite, ini.σ))
+        build_iniguess(soffc, ini.x, ini.u, ini.t)
+        ini = soffc.ini
+        if !all(isfinite, ini.σ)
+            @warn "Estimate covariance initialization failed. Starting Σ at zero."
+            fill!(ini.σ, 0)
+        end
+    end
+    return ini
+end
+
+# Do not interpolate through a pinned zero gain at the first node.
+function _gain_start(topt, Lopt, t)
+    gains = stack_to_3d(Lopt)
+    length(t) == length(topt) && t ≈ topt && return gains
+    pinned = size(gains,3) > 2 && iszero(view(gains,:,:,1))
+    nodes = (pinned ? 2 : 1):length(topt)
+    result = interp(topt[nodes], gains[:,:,nodes], t; type=:linear)
+    pinned && fill!(view(result,:,:,1), 0)
+    return result
+end
+
+# Complete the moments with the gain that JuMP will actually start from.
+function _covariance_start!(soffc, ini, topt, Lopt)
+    (; lqg, backend, fun) = soffc
+    (; x, u, t) = ini
+    dt = t[end] / (length(t) - 1)
+    par = _trajectory_parameters(soffc.data.par, t[end])
+    args(j) = (x[:,j], u[:,j], t[j], x[:,j], dt, par)
+    mixed = backend.cross_terms && !isnothing(fun.N_fun) ?
+        [reshape(fun.N_fun(args(j)...), size(x,1), size(u,1)) for j in 1:length(t)-1] : nothing
+    if isnothing(Lopt)
+        solve_control!(lqg; mixed)
+    else
+        gains = _gain_start(topt, Lopt, t)
+        foreach(copyto!, lqg.L, eachslice(gains; dims=3))
+        lqg.L[end] .= lqg.L[end-1]
+    end
+    maps = backend.noise_order == 1 ? fun.noise_maps() : nothing
+    solve_estimation!(lqg; chance_bounds=true, maps, args)
+    (; Q, R, Qf, P⁺, Σ, L) = lqg
+    lqg.cost = dot(Qf, P⁺[end] + Σ[end]) + sum(
+        _covariance_cost(Q[j], R[j], isnothing(mixed) ? nothing : mixed[j], L[j], P⁺[j], Σ[j])
+        for j in eachindex(Q))
 end
 
 # Apply entrywise diagnostic bounds to warm starts in physical coordinates.

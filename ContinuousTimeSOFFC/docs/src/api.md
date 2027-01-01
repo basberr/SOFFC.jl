@@ -5,6 +5,11 @@
 ```@docs
 build_problem
 Problem
+saturation
+InRegion
+Interval
+Disk
+Rectangle
 ```
 
 ## Choosing a formulation

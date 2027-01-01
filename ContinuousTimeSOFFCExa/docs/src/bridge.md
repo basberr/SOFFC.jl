@@ -5,7 +5,22 @@ The package extension translates the model and stores the result on the
 problem passed to `solve!`. For the direct Exa API, start with the
 [pendulum example](index.md).
 
+## Scope of the bridge
+
+Full KKT uses implicit Euler. Reduced KKT uses implicit midpoint. Choose
+full KKT for a comparison on the same grid as JuMP's implicit Euler method.
+
+Use a fixed initial state for such comparisons. Exa pins free `NaN` components
+to the initial guess and rejects a nontrivial initial box. Mean-dependent
+callbacks with `x̄`, matrix bounds and `chol=true` require JuMP. Both backends
+accept `cross_terms=true` and `noise_order=1` for SOFFC.
+
 ## Solve a model
+
+An overdamped spring with unit damping has one state, the displacement `x[1]`.
+The two controls are the applied force `f` and the added stiffness `k`.
+Increasing the total stiffness `p.k0 + k` helps suppress random
+displacements, even when the mean is zero.
 
 Loading `ContinuousTimeSOFFCExa` activates the extension. If you installed
 the umbrella package, replace the two imports below with
@@ -15,16 +30,28 @@ the umbrella package, replace the two imports below with
 using ContinuousTimeSOFFC
 import ContinuousTimeSOFFCExa as Exa
 
-dynamics(x, u, t, p) = ([u[1] - x[1]], [p.σ;;])
-costs(x, u, t, p) = (x[1]^2 + u[1]^2, x[1]^2)
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
+
+function dynamics(x, u, t, p)
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
+end
+
+function costs(x, u, t, p)
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
+end
+
 outputs(x, t, p) = (x, [p.η;;])
 
 prob = build_problem(;
-    problem_name = "toy",
-    dim = (; N=51, nx=1, nu=1, ny=1, nw=1),
-    par = (; σ=0.1, η=0.05),
-    T = 1.0, x0 = [1.0],
-    dynamics, costs, outputs,
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
 )
 
 backend = ExaBackend(method=:reduced_kkt)
@@ -58,13 +85,15 @@ guide](guide.md) covers the formats accepted by both APIs.
 | Include mixed state–control cost terms | `ExaBackend(backend; cross_terms=true)` also includes them in `simulate!` with `cost_approx=true`. |
 
 Copying a backend with `ExaBackend(backend; ...)` preserves its KKT method.
-Changing `noise_order` or enabling or disabling chance constraints resets
-the default [feedback formulation](formulation.md). Pass `formulation`
-explicitly to override it. The gain policy is preserved within reduced
-covariance and reset to the appropriate default when entering or leaving it.
+It also preserves your [feedback formulation](formulation.md) request.
+With `formulation=:auto`, `build_soffc` selects `:covariance` for chance
+constraints, terminal targets or `noise_order=1`, and `:cost_to_go` otherwise.
+Read the result in `soffc.formulation`. An explicit `:cost_to_go` request
+raises an error when covariance feedback is required.
 
 For example, the following solve starts from the cost-to-go solution above
-and includes first-order noise effects.
+and enables first-order noise corrections. The spring has constant
+noise amplitudes, so their derivatives vanish in this example.
 
 ```julia
 feedback = ExaBackend(backend; noise_order=1)
@@ -95,7 +124,7 @@ P, S = nlp.P(t), nlp.S(t)
 - `P` is the state covariance in SOOC and the estimation error covariance
   in SOFFC. Use `soffc.sol.σ` or `soffc.lqg.Σ` for the estimate covariance
   when available. With explicit reduced gains, `grid.S` and `nlp.S` are
-  `nothing` and `soffc.sol.s` is a zero placeholder.
+  `nothing`, as is `soffc.sol.s`.
 - Keep `sol.nlp` when saving reduced solutions for `compute_cost!`. Det
   and SOOC use `nlp.u.values` at interval midpoints. SOOC integrates the
   covariance on every substep with one state weight per nominal interval.
@@ -119,7 +148,7 @@ constraint and bound multipliers. This works with `warm_start=false`.
 The separate `warm_start` option changes the barrier and bound push.
 
 Parameter values and the initial distribution can change in place.
-Changing the horizon, bounds (including gain bounds), backend or solver
+Changing the horizon, state or control bounds, backend or solver
 options such as `tol`, `max_iter`, `print_iter`, `mu_adaptive` and `warm_start`
 requires a rebuild. Changing `autoscale` or `nlp_scaling` matters only
 for full KKT. Reduced KKT disables NLP scaling. A rebuild can still use
@@ -133,9 +162,56 @@ stochastic solves and reduced deterministic solves also save a matching
 primal-dual restart beside the trajectory. Set `kwargs=(; warm_state=false)`
 on the backend to skip reading and writing that extra file.
 
-## Add chance constraints
+## Path and terminal constraints
 
-Pass the events directly to `ExaBackend`. For a reaching task, let
+Define state constraints on the continuous-time problem. Reuse the
+spring model above, with a chance constraint on displacement and a
+terminal target around the rest position.
+
+```julia
+bounded = build_problem(;
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
+    path = (x,t,p) -> x[1]^2, path_max = 2.0, chance_path = true,
+    target = InRegion((x,t,p) -> x[1], Interval(-0.4, 0.4); probability=0.95),
+)
+soffc = build_soffc(bounded, ExaBackend(method=:reduced_kkt))
+solve!(soffc; init=deter.sol)
+```
+
+Use `import ContinuousTimeSOFFCExa as Exa` with `using ContinuousTimeSOFFC`.
+The unqualified region constructors above belong to `ContinuousTimeSOFFC`.
+The standalone Exa interface uses `Exa.InRegion` and a separate probability.
+
+The path includes both endpoints. Only the last node receives terminal
+constraints. Both methods support nominal rows on the CPU with
+`linear_solver=:auto` or `:mumps`. These rows require a rebuild on each
+solve, so `iterative=true` reuses the trajectory without the multipliers.
+
+For SOOC and SOFFC, `chance_path` and `chance_terminal` independently tighten each
+finite side by `p.κ` projected standard deviations. Both default to `false`.
+Enable each flag on `build_problem` only with its matching callback and
+inequality bounds. Set `chance_bounds=true` for the same convention on state boxes.
+Control bounds apply to nominal commands. To model the actuator in the
+dynamics, use e.g. `saturation(u[1], -p.limit, p.limit)`.
+A `target` works without a `terminal` callback or any chance flag. It enforces
+membership at the mean for Det and a joint Gaussian hit probability for
+SOOC and SOFFC. Use a direct full solver
+or reduced KKT for SOOC chance constraints and targets.
+
+## Probability-based events
+
+For a reaching task, use `InRegion` when success means landing anywhere
+inside the target. Exa linearizes the position map and integrates its
+Gaussian approximation over the region. This matters at the center of
+a disk, where the gradient of squared distance vanishes. For example,
+a centered isotropic Gaussian with standard deviation equal to the disk
+radius on each axis has only a 39.3% hit probability.
+
+Use either the problem-level `target` or the explicit backend event below.
+Backend events apply to SOOC and SOFFC. Deterministic solves ignore them.
+To set separate probability levels, let
 `obstacle(x, t)` return inequalities with feasible side `≤ 0` and
 `position(x)` return the two coordinates of the hand. Given a disk with
 the desired `center` and `radius`, combine the events as follows.

@@ -1,4 +1,4 @@
-import Random, JuMP
+import Random, JuMP, SparseArrays
 using Test, LinearAlgebra, DiscreteTimeSOFFC
 
 @testset "Named tuple inputs" begin
@@ -120,22 +120,34 @@ end
         costs=(x,u,t,p) -> (x[1]^2 + u[1]^2, x[1]^2),
         outputs=(x,t,p) -> (x, [1.0;;]))
     sooc = build_sooc(prob; P_max=[0.1;;])
-    soffc = build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    @test_throws ArgumentError build_soffc(prob; S_max=[5.0;;], Σ_max=[1.0;;])
+    riccati = build_soffc(prob; S_max=[5.0;;])
+    soffc = build_soffc(prob; P_max=[0.1;;], Σ_max=[1.0;;])
+    @test riccati.formulation == :cost_to_go
+    @test soffc.formulation == :covariance
     for limits in ((; P_max=[0.1;;]), (; S_min=[0.0;;]), (; Σ_max=[1.0;;]))
         constrained = build_soffc(prob; limits...)
         @test_throws ArgumentError solve!(constrained; λ=0.5)
         @test_throws ArgumentError solve!(constrained; bilevel_approx=true)
     end
-    for q in (sooc, soffc)
+    for q in (sooc, riccati, soffc)
         solve!(q; init=0.0, print_iter=false)
         @test is_solved(q)
         @test q.sol.x[1,1] ≈ 1.0
     end
-    @test soffc.sol.σ !== nothing
+    @test maximum(riccati.sol.s) <= 5.0
+    @test soffc.sol.σ !== nothing && isnothing(soffc.sol.s)
+    @test soffc.sol.L ≈ stack(soffc.lqg.L)
+    @test JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p ≈ soffc.sol.σ
+    @test iszero(soffc.sol.σ[:,1])
+    @test JuMP.lower_bound(soffc.mod[:σ][1,2]) == 0
+    @test_throws ArgumentError solve!(soffc, JuMPBackend(formulation=:cost_to_go))
     solve!(sooc; init=0.0, chol=true, print_iter=false)
     @test is_solved(sooc) && maximum(sooc.sol.p) <= 0.1
     solve!(soffc; init=0.0, chol=true, print_iter=false)
     @test is_solved(soffc) && maximum(soffc.sol.σ) <= 1.0
+    @test iszero(soffc.sol.σ[:,1])
+    @test (JuMP.value.(soffc.mod[:σ]) .* soffc.scale_p).^2 ≈ soffc.sol.σ
     set_par!(prob; a=0.5)
     solve!(sooc; init=0.0, print_iter=false)
     @test is_solved(sooc)
@@ -155,7 +167,10 @@ end
     @test_throws ArgumentError build_sooc(prob; P_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; S_max=[-1.0;;])
     @test_throws ArgumentError build_soffc(prob; Σ_max=[-1.0;;])
-    @test build_soffc(prob; Σ_max=[1.0;;]).chance_bounds == :covariance
+    @test_throws ArgumentError build_soffc(prob; Σ_min=[1e-6;;])
+    bounded_Σ = build_soffc(prob; Σ_max=[1.0;;])
+    @test !bounded_Σ.chance_bounds
+    @test DiscreteTimeSOFFC._needs_covariance(bounded_Σ)
     @test build_soffc(prob; Σ_max=[Inf;;]).chance_bounds == false
     q = build_det(prob)
     solve!(q; init=0.0, print_iter=false)
@@ -236,4 +251,158 @@ end
     Random.seed!(22)
     simulate!(traj, q)
     @test traj.xs == first_run
+end
+
+@testset "Feedback formulation and first-order noise" begin
+    args = (; dim=(;N=11, nx=1, nu=1, ny=1, nw=1), T=1.0, x0=[0.0], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]-0.25x[1]], [0.25+0.04x[1]+0.03u[1];;]),
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], 6*(x[1]-1.6)^2))
+    base = JuMPBackend(cross_terms=true)
+    ric = JuMPBackend(base; formulation=:cost_to_go)
+    @test_throws ArgumentError JuMPBackend(formulation=:unknown)
+    @test_throws ArgumentError JuMPBackend(noise_order=2)
+    @test_throws ArgumentError JuMPBackend(ric; noise_order=1)
+    prob = build_problem(; args...)
+    @test !isnothing(prob.fun.N_fun)
+    @test !hasproperty(prob.fun.user_fun, :N_fun)
+    @test !hasproperty(prob.fun.user_fun, :noise_maps)
+    q = build_soffc(prob, base)
+    @test base.formulation === :auto && q.formulation === :cost_to_go
+    @test build_soffc(prob, JuMPBackend(base; chance_bounds=true)).formulation === :covariance
+    @test build_soffc(prob, JuMPBackend(base; noise_order=1)).formulation === :covariance
+    for event in ((; path=(x,t,p)->x[1], path_max=2., chance_path=true),
+                  (; terminal=(x,t,p)->x[1], term_max=2., chance_terminal=true),
+                  (; target=InRegion((x,t,p)->x[1], Interval(-2,2); probability=0.95)))
+        bounded = build_problem(; args..., event...)
+        @test build_soffc(bounded, base).formulation === :covariance
+        @test_throws ArgumentError build_soffc(bounded, ric)
+    end
+    opts = (; print_iter=false, save_inifile=false, tol=1e-8)
+    solve!(q; init=0.6, opts...)
+    @test is_solved(q)
+    J = q.cost
+    # The same mean and mixed cost should recover the Riccati gain.
+    seed = build_soffc(prob, JuMPBackend(base; formulation=:covariance))
+    build_iniguess(seed, q.sol.x, q.sol.u, q.sol.t)
+    @test seed.ini.L ≈ q.sol.L atol=1e-6
+    solve!(q, JuMPBackend(base; formulation=:covariance); iterative=true, opts...)
+    @test is_solved(q) && isnothing(q.sol.s) && !isnothing(q.sol.σ)
+    @test q.sol.L ≈ stack(q.lqg.L)
+    @test q.cost ≈ J rtol=1e-6
+    samples = reshape([0., 2., 4.], 1, 1, 3)
+    gains = DiscreteTimeSOFFC._gain_start([0., 1., 2.], samples, 0.:0.5:2.)
+    @test vec(gains) ≈ [0., 2., 2., 3., 4.]
+    saved_L = copy(q.sol.L)
+    solve!(q, JuMPBackend(base; noise_order=1); init=q.sol, opts...)
+    # Check the starting point, independently of whether the NLP repairs it.
+    ini = q.ini
+    @test ini.L ≈ saved_L
+    h = 0.1
+    P, Σ, L, K = vec(ini.p), vec(ini.σ), vec(ini.L), vec(ini.K)
+    @test Σ[1] == 0
+    for j in 1:10
+        P⁺ = j == 1 ? P[j] : (1 - h*K[j])*P[j]
+        G = 0.25 + 0.04 * ini.x[j] + 0.03 * ini.u[j]
+        HH = (0.2 + 0.02 * ini.x[j])^2 + 0.02^2*(P⁺ + Σ[j])
+        @test K[j]*(h*P[j] + HH) ≈ P[j]
+        GG = G^2 + 0.04^2*P⁺ + (0.04 - 0.03L[j])^2*Σ[j]
+        @test P[j+1] ≈ (1 - 0.25h)^2*P⁺ + h*GG
+        @test Σ[j+1] ≈ (1 - h*(0.25 + L[j]))^2*Σ[j] + h*K[j+1]*P[j+1]
+    end
+    @test is_solved(q)
+    @test q.cost ≈ 3.37831669128 rtol=1e-6
+    @test all(isfinite, q.sol.L)
+    maps = prob.fun.noise_maps()
+    @test length(maps.process) == length(maps.sensor) == 1
+    @test maps === prob.fun.noise_maps()
+
+    @testset "Complete covariance starts on build and update" begin
+        noisy = JuMPBackend(base; noise_order=1)
+        fresh = build_soffc(prob, noisy)
+        build_iniguess(fresh, 0.6)
+        switched = build_soffc(prob, base)
+        build_iniguess(switched, 0.6; chance_bounds=false)
+        solve!(switched, noisy; opts...)
+        @test is_solved(switched)
+        @test switched.ini.σ ≈ fresh.ini.σ
+        @test switched.ini.p ≈ fresh.ini.p
+
+        # Partial starts may contain a gain but no estimate covariance.
+        old = switched.ini
+        model = switched.mod
+        for form in (build_soffc(prob, noisy), switched)
+            form.ini = DiscreteTimeSOFFC.Iniguess(old.x, old.u, old.t, old.a, old.b,
+                old.c, old.g, old.h; old.K, old.L, old.s, old.p)
+            solve!(form; opts...)
+            @test is_solved(form)
+            @test form.ini.σ ≈ fresh.ini.σ
+        end
+        @test switched.mod === model
+    end
+
+    @test q.autoscale === true
+    @test isfinite(first(simulate!(Traj(q; n=4), q; cost_approx=true)))
+    solve!(q, ric; iterative=true, opts...)
+    @test is_solved(q) && q.formulation === :cost_to_go
+    @test q.cost ≈ J rtol=1e-6
+end
+
+@testset "Nonlinear state curvature with a constant control weight" begin
+    # A cart-pole angle penalty gives nonlinear Q and quadratic L'RL.
+    model = JuMP.Model()
+    JuMP.@variable(model, θ)
+    JuMP.@variable(model, L[1:1, 1:2])
+    Q = SparseArrays.sparse([2], [2], [cos(θ)], 2, 2)
+    R = [0.5;;]
+    P = [0.2 0.0; 0.0 0.3]
+    Σ = [0.4 0.1; 0.1 0.5]
+    gain = [0.3 -0.2]
+    values = Dict(θ => 0.4, L[1] => gain[1], L[2] => gain[2])
+    for mixed in (nothing, reshape([0.1, 0.2], 2, 1))
+        expr = DiscreteTimeSOFFC._covariance_cost(Q, R, mixed, L, P, Σ)
+        V = [Matrix{Float64}(I, 2, 2); -gain]
+        state = diagm([0.0, cos(0.4)])
+        N = something(mixed, zeros(2, 1))
+        expected = tr(state * P) + tr(V' * [state N; N' R] * V * Σ)
+        @test JuMP.value(v -> values[v], expr) ≈ expected
+    end
+end
+
+@testset "Mass matrix and first-order noise" begin
+    # The second diffusion column vanishes even though M depends on x.
+    args = (; dim=(;N=7, nx=1, nu=1, ny=1, nw=2), T=1.0, x0=[0.0], P0=[0.03;;],
+        outputs=(x,t,p) -> (x, [0.2+0.02x[1];;]),
+        costs=(x,u,t,p) -> (u[1]^2+0.2x[1]^2+0.2x[1]*u[1], (x[1]-1)^2))
+    function implicit(x,u,t,p)
+        m = 1 + 0.1x[1]^2
+        return [m*u[1]], [m*(0.1+0.03u[1]) 0.0], [m;;]
+    end
+    explicit(x,u,t,p) = ([u[1]], [0.1+0.03u[1] 0.0])
+    backend = JuMPBackend(noise_order=1, cross_terms=true, helper_path=:oracle)
+    opt = (; init=0.4, print_iter=false, tol=1e-8)
+    q = build_soffc(build_problem(; args..., dynamics=implicit), backend)
+    solve!(q; opt...)
+    @test is_solved(q)
+    @test length(q.fun.noise_maps().process) == 1
+    @test length(q.mod.ext[:noise_starts]) == 6
+    for (D, _, _) in q.mod.ext[:noise_starts]
+        @test JuMP.start_value.(D) ≈ [0.0 0.03/sqrt(6)] atol=1e-10
+    end
+    reference = build_soffc(build_problem(; args..., dynamics=explicit), backend)
+    solve!(reference; opt...)
+    @test is_solved(reference)
+    @test q.cost ≈ reference.cost atol=1e-6
+end
+
+@testset "Direct covariance solver defaults" begin
+    prob = build_problem(; dim=(;N=6, nx=1, nu=1, ny=1, nw=1), T=1., x0=[0.], P0=[0.03;;],
+        dynamics=(x,u,t,p) -> ([u[1]], [0.1;;]), outputs=(x,t,p) -> (x, [0.2;;]),
+        costs=(x,u,t,p) -> (u[1]^2, (x[1]-1)^2))
+    q = build_soffc(prob, JuMPBackend(optim=:madnlp, noise_order=1))
+    solve!(q; init=0.4, print_iter=false, autoscale=:auto, tol=nothing)
+    @test is_solved(q) && q.autoscale
+    @test JuMP.unsafe_backend(q.mod).solver.opt.bound_push == 1e-8
+    solve!(q; warm_start=false, print_iter=false)
+    @test JuMP.unsafe_backend(q.mod).solver.opt.bound_push == 1e-2
 end

@@ -11,6 +11,7 @@ using JuMP
 set_directories(mktempdir())
 
 include("test_problem.jl")
+include("test_constraints.jl")
 
 const problem_name = "toy_problem_continuous"
 

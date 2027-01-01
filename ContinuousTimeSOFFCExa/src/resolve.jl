@@ -29,7 +29,7 @@ constraints require a fresh `solve_chance`.
 """
 function can_resolve(e::Union{Engine,ReducedEngine}, data::ProblemData)
     c = e.cache[]
-    !isnothing(c) && hasproperty(c, :structure) && !hasproperty(c, :chance) &&
+    !isnothing(c) && hasproperty(c, :structure) && !hasproperty(c, :chance) && !hasproperty(c, :state_constraints) &&
         _same_structure(c.structure, _structure(data)) &&
         (data === e.prob.data || _same_structure(c.structure, _structure(e.prob.data)))
 end

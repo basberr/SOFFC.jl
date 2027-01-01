@@ -405,21 +405,21 @@ function _solve_discrete_backward_flow!(X::Vector{<:AbstractMatrix}, tspan::Abst
     fallback_failures = 0
 
     if disc == :euler
-        # Explicit backward Euler: X_j = X_{j+1} + dt * flow(X_{j+1}, j+1)
+        # Explicit Euler adjoint uses the stage coefficients at j.
         for j in N-1:-1:1
             dt = tspan[j+1] - tspan[j]
-            X[j] .= make_psd(X[j+1] .+ dt .* flow_fn(X[j+1], j + 1), 0.0)
+            X[j] .= make_psd(X[j+1] .+ dt .* flow_fn(X[j+1], j), 0.0)
         end
 
     elseif disc == :euler_implicit
-        # Implicit backward Euler: X_j - X_{j+1} - dt * flow(X_j, j) = 0
+        # Implicit Euler adjoint uses the stage coefficients at j+1.
         for j in N-1:-1:1
             dt = tspan[j+1] - tspan[j]
-            res(X_prev) = X_prev .- X[j+1] .- dt .* flow_fn(X_prev, j)
-            jac(X_prev) = jac_fn(X_prev, j, dt)
+            res(X_prev) = X_prev .- X[j+1] .- dt .* flow_fn(X_prev, j+1)
+            jac(X_prev) = jac_fn(X_prev, j+1, dt)
             X_prev, ok = _newton_riccati_step(res, jac, X[j])
             if !ok && !isnothing(rate_fn)
-                X_prev, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j), X_val -> rate_fn(X_val, j), X[j+1], dt)
+                X_prev, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j+1), X_val -> rate_fn(X_val, j+1), X[j+1], dt)
                 ok_fb || (fallback_failures += 1)
             end
             X[j] .= make_psd(X_prev, 0.0)
@@ -494,12 +494,11 @@ end
 # operate on and goes through `solve_discrete_lyapunov` instead.
 # ─────────────────────────────────────────────────────────────────────────────
 
-function solve_discrete_P!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
-    (; tspan, A, G, C, H, P, P0, K) = lqg
+function solve_discrete_P!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing;
+    GG=_noise_covariance.(lqg.G), invHH=inv.(_noise_covariance.(lqg.H)))
+    (; tspan, A, C, P, P0, K) = lqg
     N = length(tspan)
 
-    GG = [G[j] * G[j]' for j in 1:N]
-    invHH = [inv(H[j] * H[j]') for j in 1:N]
     CWC = [C[j]' * invHH[j] * C[j] for j in 1:N]
 
     flow_P(P_val, j) = A[j] * P_val .+ P_val * A[j]' .- P_val * CWC[j] * P_val .+ GG[j]
@@ -522,12 +521,20 @@ end
 # the control gain L = inv(R)*B'*S.
 # ─────────────────────────────────────────────────────────────────────────────
 
-function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
-    (; tspan, A, B, R, Q, S, L, Qf) = lqg
+function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing; mixed=nothing)
+    (; tspan, B, R, S, L, Qf) = lqg
     N = length(tspan)
 
     invR = [inv(R[j]) for j in 1:N]
     W = [B[j] * invR[j] * B[j]' for j in 1:N]
+    # Complete the square locally. The filter still uses the original A.
+    if isnothing(mixed)
+        A, Q = lqg.A, lqg.Q
+    else
+        shift = [invR[j] * mixed[j]' for j in 1:N]
+        A = [lqg.A[j] - B[j] * shift[j] for j in 1:N]
+        Q = [lqg.Q[j] - mixed[j] * shift[j] for j in 1:N]
+    end
 
     flow_S(S_val, j) = A[j]' * S_val .+ S_val * A[j] .- S_val * W[j] * S_val .+ Q[j]
     jac_S(S_val, j, h) = h .* (A[j]' .- S_val * W[j])
@@ -535,11 +542,13 @@ function solve_discrete_S!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation
 
     max_err_S = _solve_discrete_backward_flow!(S, tspan, flow_S, jac_S, Qf, lqg.discretization, colloc; rate_fn=rate_S)
 
-    # Optimal feedback control gain: L = inv(R) * B' * S
+    stage_S = _riccati_stages(S, lqg.discretization)
     for j in 1:N
-        L[j] .= invR[j] * B[j]' * S[j]
+        L[j] .= invR[j] * B[j]' * stage_S[j]
+        isnothing(mixed) || (L[j] .+= shift[j])
     end
-
+    _hold_gain_endpoint!(L, lqg.discretization)
+    lqg.continuous_riccati = false
     return max_err_S
 end
 
@@ -551,14 +560,12 @@ end
 function solve_discrete_Σ!(lqg::Lqg, colloc::Union{Nothing,OrthogonalCollocation}=nothing)
     lqg.discretization === :implicit_midpoint && throw(ArgumentError(
         "Use the estimate covariance stored in soffc.lqg.Σ for reduced midpoint solutions"))
-    (; tspan, A, B, C, H, P, L, Σ) = lqg
+    (; tspan, A, B, C, K, P, L, Σ) = lqg
     N = length(tspan)
     nx = size(A[1], 1)
 
-    invHH = [inv(H[j] * H[j]') for j in 1:N]
-    V = [C[j]' * invHH[j] * C[j] for j in 1:N]
     ACL = [A[j] - B[j] * L[j] for j in 1:N]
-    Σ_noise = [P[j] * V[j] * P[j] for j in 1:N]
+    Σ_noise = [K[j] * (C[j] * P[j]) for j in 1:N]
 
     flow_Σ(Σ_val, j) = ACL[j] * Σ_val .+ Σ_val * ACL[j]' .+ Σ_noise[j]
     jac_Σ(Σ_val, j, h) = h .* ACL[j]
@@ -583,7 +590,7 @@ to machine precision, driving initial constraint defects to zero.
 """
 function solve_estimation_and_control_exact!(lqg::Lqg,
     colloc::Union{Nothing,OrthogonalCollocation}=nothing;
-    chance_bounds::Union{Bool,Symbol}=false)
+    chance_bounds::Bool=false)
     # Warm start from the continuous ODE solution
     solve_estimation_and_control_ode!(lqg; chance_bounds=chance_bounds)
 
@@ -601,7 +608,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
     max_err_S = solve_discrete_S!(lqg, colloc)
 
     # Refine Σ if chance bounds are present
-    max_err_Σ = _chance_any(chance_bounds) ? solve_discrete_Σ!(lqg, colloc) : 0.0
+    max_err_Σ = chance_bounds ? solve_discrete_Σ!(lqg, colloc) : 0.0
 
     max_err = max(max_err_P, max_err_S, max_err_Σ)
 
@@ -615,7 +622,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
     diverged = !isfinite(max_err) ||
                !_all_finite(lqg.P) || !_all_finite(lqg.S) ||
                !_all_finite(lqg.K) || !_all_finite(lqg.L) ||
-               (_chance_any(chance_bounds) && !_all_finite(lqg.Σ)) ||
+               (chance_bounds && !_all_finite(lqg.Σ)) ||
                (max_disc_S > max(1e6, 100 * max_ode_S))
 
     if diverged
@@ -623,6 +630,7 @@ function solve_estimation_and_control_exact!(lqg::Lqg,
                  "an interval was left partially integrated (residual = $(max_err))" :
                  "max ||S|| = $(max_disc_S) vs ODE ||S|| = $(max_ode_S)"
         @warn "Discrete Riccati refinement (:ode_exact) rejected ($(reason)). Falling back to continuous ODE solution (:ode)."
+        lqg.continuous_riccati = true
         for j in eachindex(lqg.tspan)
             lqg.P[j] .= P_ode[j]
             lqg.S[j] .= S_ode[j]

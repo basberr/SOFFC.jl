@@ -31,7 +31,7 @@ noise orders zero and one with fixed or free final time. Its default `gain_polic
 recovers unconstrained feedback via Riccati sweeps. It returns midpoint samples
 of a varying gain. Holding those samples constant can change the cost significantly.
 Choose `gain_policy=:explicit` to optimize one held gain per interval or to
-supply `L_guess`, `L_lb` or `L_ub`.
+supply `L_guess`. Feedback gains are unbounded in both KKT methods.
 For reduced KKT on CPU, `linear_solver=:auto` uses `:mumps` for explicit feedback
 gains and `:blocktridiag` otherwise, including free-time cost-to-go problems.
 Reduced Det and SOOC default to `hessian=:exact`. SOOC uses exact
@@ -53,8 +53,7 @@ The keyword arguments are all optional:
   * INITIAL   `init` or `guess` -- a `Solution` of the same horizon, or `complete_guess` of
               one (prefer the latter when the source is deterministic: a det
               `Solution` has no `P`/`S`).  `x_guess`, `u_guess`, `P_guess`,
-              `S_guess`, `Σ_guess`, `L_guess` override `guess`; `L_lb`, `L_ub`
-              bound `L` under `formulation = :covariance`.
+              `S_guess`, `Σ_guess`, `L_guess` override `guess`.
   * SOLVER    `linear_solver`, `max_iter`, `tol`, `print_iter`, `print_level`, `autoscale`,
               `warm_start`, `mu_init` and additional MadNLP options.
 
@@ -97,7 +96,7 @@ function solve(prob::AbstractOptimalControlProblem; method::Symbol=:full_kkt,
     if warm !== nothing
         return _restart_warm!(e, ips, warm; check_psd, check_weights)
     end
-    if e isa Engine && _can_seed_covariance_duals(e, guess, kwargs)
+    if e isa Engine && !hasproperty(e.cache[],:state_constraints) && _can_seed_covariance_duals(e, guess, kwargs)
         w = Base.invokelatest(_covariance_dual_seed, e, ips, guess)
         w === nothing || return _restart_with_duals!(e, ips, w...;
             check_psd, check_weights)

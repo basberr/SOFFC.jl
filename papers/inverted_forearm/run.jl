@@ -23,7 +23,7 @@ set_directories(@__DIR__)
 mkpath(joinpath(@__DIR__, "figures"))   # the figures are saved there
 backend = JuMPBackend(optim=:madnlp, linear_solver=:mumps, helper_path=:tracing)
 
-#using ContinuousTimeSOFFCExa
+#import ContinuousTimeSOFFCExa
 #backend = ExaBackend(linear_solver=:sweeps)
 
 #--------------------------

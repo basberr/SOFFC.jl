@@ -1,56 +1,20 @@
 # Compile full KKT chance events and register them as constraints or objective
 # penalties.
 
-# One scalar event, evaluated at successive full-KKT stages or only at T.
-# Only initial events that depend on the duration need an NLP row.
-struct _EventBlock
-    stages::UnitRange{Int}
-    value!::Function
-    jac!::Function
-    hess!::Function
-    cols::Vector{Int}
-    hrow::Vector{Int}
-    hcol::Vector{Int}
-end
-
-function _event_block(e,stages,c,w,par,native,split)
-    # Restrict the Hessian to variables used by the event.
-    used = Set(Symbolics.get_variables(c))
-    cols = findall(z -> Symbolics.value(z) in used,w)
-    vars = w[cols]
-    y = _vars(:weight,3)
-    # Native rows use c. Coupled penalties differentiate A(c). Lagged
-    # penalties differentiate A(g+d₀)+wᵥ d² with d₀ and wᵥ held constant.
-    values = isnothing(split) ? [c] : split
-    f = first(values)
-    df = Symbolics.gradient(f,vars)
-    H = y[1] .* Symbolics.sparsehessian(f,vars)
-    if !native
-        H = H + y[2] .* (df * transpose(df))
-        df = y[1] .* df
-    end
-    if !isnothing(split)
-        H = H + y[3] .* Symbolics.sparsehessian(last(values),vars)
-        df = df + y[3] .* Symbolics.gradient(last(values),vars)
-    end
-    I,J,V = _lower_nz(sparse(H))
-    cg = isnothing(e.backend) ? :rgf : :eval
-    emit(args...) = _compile_expr(_emit_expr(:iip,args...),cg,_eltype(e))
-    jac! = native ? emit(df,w,par) : emit(df,w,y,par)
-    _EventBlock(stages,emit(values,w,par),jac!,emit(V,w,y,par),cols,cols[I],cols[J])
-end
-
 function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
-                      terminal_probability,variance_floor,penalty,lagged=false,region=nothing)
+                      terminal_probability,variance_floor,penalty,lagged=false,region=nothing,region_probability=terminal_probability)
     d = e.prob.data
     np,n = e.npx,e.nx
     w,par = _vars(:w,e.nnode),_vars(:par,length(e.par[]))
     x = w[e.code.ox .+ (1:n)]
     p = isnothing(d.params) ? nothing : NamedTuple{keys(d.params)}(Tuple(par[3:2+_npar(d)]))
     # Restore physical units before taking directional variances.
-    P = w[e.code.oP .+ (1:np)] .* par[end-2np+1:end-np]
-    Σ = w[e.code.oS .+ (1:np)] .* par[end-np+1:end]
-    V = unpack_P(P+Σ,n)
+    par_offset = 2 + _npar(d)
+    P = w[e.code.oP .+ (1:np)] .* par[par_offset .+ (1:np)]
+    if e.hasW
+        P = P + w[e.code.oS .+ (1:np)] .* par[end-np+1:end]
+    end
+    V = unpack_P(P,n)
     blocks = _EventBlock[]
     ids,jrow,jcol,hrow,hcol = Int[],Int[],Int[],Int[],Int[]
     initial = Float64[]
@@ -91,7 +55,8 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
                 z[e.code.oP .+ (1:np)] .= e.p0c
                 isnothing(tf) || (z[e.code.otf+1] = d.T)
                 b = dot(a,V*a)
-                c = g + κ*sqrt(ifelse(b < 0,0.,b) + variance_floor)
+                floor = _initial_floor(path_probability,component,variance_floor)
+                c = g + κ*sqrt(ifelse(b < 0,0.,b) + floor)
                 margin = _compile_expr(_emit_expr(:scalar,c,w,par),:rgf)(z,_at(e.par[],0))
                 _check_initial_margin(margin,tol,component,path_probability)
                 push!(initial,margin)
@@ -102,7 +67,7 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
     endpoint = if native && !isnothing(region)
         push!(initial,0.)
         push!(ids,length(initial))
-        _native_region(e,region,terminal_probability,variance_floor,x,something(tf,d.T),p,V,w,par)
+        _native_region(e,region,region_probability,variance_floor,x,something(tf,d.T),p,V,w,par)
     elseif !isnothing(region)
         o = (e.M-1)*e.nnode
         ix = (o+e.code.ox) .+ (1:n)
@@ -123,60 +88,12 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
       backend=native ? e.backend : nothing,values=zeros((lagged ? 2 : 1)*length(ids)),jac=zeros(length(jcol)))
 end
 
-@inline function _event_lane!(out,x,y,f,par,width,first_stage,nz,i)
-    t = first_stage+i-1
-    @inbounds begin
-        v = view(x,(t-1)*width+1:t*width)
-        r = view(out,(i-1)*nz+1:i*nz)
-        if isnothing(y)
-            f(r,v,_at(par,t))
-        else
-            f(r,v,view(y,i:i),_at(par,t))
-        end
-    end
-    nothing
-end
-
-@kernel function _event_kernel!(out,@Const(x),y,f,par,width,start,nz)
-    i = @index(Global)
-    _event_lane!(out,x,y,f,par,width,start,nz,i)
-end
-
-function _event_eval!(out,x,s,which,y=nothing)
-    start = row = 0
-    for b in s.blocks
-        m = length(b.stages)
-        f = getfield(b,which)
-        nz = which === :value! ? (s.lagged ? 2 : 1) : which === :jac! ? length(b.cols) : length(b.hrow)
-        vals = view(out,start+1:start+m*nz)
-        weights = isnothing(y) ? nothing : view(y,row+1:row+m)
-        if isnothing(s.backend)
-            for i in 1:m
-                _event_lane!(vals,x,weights,f,s.par[],s.width,first(b.stages),nz,i)
-            end
-        elseif nz > 0
-            _event_kernel!(s.backend)(vals,x,weights,f,s.par[],s.width,first(b.stages),nz;ndrange=m)
-        end
-        start += m*nz
-        row += m
-    end
-    isnothing(s.backend) || KA.synchronize(s.backend)
-    out
-end
-
 function _add_chance_constraints(core,v,s,host_eval)
     bounded = s.endpoint isa _NativeRegion
     n = length(s.ids) - bounded
     n == 0 && return _add_region_constraint(core,v,s.endpoint,s.par)
     T = eltype(s.par[])
-    core, rows = ExaModels.add_con(core,n;lcon=T(-Inf),ucon=zero(T))
-    core, _ = ExaModels.add_eval(core,(rows,),(v,),
-        (out,x) -> _event_eval!(out,x,s,:value!);
-        jac! = (out,x) -> _event_eval!(out,x,s,:jac!),
-        hess! = (out,x,y) -> _event_eval!(out,x,s,:hess!,y),
-        jac_structure! = (I,J) -> (append!(I,s.jrow),append!(J,s.jcol)),
-        hess_structure! = (I,J) -> (append!(I,s.hrow),append!(J,s.hcol)),
-        nnzj=length(s.jrow),nnzh=length(s.hrow),adapt=Val(host_eval))
+    core = _add_event_rows(core,v,s,n,T(-Inf),zero(T),host_eval)
     bounded ? _add_region_constraint(core,v,s.endpoint,s.par) : core
 end
 

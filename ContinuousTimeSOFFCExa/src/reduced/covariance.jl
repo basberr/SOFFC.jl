@@ -44,12 +44,12 @@ end
 
 # The regulator cost can be nearly stationary while the estimate covariance
 # has a fast transient. Resolve its closed-loop modes on the initial policy.
-function refine_covariance_grid!(counts,w,k,h,L_guess,L_lb,L_ub)
+function refine_covariance_grid!(counts,w,k,h,L_guess)
     r = w.r
     L = isnothing(L_guess) ? riccati_gains(w,k) : L_guess
     for i in eachindex(counts)
         c = r.nodes[r.grid.edge[i]].c
-        K = clamp.(view(L,:,:,i),something(L_lb,-Inf),something(L_ub,Inf))
+        K = view(L,:,:,i)
         rate = maximum(abs,eigvals!(c.A-c.B*K))
         counts[i] = max(counts[i],ceil(Int,min(32,h*rate)))
     end

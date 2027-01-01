@@ -62,7 +62,7 @@
         @test_throws ArgumentError solve_chance(p;chance_terminal=InRegion(ex.terminal,Interval(-Inf,0.)),terminal_probability=[.95])
         @test_throws ArgumentError solve_chance(p;chance_path=ex.path,path_probability=1.)
         @test_throws DimensionMismatch solve_chance(p;chance_path=ex.path,path_probability=[.9,.95])
-        @test_throws ArgumentError solve_chance(p;chance_path=ex.path,gain_policy=:eliminated,L_lb=zeros(1,1))
+        @test_throws "Feedback gains are unbounded" solve_chance(p;chance_path=ex.path,L_lb=zeros(1,1))
         opts = (;chance_terminal=InRegion(ex.terminal,Interval(-Inf,0.)),terminal_probability=.95,tol=1e-7,
                 chance_tol=2e-6,substeps=3,max_iter=150)
         @test_throws ArgumentError solve_chance(p;chance_path=ex.terminal)

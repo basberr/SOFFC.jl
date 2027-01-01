@@ -10,6 +10,7 @@ using JuMP
 set_directories(mktempdir())
 
 include("test_problem.jl")
+include("test_constraints.jl")
 
 const problem_name = "toy_problem_discrete"
 
@@ -947,6 +948,8 @@ end
         m = Module(:ReadmeExample)
         Base.include(m, joinpath(@__DIR__, "test_readme.jl"))
         @test is_solved(m.deter)
+        @test is_solved(m.sooc)
+        @test is_solved(m.soffc)
     end
     @testset "test_readme_sooc.jl" begin
         m = Module(:ReadmeSooc)

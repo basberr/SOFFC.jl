@@ -27,10 +27,16 @@ include("backends.jl")
 export AbstractBackend, JuMPBackend, ExaBackend
 
 #--- main codes
+include("targets.jl")
+export saturation, InRegion, Interval, Disk, Rectangle
 include("structs.jl")
 include("problem.jl")
 include("utils.jl")
 include("massmatrix.jl")
+include("constraints.jl")
+include("cost_to_go.jl")
+include("covariance.jl")
+include("noise.jl")
 include("builders.jl")
 include("oracle.jl")
 include("solvers.jl")

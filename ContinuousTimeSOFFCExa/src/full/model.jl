@@ -66,20 +66,20 @@ function _ka_callbacks(e::Engine{T}, inside) where T
 end
 
 """
-    build_model(engine; x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess, L_guess, L_lb, L_ub) -> ExaModel
+    build_model(engine; x_guess, u_guess, tf_guess, P_guess, S_guess, Σ_guess, L_guess) -> ExaModel
 
 Bounds, start values and the ExaModel itself.
 
 `x_guess`, `P_guess`, `S_guess`, `Σ_guess` are node-indexed (`nx x N`, `np x N`);
 `u_guess` and `L_guess` are stage-indexed (`nu x (N-1)`, `nu x nx x (N-1)`).
 Block `t` reads column `t+1` of `x`, `P`, and `Σ`, and column `t` of `u`, `S`,
-and `L`; column `N` of `S_guess` starts the tail.  `L_lb`/`L_ub` bound the
-feedback gain `L` under `formulation = :covariance` (passing `S_guess` there, or
-a start outside the closed-loop Lyapunov domain, throws `ArgumentError`).
+and `L`. Column `N` of `S_guess` starts the tail. For `formulation=:covariance`,
+gains are unbounded. Supplying `S_guess` or a start outside the closed-loop
+Lyapunov domain throws `ArgumentError`.
 Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
 the `(x, u)` actually stored.
 """
-function build_model(e::Engine; _chance=nothing, guess...)
+function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, guess...)
     sv, lv, uv = _initial_values(e; guess..., midpoint=false)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
@@ -121,6 +121,7 @@ function build_model(e::Engine; _chance=nothing, guess...)
             cb = _augmented_callbacks(cb,_chance,obj_rows,obj_cols)
         end
     end
+    isnothing(_state_constraints) || (core = _add_state_constraints(core,vv,e,_state_constraints))
     has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,

@@ -43,7 +43,7 @@ for an editable copy. To vary a limit between solves, use a function of `p` as a
 | `outputs(x,t,p)` | Observation and noise matrix `(g,H)` for SOFFC |
 
 Use `p.T` for the horizon. Define a desired trajectory locally, for example
-`target = t / p.T`. A callback can optionally take a final argument `x̄`,
+`target = t / p.T`. Each of the three callbacks above can take a final argument `x̄`,
 the nominal mean state. When both forms exist, the longer signature takes
 precedence. The following example penalises variance around the mean and
 tracks a terminal target of 1.
@@ -170,21 +170,161 @@ using chunk-based `Threads.@spawn` over the discretisation nodes. Launching
 Julia with `julia -t N` (or setting `JULIA_NUM_THREADS`) gives a measurable
 speed-up on this path; no code change is required.
 
-## Probabilistic constraint tightening
+## SOFFC feedback
 
-Enable probabilistic bounds via the `chance_bounds` field of the backend:
+`JuMPBackend(formulation=:auto)` chooses the feedback equations when
+you call `build_soffc`. Read the choice in `soffc.formulation`.
+
+- `:cost_to_go` uses the backward Riccati equation for `S` to determine
+  the feedback gain `L` along the nominal trajectory.
+- `:covariance` optimises `L` and propagates the covariance `Σ` of the
+  estimate. This lets feedback trade control effort against uncertainty
+  when a constraint is active.
+
+Any of `chance_bounds`, `chance_path`, `chance_terminal`, a `target`,
+finite bounds on `Σ` or `noise_order=1` selects `:covariance`. Otherwise
+`:auto` selects `:cost_to_go`. An incompatible explicit choice raises
+an error. Nominal path and terminal constraints alone leave the default unchanged.
 
 ```julia
-solve!(soffc, JuMPBackend(soffc.backend; chance_bounds=true))   # or :state, :control
+backend = JuMPBackend(noise_order=1, cross_terms=true)
+soffc = build_soffc(prob, backend)
 ```
 
-This tightens the state bounds by $\kappa$ (`prob.par.κ`) standard deviations
-of the closed-loop state covariance $\Sigma_t + P^+_t$ and the control bounds
-by $\kappa$ standard deviations of $L_t \Sigma_t L_t^\top$. Complete SOFFC
-problem only (the bi-level approximation rejects it).
+By default, the solver evaluates the noise amplitudes along the nominal
+trajectory. `noise_order=1` adds the covariance contributions from their
+first derivatives. Set `cross_terms=true` to include the mixed state–control
+Hessian of the running cost in either feedback formulation. The nominal
+cost always uses the complete callback.
 
-The default margin is `κ=1.645`. Set `κ` in `par` to override it.
-Changing `κ` with `set_par!` takes effect at the next solve.
+These options apply to the SOFFC optimisation. A separate
+`solve!(build_lqg(soffc))` computes the standard order-zero regulator
+without mixed curvature. Use `soffc.sol.L` and `soffc.lqg.K` to inspect the
+feedback from the actual SOFFC solution.
+
+Use the direct SOFFC solve for covariance feedback and mixed curvature.
+The bi-level approximation uses the standard Riccati regulator.
+
+## Chance bounds
+
+Set `chance_bounds=true` in [`build_problem`](@ref) to tighten each finite
+side of `x_min` and `x_max` by `p.κ` standard deviations in SOOC and SOFFC.
+The default is `false`. Change the default `κ=1.645` with
+`set_par!(prob; κ=2.0)`. Endpoint boxes stay nominal.
+
+## Command bounds and actuator saturation
+
+`u_min` and `u_max` always bound the nominal command. Feedback can move
+the requested command outside that range. Model a smooth physical limit
+explicitly in the dynamics with [`saturation`](@ref).
+
+```julia
+function dynamics(x, u, t, p)
+    torque = saturation(u[1], -p.limit, p.limit; ϵ=0.01)
+    return [x[2], torque / p.inertia]
+end
+```
+
+Here `ϵ` is the smoothing width in torque units. If noise depends on the
+applied torque, use the same value in the diffusion. Costs still receive
+the requested command. In simulation, `fix_bounds=:control` optionally
+clips that command before calling the dynamics. Leave clipping off to
+simulate the smooth actuator model alone.
+
+## Nonlinear path and terminal constraints
+
+Use `path(x,t,p)` at every state node, including both endpoints, and
+`terminal(x,t,p)` only at the final node. You can supply either or both to
+[`build_problem`](@ref). For example, keep a planar position outside an
+obstacle and finish within a disk centered at `(1, 0)`.
+
+```julia
+path(x, t, p) = (x[1] - 0.5)^2 + (x[2] - 0.1)^2
+terminal(x, t, p) = (x[1] - 1)^2 + x[2]^2
+
+prob = build_problem(;
+    dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
+    par = (; clearance=0.05, radius=0.1),
+    dynamics = (x,u,t,p) -> (u, 0.01 * eye(2)),
+    outputs = (x,t,p) -> (x, 0.1 * eye(2)),
+    costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
+    path,     path_min = p -> p.clearance^2,
+    terminal, term_max = p -> p.radius^2,
+)
+```
+
+| Callback | Lower limit | Upper limit |
+|---|---|---|
+| `path` | `path_min` | `path_max` |
+| `terminal` | `term_min` | `term_max` |
+
+Return a smooth scalar or a fixed-length vector. Each limit can be a matching
+value or a function of `p`. Omit one side or use `-Inf` and `Inf` for individual
+unbounded sides. Every component needs a finite limit. Equal limits impose an
+equality. For a point target use coordinate equalities, since squared distance
+has zero gradient at the target.
+
+The three arguments are the full state, physical time and parameters.
+By default all three formulations enforce the limits on the nominal
+trajectory. They give no guarantee between nodes or for individual noisy
+trajectories. `chance_bounds` does not tighten these rows.
+
+The bi-level approximation enforces the same nominal limits in its inner SOOC solve.
+
+## Chance constraints on nonlinear functions
+
+Pass `chance_path=true` or `chance_terminal=true` to `build_problem`.
+Both default to `false`. Each flag requires its matching callback and inequality
+bounds when enabled. A joint `target` works independently of `terminal` and
+both flags. For example,
+the following model keeps a margin around the obstacle, fixes the final
+vertical coordinate at its nominal value, and requests a 95% probability
+of landing in a disk.
+
+```julia
+position(x,t,p) = x
+constraints = (;
+    path, path_min = p -> p.clearance^2, chance_path = true,
+    terminal = (x,t,p) -> x[2], term_min = 0.0, term_max = 0.0,
+    target = InRegion(position, Disk((1.0, 0.0), 0.1); probability=0.95),
+)
+reach = build_problem(;
+    dim = (; N=21, nx=2, nu=2, ny=2, nw=2), T=1.0, x0=zeros(2),
+    par = (; clearance=0.05, κ=1.645),
+    dynamics = (x,u,t,p) -> (u, 0.01 * eye(2)),
+    outputs = (x,t,p) -> (x, 0.1 * eye(2)),
+    costs = (x,u,t,p) -> (sum(abs2, u), 0.0),
+    constraints...,
+)
+soffc = build_soffc(reach)
+solve!(soffc; init=[1.0, 0.0])
+```
+
+For each selected component, let `a` be the state gradient of `h(x,t,p)`
+at the mean. The local Gaussian approximation tightens each finite side by
+`p.κ * sqrt(a' * V * a)`, where `V = P` in SOOC and `V = P⁺ + Σ⁺` in SOFFC.
+With `κ=1.645`, the approximate Gaussian model assigns at most 5% risk
+to each side, or up to 10% for a two-sided interval. The margin applies separately
+at each node. A zero gradient can hide uncertainty, for example at the center
+of a disk. These margins do not give a joint probability for a region or trajectory.
+
+Selected groups must contain inequalities only. With `κ=0` their margins
+vanish. Det always keeps path and terminal bounds nominal.
+
+## Terminal targets
+
+A [`target`](@ref InRegion) requests a probability for the entire region.
+It is independent of `chance_terminal` and `κ`. Use `Interval(lo, hi)` for a
+scalar map, or `Disk(center, radius)` or `Rectangle(lower, upper)` for a
+two-coordinate map. The probability must lie strictly between 0.5 and 1.
+
+Det constrains the mapped mean to lie in the region. SOOC uses the open-loop
+state covariance and SOFFC uses the full closed-loop state covariance.
+Both linearize the coordinate map at the final mean and integrate the
+resulting Gaussian over the region. This accounts for correlation and for
+spread even at the center of the disk. For nonlinear maps this is a local
+approximation. Check the resulting policy in simulation.
+The bi-level approximation rejects probability targets and chance constraints.
 
 ## Initial and terminal state constraints
 
@@ -195,9 +335,38 @@ and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
 For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
 `P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,
 `S_max`, `Σ_min` and `Σ_max`. These are entrywise bounds in physical units.
-A finite bound on `Σ` activates propagation of the estimate covariance.
+Finite bounds on `S` require `:cost_to_go` and finite bounds on `Σ` require
+`:covariance`. The two sets of finite bounds cannot be combined.
 Upper bounds on diagonal entries must be nonnegative. With `chol=true`,
 the limits still apply to the reconstructed matrices in physical units.
+
+With `:covariance`, JuMP stores the independent entries of `P` and `Σ` with
+nonnegative diagonal bounds. It checks both matrices for positive
+semidefiniteness after the solve. Use `solve!(soffc; chol=true)` to
+represent both covariances by triangular factors throughout optimisation.
+The initial estimate covariance is exactly zero in both cases.
+
+When you pass a SOFFC solution as `init`, JuMP reuses its feedback gains
+and recomputes the covariance start on the current grid. For first-order
+noise the forward pass updates both process and sensor covariances.
+
+The following defaults apply whenever SOFFC uses covariance feedback, including
+when `formulation=:auto` selects it for chance constraints, a target,
+finite estimate covariance bounds or `noise_order=1`.
+
+With `chol=false`, MadNLP defaults to `warm_start=true` to keep small
+variances close to their starting values. Pass `warm_start=false` to
+restore the usual barrier and bound push.
+
+With `chol=false`, Ipopt defaults to an adaptive barrier and keeps the
+original bounds. This prevents a large gain from amplifying a small
+negative variance allowed by relaxed bounds. Override these settings
+with `solve!(soffc; mu_adaptive=false)` and the backend's
+`bound_relax_factor` option.
+
+JuMP scales both covariance equations by default. Pass `autoscale=false`
+to disable scaling.
+
 For SOFFC, matrix bounds require the complete formulation. The bi-level
 approximation (`λ` or `bilevel_approx=true`) rejects them.
 

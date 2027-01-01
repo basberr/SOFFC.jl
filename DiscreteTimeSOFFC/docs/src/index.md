@@ -21,6 +21,62 @@ independent process and observation noise. **$f_t$, $G_t$, $\ell_t$, $g_t$, $H_t
 continuous-time rates you implement in `dynamics`/`costs`/`outputs`** — the `dt`/`√dt`
 scaling above is applied internally (see [`build_problem`](@ref)), not by the user.
 
+In the equations, $N$ counts intervals. In the Julia API, `dim.N` counts
+state nodes, so use `dim.N - 1` intervals.
+
+## Variable-stiffness spring
+
+An overdamped spring with unit damping has one state, the displacement `x[1]`.
+The two controls are the applied force `f` and the added stiffness `k`.
+Increasing the total stiffness `p.k0 + k` helps suppress random
+displacements, even when the mean is zero.
+
+```julia
+using DiscreteTimeSOFFC
+
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
+
+function dynamics(x, u, t, p)
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
+end
+
+function costs(x, u, t, p)
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
+end
+
+outputs(x, t, p) = (x, [p.η;;])
+
+prob = build_problem(;
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
+)
+
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
+
+solve!(deter; init=0.0)
+solve!(sooc; init=deter.sol)
+solve!(soffc; init=deter.sol)
+```
+
+Compare the added stiffness in `deter.sol.u[2, :]`, `sooc.sol.u[2, :]`
+and `soffc.sol.u[2, :]`.
+
+Try `x0 = [0.0]` and rerun the example. The deterministic optimum has zero
+force and zero added stiffness, though the solver may return small positive
+values for `k` near its lower bound. Under uncertainty, adding stiffness
+can reduce the spread of the displacement even at rest.
+
+For a step-by-step example with four states, see the [cart-pole tutorial](getting_started.md).
+
 ## Augmented state
 
 The augmented state $x_t \in \mathbb{R}^{n_x}$ combines the physical state
@@ -71,15 +127,12 @@ derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
-The full cost $\ell_t$/$\phi_N$ is evaluated along the mean trajectory, but
-the stochastic part (the LQ gains and the covariance terms of the expected cost)
-sees the cost only through the three blocks above, evaluated along the mean
-trajectory.
-
-**Mixed state–control curvature is ignored.** A cross term such as
-$x^\top N u$ affects the mean trajectory. Its mixed derivative falls outside
-$Q_t$ and $R_t$, so it does not enter the Riccati equations or covariance
-cost directly. `build_problem` warns when it detects such a term.
+The nominal objective always includes mixed state–control terms. By
+default, feedback uses only the three Hessian blocks above. Set
+`cross_terms=true` on `JuMPBackend` to include the mixed block
+$N_{xu}=\tfrac12\partial^2(r\,\ell_t\,dt)/\partial x\,\partial u$ in both SOFFC
+formulations and in quadratic simulation costs. For example, the term
+$2x^\top M u$ in the cost rate contributes $N_{xu}=r\,dt\,M$.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 
@@ -120,8 +173,8 @@ where $\hat{x}^-_{t+1} = f_t(\hat{x}_t, u_t)$ is the a priori estimate.
 
 ## Approximation strategy
 
-Through statistical linearisation, the problem is reduced to a deterministic NLP.
-Find $\bar{u}_{0:N-1}$ minimising
+The equations below describe `:cost_to_go` with `noise_order=0`
+and `cross_terms=false`. Find $\bar{u}_{0:N-1}$ minimising
 
 ```math
 \mathcal{J} = \phi_N(\bar{x}_N) + \operatorname{tr}(S_0 P_0)
@@ -171,20 +224,25 @@ V_t = A_t - B_t L_t \quad \text{(closed-loop transition)}, \qquad
 L_t = \bigl(B_t^\top S_{t+1} B_t + R_t\bigr)^{-1} B_t^\top S_{t+1} A_t
 ```
 
+With `formulation=:covariance` the solver optimises $L_t$ and propagates
+$\Sigma_t$ as described below. At order zero without mixed curvature the
+running uncertainty cost is
+$\operatorname{tr}(Q_t P_t) + \operatorname{tr}[(Q_t + L_t^\top R_t L_t)\Sigma_t]$.
+The terminal term uses $P_N + \Sigma_N$. This formulation also supports
+first-order noise corrections and chance constraints.
+
 ## Probabilistic constraints
 
-JuMP tightens each finite bound by $\kappa$ marginal standard deviations.
+With `chance_bounds=true`, SOOC and SOFFC tighten each finite state bound by $\kappa$ marginal standard deviations.
 For a Gaussian marginal, $\kappa = 1.645$ gives approximately 95% coverage
 on one side or 90% in a central interval. State chance bounds apply to all
 finite entries of `x_min` and `x_max`, including uncertain parameters.
 To restrict them to the physical state, set limits only on `prob.dim.idx_s`
 and leave the remaining entries at `-Inf` and `Inf`.
 
-The control and state bounds use the following marginal approximations.
-
-```math
-\bar{u}_{t,i} \pm \kappa\sqrt{(L_t \Sigma_t L_t^\top)_{ii}} \in [u_{\min,i},\, u_{\max,i}]
-```
+Control bounds apply to nominal commands. Use [`saturation`](@ref) for
+physical actuator limits. For SOOC the margin uses the open-loop state
+covariance. For SOFFC the tightened bounds are
 
 ```math
 \bar{x}_{t,i} \pm \kappa\sqrt{(\Sigma_t + P_t)_{ii}} \in [x_{\min,i},\, x_{\max,i}], \qquad i = 1, \dots, n_x

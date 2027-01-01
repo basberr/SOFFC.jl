@@ -1,4 +1,20 @@
 """
+    saturation(u, lower=0.0, upper=1.0; ϵ=0.01)
+
+Smooth actuator saturation with absolute edge width `ϵ` in command units.
+Apply explicitly in the drift and, when appropriate, diffusion. The optimizer
+still sees the commanded input, so it can penalize its full quadratic effort.
+"""
+@inline function saturation(u, lower=0., upper=1.; ϵ=.01)
+    if !(lower isa Symbolics.Num || upper isa Symbolics.Num || ϵ isa Symbolics.Num)
+        lower < upper && ϵ > 0 || throw(ArgumentError("require lower < upper and ϵ > 0"))
+    end
+    # Rationalize the difference of the two smoothed absolute values.
+    a,b = u-lower,u-upper
+    return (lower+upper)/2 + (upper-lower)/2*((a+b)/(sqrt(a*a+ϵ^2)+sqrt(b*b+ϵ^2)))
+end
+
+"""
 Utility functions for augmented state estimation, interpolation,
 orthogonal collocation, and optimization problem management.
 """
@@ -707,7 +723,7 @@ the SOOC or Det file of the same problem (completed by an LQG solve), else the
 current guess (if none, `solve!` then uses the default one).
 """
 function update_iniguess(soffc::Soffc)
-    cb = soffc.chance_bounds
+    cb = _needs_covariance(soffc)
     xopt, uopt, tsopt, Kopt, Lopt, sopt, popt, σopt =
         saveload(get_filename(soffc); isSoffc=true, prefix=soffc.problem_name)
     if _fits_problem(soffc.data.dim, xopt, uopt, Kopt)
@@ -993,12 +1009,4 @@ function gauss_integrate_cost(integrand, tspan, colloc)
         end
     end
     return total
-end
-
-# Start value of the chance-constraint covariance Σ from a guess: the guess holds NaN
-# when its LQG did not compute Σ (built with chance_bounds = false); start from 0 then.
-function _σ_start(σ)
-    (σ === nothing || all(isfinite, σ)) && return σ
-    @info "The initial guess has no Σ (built without chance_bounds): Σ starts from 0."
-    return zero(σ)
 end

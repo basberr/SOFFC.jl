@@ -159,6 +159,7 @@ end
 build_funcs(dynamics, costs, data::ProblemData; kwargs...) = build_funcs(dynamics, costs, nothing, data; kwargs...)
 
 function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
+    path=nothing, terminal=nothing,
     symbolic_simplify::Bool=false,
     cse::Bool=true) where {TD<:Function,TC<:Function,TO<:Union{Function,Nothing}}
 
@@ -172,6 +173,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
 
     dynamics_expr, costs_expr, outputs_expr, uses_mean =
         _build_model_expressions(dim, dynamics, costs, outputs, x, u, t, par_sym, x̄)
+    constraints = _compile_constraints(path, terminal, data, x, t, par_sym, par_array;
+        cse, symbolic_simplify)
     has_outputs = outputs !== nothing
 
     has_mass = length(dynamics_expr) == 3   # user returned (f_rhs, G_rhs, M)
@@ -188,7 +191,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
     if has_outputs
         g_expr = outputs_expr[1]
         H_expr = outputs_expr[2]
-        HHt = H_expr * H_expr'
+        HHt = _noise_covariance(H_expr)
         idxHH_var, _ = classify_entries(vec(HHt), par_array)
         HH_is_constant = isempty(idxHH_var)
         # symbolic inverse (lower triangle) when HHᵀ depends on the parameters only
@@ -229,11 +232,11 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
     Q_expr = 0.5 * Symbolics.sparsehessian(ℓ_expr, x)
     Qf_expr = 0.5 * Symbolics.sparsehessian(ϕ_expr, x)
 
-    # Save the mixed half-Hessian for Exa's opt-in quadratic rollout evaluation.
+    # Mixed half-Hessian of the stochastic running cost.
     Nux = Symbolics.sparsejacobian(Symbolics.gradient(ℓ_expr, u), x)
     has_cross = any(!iszero, Nux.nzval)
     has_cross && @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. " *
-                       "The feedback approximation excludes it by default. Use ExaBackend(cross_terms=true) to include it."
+                       "The feedback approximation excludes it by default. Set cross_terms=true to include it."
 
     # Symbolic inversion of R, only when constant (see above) and used (SOFFC
     # gains, which need outputs)
@@ -315,8 +318,10 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
 
     @info "Finished Compiling RuntimeGeneratedFunctions..."
 
-    return Funcs(f_fun, g_fun, G_fun, A_fun, B_fun, C_fun, H_fun,
-        ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun, invR_fun, invHH_fun,
+    # Only first-order noise models need these symbolic derivatives.
+    noise_maps = has_outputs ? _lazy_noise_jacobians(G_expr, H_expr, M_expr, x, u, t, x̄, par_array; cse) : nothing
+    return Funcs(f_fun, g_fun, G_fun, A_fun, B_fun, C_fun, H_fun, noise_maps,
+        ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun, N_fun, invR_fun, invHH_fun,
         i_nnzA, i_nnzB, i_nnzC, i_nnzG, i_nnzH,
         idxA_var, idxA_fix, idxB_var, idxB_fix,
         idxC_var, idxC_fix, idxG_var, idxG_fix,
@@ -325,7 +330,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
         R_is_constant, HH_is_constant,
         has_mass, uses_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
-        (; dynamics, costs, outputs, has_cost_mean, N_fun))
+        constraints,
+        (; dynamics, costs, outputs, path, terminal, has_cost_mean))
 end
 
 # Symbolics' dense inverse expands minors even for a diagonal weight. Keep
@@ -381,6 +387,7 @@ The builder stores the `backend` and allocates solution arrays. Call
 
 # Grid, helper path and containers of a problem built for `backend`
 function _problem_setup(data::ProblemData, fun::Funcs, backend::AbstractBackend, sol_type::Type{<:AbstractSolution})
+    _check_constraint_backend(data, fun, backend, sol_type)
     disc = _discretization(backend)
     helper_path = backend isa JuMPBackend ? _effective_helper_path(backend, fun) : :tracing
     colloc, sol = _grid_containers(data, disc, sol_type)
@@ -456,6 +463,11 @@ Prepare a stochastic feedforward and feedback control problem. Supply
 noise. The solver accounts for feedback from the estimated state when
 optimising the mean trajectory and feedforward controls.
 
+Read the resolved feedback formulation in `soffc.formulation`. With
+`:cost_to_go`, the Riccati equation determines the feedback gain. With
+`:covariance`, the solver optimises feedback and propagates the estimate
+covariance. See [`JuMPBackend`](@ref) for automatic selection.
+
 After `solve!(soffc)`, read the mean states and feedforward controls
 in `soffc.sol.x` and `soffc.sol.u`, the control and Kalman gains
 in `soffc.lqg.L` and `soffc.lqg.K`, and the approximate expected
@@ -479,13 +491,14 @@ function build_soffc(data::ProblemData, fun::Funcs, backend::AbstractBackend=JuM
     fun.g_fun === nothing &&
         error("A Soffc problem needs an `outputs` function. Supply it to build_problem.")
 
+    limits = _matrix_bounds(data.dim, backend, matrix_bounds)
+    form = _feedback_formulation(data, backend, limits)
     disc, helper_path, colloc, sol = _problem_setup(data, fun, backend, SoffcSolution)
     TY = eltype(sol.x)
 
-    limits = _matrix_bounds(data.dim, backend, matrix_bounds)
-    mode = _covariance_mode(limits, _chance_bounds(backend))
+    chance_bounds = _chance_bounds(data, backend)
     return Soffc{TY}(problem_name, data, fun, nothing, JuMP.Model(), nothing, nothing, nothing, sol, TY(NaN), false,
-        backend, disc, mode, nothing,
+        backend, disc, form, chance_bounds, nothing,
         false, helper_path, false, ones(TY, data.dim.nc), ones(TY, data.dim.nc), colloc, limits)
 end
 
@@ -592,21 +605,6 @@ function _model_setup!(formulation, opts::SolveOptions, backend::JuMPBackend)
     return (; model, N, params, T_nom, T_scale, dt_norm, grid_ref, bnd)
 end
 
-# Initial and final mean-state conditions (`bnd` from _model_setup!)
-function _add_boundary_constraints!(model, bnd)
-    x = model[:x]
-    for (j, lo, hi) in ((1, bnd.x0_min, bnd.x0_max), (size(x, 2), bnd.xf_min, bnd.xf_max))
-        for i in eachindex(lo)
-            if isfinite(lo[i]) && lo[i] == hi[i]
-                JuMP.@constraint(model, x[i, j] == lo[i])
-            elseif isfinite(lo[i]) || isfinite(hi[i])
-                JuMP.@constraint(model, lo[i] <= x[i, j] <= hi[i])
-            end
-        end
-    end
-    return nothing
-end
-
 # Per-node n×m matrices from the helper variables `v` (nonzeros, one column per
 # node). Under :tracing only the varying nonzeros are variables: the parameter-only
 # ones are folded in, their values `fold()[idx_fix]` evaluated once.
@@ -644,6 +642,7 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
     _add_state_dynamics_and_pins!(model, discretization, dt_norm * T_scale, colloc)
     _add_boundary_constraints!(model, bnd)
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ)
 
     # ---- Objective ∫ℓ + ϕ ----
     ℓv, φ = _node_costs(model, fun, params)
@@ -771,7 +770,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
         a, g, path=helper_path,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
 
-    Ṗ = [Symmetric(A[j] * P[j] + P[j] * A[j]' + G[j] * G[j]') for j in 1:N]
+    Ṗ = [Symmetric(A[j] * P[j] + P[j] * A[j]' + _noise_covariance(G[j])) for j in 1:N]
     vṖ = [vech(Ṗ[j]) for j in 1:N]
     JuMP.@expression(model, ṗc[i=1:nc, j=1:N], vṖ[j][i])
 
@@ -782,6 +781,10 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     _add_ode_constraints!(model, [(_scale_rows(eachcol(pc), rP), _scale_rows(eachcol(ṗc), rP))],
         discretization, dt, colloc)
     _add_boundary_constraints!(model, bnd)
+    if _chance_bounds(data, backend)
+        _add_chance_bounds!(model, data, :sooc)
+    end
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ; kind=:sooc)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
 
     # ---- Objective ∫(ℓ + tr(QP)) + ϕ + tr(Qf P_N) (dot(Q, P) == tr(QP), P symmetric) ----
@@ -798,6 +801,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     tracing || _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
     chol && _matrix_constraints!(model, sooc.matrix_bounds, P)
+    _set_auxiliary_starts!(model, ϵmin)
     sooc.mod = model
     sooc.helper_path = helper_path
     sooc.autoscale = autoscale
@@ -805,16 +809,12 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     return nothing
 end
 
-# Value to which a covariance-like matrix M (P₀, S_N = Qf, Σ₀) is pinned when its
+# Value to which a covariance-like matrix M (P₀, S_N = Qf) is pinned when its
 # Cholesky factor is the variable (chol = true): M + (2ϵmin)²I. Whatever M ⪰ 0 (even
 # singular, e.g. Qf = 0 on some states), every diagonal of the factor then satisfies
 # L_ii² ≥ λ_min(M) + 4ϵmin², i.e. L_ii ≥ 2ϵmin: strictly inside its bound L_ii ≥ ϵmin
 # (a pin on the bound makes the NLP degenerate at the solution).
 _chol_pin(M, ϵmin, n) = M + (2ϵmin)^2 * I(n)
-
-_chance_any(cb) = cb !== false
-_chance_state(cb) = cb === true || cb === :state
-_chance_control(cb) = cb === true || cb === :control
 
 # Which of P, S get the autoscale change of variables: `false` (neither),
 # `true` (both), or `:P`/`:S` (one block only).
@@ -835,10 +835,9 @@ Under `helper_path == :tracing`, constant/parameter entries of
 `A`,`B`,`C`,`G`,`H` are folded into the expressions (no per-node variable or
 tracing constraint).
 
-The gains `L = R⁻¹B'S` and `K = PC'(HHᵀ)⁻¹` are always expressions. The inverse
-of a constant `R` (resp. `HHᵀ`) comes from `invR_fun` (resp. `invHH_fun`); the
-inverse of a varying one is lifted as a symmetric per-node block, stored as vech
-in `Ri` (resp. `HHi`), tied by `R*Ri + Ri*R == 2I` (resp. `HHᵀ*HHi + HHi*HHᵀ == 2I`).
+The Kalman gain is an expression in both formulations. The regulator gain
+is an expression in `:cost_to_go` and a decision variable in `:covariance`.
+Variable inverses of the control weight or observation covariance are lifted.
 
 `autoscale` rewrites the `p`/`s`/`σ` decision variables as O(1) quantities, and divides
 their flow rows and boundary pins by the same scales (as ExaBackend) — see the "AUTOSCALE"
@@ -848,14 +847,15 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     chol::Bool=soffc.chol, helper_path::Symbol=soffc.helper_path,
     autoscale::Union{Bool,Symbol}=soffc.autoscale)
 
-    (; data, fun, ini, discretization, colloc) = soffc
-    cb = soffc.chance_bounds
+    (; data, fun, discretization, colloc) = soffc
+    ini = _jump_feedback_start!(soffc)
+    covariance = _needs_covariance(soffc)
     dim = data.dim
     (; nx, nc, nu, ny, nw, nn) = dim
 
     (; u_min, u_max, x_min, x_max, P0) = data.bounds
-    (; A_fun, B_fun, C_fun, G_fun, H_fun, Q_fun, Qf_fun, R_fun, invR_fun, invHH_fun,
-        i_nnzA, i_nnzB, i_nnzC, i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR, i_nnzinvR, i_nnzinvHH,
+    (; A_fun, B_fun, C_fun, G_fun, H_fun, Q_fun, Qf_fun, R_fun,
+        i_nnzA, i_nnzB, i_nnzC, i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR,
         idxA_var, idxB_var, idxC_var, idxG_var, idxH_var,
         idxA_fix, idxB_fix, idxC_fix, idxG_fix, idxH_fix) = fun
     # helper sizes (the structural non-zeros of this Funcs)
@@ -872,7 +872,10 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     # ---- AUTOSCALE: rewrite p/s/σ as O(1) quantities ----
     do_scale_P, do_scale_S = _autoscale_targets(autoscale)
 
+    do_scale_S &= !covariance
+    σini = covariance ? ini.σ : nothing
     P_diag_ref = _envelope_diag(diag(P0), ini.p, nx)
+    do_scale_P && (P_diag_ref = _envelope_diag(P_diag_ref, σini, nx))
     d_scale = do_scale_P ? _scale_from_diag(P_diag_ref, nx) : ones(nx)
 
     # `Qf` is a JuMP expression in `x[:,end]` in the model below (it depends on
@@ -894,12 +897,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
 
     # `sP`/`sS` are strictly positive (Inf or 0.0 values remain identical)
     p_lb, p_ub = _scaled_bounds(soffc.matrix_bounds, :P_min, :P_max, psdmin, sP, chol)
-    s_lb, s_ub = _scaled_bounds(soffc.matrix_bounds, :S_min, :S_max, psdmin, sS, chol)
-
     to_var(v) = chol ? psd_to_chol(v, ϵmin) : v
-    pguess, sguess = to_var(ini.p) ./ sP, to_var(ini.s) ./ sS
-    σini = _chance_any(cb) ? _σ_start(ini.σ) : nothing
-    σguess = isnothing(σini) ? nothing : to_var(σini) ./ sP   # no Σ guess (e.g. ExaBackend start)
+    pguess = to_var(ini.p) ./ sP
 
     # ---- Decision variables (constant/parameter A…H entries folded on :tracing) ----
     ndecl(idx, nnz) = tracing ? length(idx) : nnz
@@ -907,7 +906,6 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         x_min[i] ≤ x[i=1:nx, j=1:N] ≤ x_max[i]
         u_min[i] ≤ u[i=1:nu, j=1:N] ≤ u_max[i]
         p_lb[i] ≤ p[i=1:nc, j=1:N] ≤ p_ub[i]
-        s_lb[i] ≤ s[i=1:nc, j=1:N] ≤ s_ub[i]
         a[i=1:ndecl(idxA_var, nnzA), j=1:N]
         b[i=1:ndecl(idxB_var, nnzB), j=1:N]
         c[i=1:ndecl(idxC_var, nnzC), j=1:N]
@@ -915,9 +913,18 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         h[i=1:ndecl(idxH_var, nnzH), j=1:N]
     end)
 
-    if _chance_any(cb)
-        σ_lb, σ_ub = _scaled_bounds(soffc.matrix_bounds, :Σ_min, :Σ_max, psdmin, sP, chol)
+    if covariance
+        # Σ may be rank deficient. Only direct variances need nonnegative bounds.
+        floor = chol ? fill(-Inf, nc) : psdmin
+        σ_lb, σ_ub = _scaled_bounds(soffc.matrix_bounds, :Σ_min, :Σ_max, floor, sP, chol)
         JuMP.@variable(model, σ_lb[i] ≤ σ[i=1:nc, j=1:N] ≤ σ_ub[i])
+        JuMP.set_start_value.(σ, to_var(σini) ./ sP)
+        # The initial estimate is deterministic in both representations.
+        JuMP.fix.(σ[:,1], 0.0; force=true)
+    else
+        s_lb, s_ub = _scaled_bounds(soffc.matrix_bounds, :S_min, :S_max, psdmin, sS, chol)
+        JuMP.@variable(model, s_lb[i] ≤ s[i=1:nc, j=1:N] ≤ s_ub[i])
+        JuMP.set_start_value.(s, to_var(ini.s) ./ sS)
     end
 
     model[:scale_p] = sP
@@ -938,49 +945,23 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         R[j=1:N], vec2spsymm(R_fun(x[:, j], u[:, j], t[j], x[:, j], params), nu, i_nnzR)
     end)
 
-    if chol
-        JuMP.@expressions(model, begin
-            S[j=1:N], unvech(sS .* s[:, j]) * unvech(sS .* s[:, j])'
-            P[j=1:N], unvech(sP .* p[:, j]) * unvech(sP .* p[:, j])'
-        end)
-        _chance_any(cb) && JuMP.@expression(model, CovΣ[j=1:N],
-            Symmetric(unvech(sP .* σ[:, j]) * unvech(sP .* σ[:, j])'))
+    P = model[:P] = _moment_matrices(p, sP, chol)
+    N_fun = backend.cross_terms ? fun.N_fun : nothing
+    mixed = isnothing(N_fun) ? nothing :
+        [reshape(N_fun(x[:, j], u[:, j], t[j], x[:, j], params), nx, nu) for j in 1:N]
+    if covariance
+        CovΣ = model[:CovΣ] = _moment_matrices(σ, sP, chol)
+        L = _explicit_feedback!(model, ini, discretization, colloc, nx, !isempty(i_nnzC))
     else
-        JuMP.@expressions(model, begin
-            S[j=1:N], vech2symm(sS .* s[:, j])
-            P[j=1:N], vech2symm(sP .* p[:, j])
-        end)
-        _chance_any(cb) && JuMP.@expression(model, CovΣ[j=1:N], vech2symm(sP .* σ[:, j]))
+        S = model[:S] = _moment_matrices(s, sS, chol)
+        stage_S = _riccati_stages(S, discretization)
+        L, BS = _riccati_feedback!(model, fun, params, stage_S, B, R, mixed)
+        _hold_gain_endpoint!(L, discretization)
     end
 
-    # Feedback gains L = R⁻¹B'S and K = PC'(HHᵀ)⁻¹, always expressions. A constant R
-    # (resp. HHᵀ) uses its symbolic inverse; a varying one is lifted as a symmetric
-    # vech block Ri (resp. HHi) tied by R*Ri + Ri*R == 2I: square, and Ri = R⁻¹ is
-    # its unique solution for R ≻ 0.
-    if invR_fun !== nothing
-        JuMP.@expression(model, invR[j=1:N],
-            vec2spsymm(invR_fun(x[:, j], u[:, j], t[j], x[:, j], params), nu, i_nnzinvR))
-    else
-        JuMP.@variable(model, Ri[1:nu*(nu+1)÷2, 1:N])
-        JuMP.@expression(model, invR[j=1:N], vech2symm(1.0 .* Ri[:, j]))
-        # built outside the macro: mixed-degree sums inside it can overflow MutableArithmetics
-        Rlyap = [vech(Matrix(R[j] * invR[j] + invR[j] * R[j])) for j in 1:N]
-        JuMP.@constraint(model, [j = 1:N], Rlyap[j] .== vech(Matrix(2.0I, nu, nu)))
-    end
-    if invHH_fun !== nothing
-        JuMP.@expression(model, invHH[j=1:N],
-            vec2spsymm(invHH_fun(x[:, j], t[j], x[:, j], params), ny, i_nnzinvHH))
-    else
-        JuMP.@variable(model, HHi[1:ny*(ny+1)÷2, 1:N])
-        JuMP.@expression(model, invHH[j=1:N], vech2symm(1.0 .* HHi[:, j]))
-        HHdense = [Matrix(H[j] * H[j]') for j in 1:N]
-        HHlyap = [vech(Matrix(HHdense[j] * invHH[j] + invHH[j] * HHdense[j])) for j in 1:N]
-        JuMP.@constraint(model, [j = 1:N], HHlyap[j] .== vech(Matrix(2.0I, ny, ny)))
-    end
-    JuMP.@expressions(model, begin
-        K[j=1:N], P[j] * C[j]' * invHH[j]
-        L[j=1:N], invR[j] * B[j]' * S[j]
-    end)
+    # Both formulations share the filter and the nominal dynamics.
+    GG, invHH = _feedback_noise!(model, fun, backend.noise_order, G, H, params)
+    JuMP.@expression(model, K[j=1:N], P[j] * C[j]' * invHH[j])
 
     # ---- Helper variable constraints ----
     @info "Add JuMP helper variable constraints"
@@ -988,115 +969,51 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
         a, b, g, c, h, path=helper_path,
         x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
 
-    # Useful containers to reduce matrix multiplications
-    BL = [B[j] * L[j] for j in 1:N]
     KCP = [K[j] * C[j] * P[j] for j in 1:N]
-    Ṗ = [Symmetric(A[j] * P[j] + P[j] * A[j]' - KCP[j] + G[j] * G[j]') for j in 1:N]
-    Ṡ = [Symmetric(A[j]' * S[j] + S[j] * A[j] - S[j] * BL[j] + Q[j]) for j in 1:N]
-    vṖ = [vech(Ṗ[j]) for j in 1:N]
-    vṠ = [vech(Ṡ[j]) for j in 1:N]
-    JuMP.@expressions(model, begin
-        ṗ[i=1:nc, j=1:N], vṖ[j][i]
-        ṡ[i=1:nc, j=1:N], -vṠ[j][i]       # dS/dt
-    end)
-
-    # ---- Chance constraints (optional) ----
-    if _chance_any(cb)
-        # A fixed endpoint on a state bound can conflict with a stochastic margin.
-        _chance_state(cb) && _check_chance_endpoints(bnd)
-        κ = par.κ
-        Σ̇ = [Symmetric((A[j] - BL[j]) * CovΣ[j] + CovΣ[j] * (A[j] - BL[j])' + KCP[j]) for j in 1:N]
-        vΣ̇ = [vech(Σ̇[j]) for j in 1:N]
-        JuMP.@expression(model, σ̇[i=1:nc, j=1:N], vΣ̇[j][i])
-        if _chance_control(cb)
-            LΣL = [L[j] * CovΣ[j] * L[j]' for j in 1:N]
-            JuMP.@expression(model, cov_u[i=1:nu, j=1:N], (LΣL[j])[i, i])
-            JuMP.@variable(model, σ_u[1:nu, 1:N] >= 0.0)
-            JuMP.@constraints(model, begin
-                [i = 1:nu, j = 1:N], σ_u[i, j]^2 ≥ cov_u[i, j]
-                [i = findall(isfinite, u_max), j = 1:N], u[i, j] + κ * σ_u[i, j] ≤ u_max[i]
-                [i = findall(isfinite, u_min), j = 1:N], u[i, j] - κ * σ_u[i, j] ≥ u_min[i]
-            end)
-        end
-        if _chance_state(cb)
-            ΣP = [CovΣ[j] + P[j] for j in 1:N]
-            JuMP.@expression(model, cov_x[i=1:nx, j=1:N], ΣP[j][i, i])
-            JuMP.@variable(model, σ_x[1:nx, 1:N] >= 0.0)
-            JuMP.@constraints(model, begin
-                [i = 1:nx, j = 1:N], σ_x[i, j]^2 ≥ cov_x[i, j]
-                [i = findall(isfinite, x_max), j = 1:N], x[i, j] + κ * σ_x[i, j] ≤ x_max[i]
-                [i = findall(isfinite, x_min), j = 1:N], x[i, j] - κ * σ_x[i, j] ≥ x_min[i]
-            end)
-        end
-    end
-
-    # ---- Dynamics ----
-    # S is integrated backward from S[N] = Qf: the one-step schemes run on the
-    # reversed grid (S̃(τ) = S(T - τ), dS̃/dτ = -ṡ); collocation uses the forward
-    # grid and the terminal condition directly.
-    @info "Add JuMP dynamic constraints"
+    dP = [vech(Symmetric(A[j]*P[j] + P[j]*A[j]' - KCP[j] + GG[j])) for j in 1:N]
+    model[:ṗ] = reduce(hcat, dP)
     dt = dt_norm * T_scale
     _add_state_dynamics_and_pins!(model, discretization, dt, colloc; increment=true)
-    # (AUTOSCALE: rows divided by rP/rS, see _scale_rows; Σ is scaled as P)
-    odeS = is_colloc(discretization) ? (vech.(S), eachcol(ṡ)) : (reverse(vech.(S)), [-ṡ[:, j] for j in N:-1:1])
-    odes = [(_scale_rows(vech.(P), rP), _scale_rows(eachcol(ṗ), rP)),
-        (_scale_rows(odeS[1], rS), _scale_rows(odeS[2], rS))]
-    _chance_any(cb) && push!(odes, (_scale_rows(vech.(CovΣ), rP), _scale_rows(eachcol(σ̇), rP)))
+    extra = covariance ? _estimate_flow!(model, A, B, L, CovΣ, KCP) :
+                         _regulator_flow!(model, A, stage_S, Q, BS, L)
+    scale = covariance ? rP : rS
+    odes = ((_scale_rows(vech.(P), rP), _scale_rows(dP, rP)),
+            (_scale_rows(first(extra), scale), _scale_rows(last(extra), scale)))
     _add_ode_constraints!(model, odes, discretization, dt, colloc; increment=true)
+    soffc.chance_bounds && _add_chance_bounds!(model, data, :soffc)
 
     # ---- Boundary conditions ----
     _add_boundary_constraints!(model, bnd)
+    _add_state_constraints!(model, data, fun, params, grid_ref.τ; kind=:soffc)
     _add_pin!(model, vech(P[1]), chol ? vech(_chol_pin(P0, ϵmin, nx)) : vech(P0), rP)
-    _add_pin!(model, vech(S[N]), chol ? vech(_chol_pin(Qf, ϵmin, nx)) : vech(Qf), rS)
-    _chance_any(cb) && _add_pin!(model, vech(CovΣ[1]), chol ? vech(_chol_pin(zeros(nx, nx), ϵmin, nx)) : zeros(nc), rP)
-
-    # ---- Objective ∫(ℓ + tr(QP + KCPS)) + ϕ + tr(Qf P_N) (dot(K', CPS) == tr(KCPS)) ----
-    @info "Add JuMP objective"
     ℓv, φ = _node_costs(model, fun, params)
-    rv = [ℓv[j] + (dot(Q[j], P[j]) + dot(K[j]', C[j] * P[j] * S[j])) for j in 1:N]
-    _add_objective!(model, discretization, dt_norm, T_scale, rv, φ + tr(Qf * P[end]), colloc)
+    if covariance
+        rv = [ℓv[j] + _covariance_cost(Q[j], R[j], isnothing(mixed) ? nothing : mixed[j],
+            L[j], P[j], CovΣ[j]) for j in 1:N]
+        final = φ + dot(Qf, P[end] + CovΣ[end])
+    else
+        _add_pin!(model, vech(S[N]), chol ? vech(_chol_pin(Qf, ϵmin, nx)) : vech(Qf), rS)
+        rv = [ℓv[j] + dot(Q[j], P[j]) + dot(KCP[j], stage_S[j]) for j in 1:N]
+        final = φ + dot(Qf, P[end])
+    end
+    _add_objective!(model, discretization, dt_norm, T_scale, rv, final, colloc)
 
     # ---- Initial guess ----
     JuMP.set_start_value.(x, ini.x)
     JuMP.set_start_value.(u, ini.u)
     _set_helper_start!(model, fun, ini, tracing)
     JuMP.set_start_value.(p, pguess)
-    JuMP.set_start_value.(s, sguess)
-    _chance_any(cb) && !isnothing(σguess) && JuMP.set_start_value.(σ, σguess)
     _set_lifted_inverse_start!(model, fun, ini, T_nom, get_par_array(par), dim)
     tracing || _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
-    # Initial guess for bounds auxiliary variables
-    if _chance_any(cb) && !isnothing(σini)
-        N_σ = min(N, size(σini, 2))
-        ini_CovΣ = [vech2symm(σini[:, j]) for j in 1:N_σ]
-        if _chance_control(cb) && !isnothing(ini.L)
-            for j in 1:min(N_σ, size(ini.L, 3))
-                val_u = diag(ini.L[:, :, j] * ini_CovΣ[j] * ini.L[:, :, j]')
-                for i in 1:nu
-                    JuMP.set_start_value(σ_u[i, j], sqrt(max(ϵmin, val_u[i])))
-                end
-            end
-        end
-        if _chance_state(cb) && !isnothing(ini.p)
-            N_p = min(N_σ, size(ini.p, 2))
-            ini_P = [vech2symm(ini.p[:, j]) for j in 1:N_p]
-            for j in 1:N_p
-                val_x = diag(ini_CovΣ[j] + ini_P[j])
-                for i in 1:nx
-                    JuMP.set_start_value(σ_x[i, j], sqrt(max(ϵmin, val_x[i])))
-                end
-            end
-        end
-    end
-
+    _set_auxiliary_starts!(model, ϵmin)
     soffc.mod = model
     soffc.chol = chol
     soffc.autoscale = autoscale
     soffc.scale_p = sP
     soffc.scale_s = sS
     soffc.helper_path = helper_path
-    chol && _matrix_constraints!(model, soffc.matrix_bounds, P, S, _chance_any(cb) ? CovΣ : nothing)
+    chol && _matrix_constraints!(model, soffc.matrix_bounds, P, covariance ? nothing : S, covariance ? CovΣ : nothing)
     return nothing
 end
 
@@ -1119,7 +1036,10 @@ function _set_lifted_inverse_start!(model, fun::Funcs, ini, T, par_arr, dim::Dim
         end
         if haskey(model, :HHi)
             Hj = vec2mat(fun.H_fun(xj, tj, xj, par_arr), ny, nn, fun.i_nnzH)
-            JuMP.set_start_value.(model[:HHi][:, j], vech(inv(Hj * Hj')))
+            HH = haskey(model, :sensor_maps) ?
+                _sensor_covariance(model[:sensor_maps], Hj, vech2symm(ini.p[:,j]),
+                    vech2symm(ini.σ[:,j]), xj, uj, tj, xj, par_arr) : _noise_covariance(Hj)
+            JuMP.set_start_value.(model[:HHi][:, j], vech(inv(HH)))
         end
     end
     return nothing
@@ -1263,6 +1183,10 @@ function _add_state_dynamics_and_pins!(model, disc::Symbol, dt, colloc::Union{No
     increment::Bool=false)
     u = model[:u]
     _add_ode_constraints!(model, [(eachcol(model[:x]), eachcol(model[:ẋ]))], disc, dt, colloc; increment)
+    _pin_controls!(model, u, disc, colloc)
+end
+
+function _pin_controls!(model, u, disc, colloc)
     if disc == :euler
         JuMP.@constraint(model, u[:, end-1] .== u[:, end])   # u_N is not used
     elseif disc == :euler_implicit
@@ -1334,6 +1258,9 @@ function _matrix_bounds(dim, backend, bounds)
         lower = name in (:P_min, :S_min, :Σ_min)
         issymmetric(B) && (lower ? all(B .< Inf) : all(B .> -Inf)) ||
             throw(ArgumentError("Invalid $name"))
+        if (name === :Σ_min && any(>(0), B)) || (name === :Σ_max && any(<(0), B))
+            throw(ArgumentError("Σ bounds must include the initial zero covariance"))
+        end
         !lower && any(<(0), diag(B)) && throw(ArgumentError(
                 "$name must have nonnegative diagonal entries"))
     end
@@ -1342,6 +1269,23 @@ function _matrix_bounds(dim, backend, bounds)
         L === nothing || U === nothing || all(L .<= U) || throw(ArgumentError("$lo exceeds $hi"))
     end
     return map(B -> isnothing(B) ? nothing : copy(B), bounds)
+end
+
+# Evaluate lifted equations after setting the primal and parameter starts.
+# This uses the physical covariance for either scaling and factorization.
+function _set_auxiliary_starts!(model, ϵmin)
+    function start(v)
+        JuMP.is_parameter(v) && return JuMP.parameter_value(v)
+        return JuMP.is_fixed(v) ? JuMP.fix_value(v) : JuMP.start_value(v)
+    end
+    value(expr) = JuMP.value(start, expr)
+    for (σ, variance) in get(model.ext, :margin_starts, ())
+        JuMP.set_start_value(σ, sqrt(max(ϵmin, value(variance))))
+    end
+    for (D, M, J) in get(model.ext, :noise_starts, ())
+        JuMP.set_start_value.(D, value.(M) \ value.(Matrix(J)))
+    end
+    return nothing
 end
 
 # Direct variables store scaled matrix entries. Cholesky variables store
@@ -1357,6 +1301,7 @@ function _matrix_constraints!(model, bounds, P, S=nothing, Σ=nothing)
     for (name, B) in pairs(bounds)
         B === nothing && continue
         matrices = name in (:P_min, :P_max) ? P : name in (:S_min, :S_max) ? S : Σ
+        isnothing(matrices) && continue
         for j in axes(B, 2), i in j:size(B, 1)
             isfinite(B[i, j]) || continue
             for M in matrices
@@ -1365,25 +1310,6 @@ function _matrix_constraints!(model, bounds, P, S=nothing, Σ=nothing)
                 else
                     JuMP.@constraint(model, M[i, j] <= B[i, j])
                 end
-            end
-        end
-    end
-end
-
-function _covariance_mode(matrix_bounds, mode)
-    mode !== false && return mode
-    for key in (:Σ_min, :Σ_max)
-        b = get(matrix_bounds, key, nothing)
-        b !== nothing && any(isfinite, b) && return :covariance
-    end
-    return false
-end
-
-function _check_chance_endpoints(bnd)
-    for (lo, hi) in ((bnd.x0_min, bnd.x0_max), (bnd.xf_min, bnd.xf_max))
-        for i in eachindex(lo)
-            if isfinite(lo[i]) && lo[i] == hi[i] && (lo[i] == bnd.x_min[i] || lo[i] == bnd.x_max[i])
-                error("Initial or final mean state lies on a bound — incompatible with chance_bounds involving state.")
             end
         end
     end

@@ -71,10 +71,6 @@
         @test CTC.obj_val(model.meta.x0, e) ≈ ref.objective rtol=1e-7
         @test norm(residual_oop(model.meta.x0, e), Inf) < 1e-6
         @test check_derivatives(p; engine=e).ok
-        bounds = build_model(e; g..., L_lb=[-1.0 -2.0], L_ub=[3.0 4.0])
-        @test bounds.meta.lvar[gain_idx] == [-0.375, -16.0]   # -L_ub .* d
-        @test bounds.meta.uvar[gain_idx] == [0.125, 8.0]      # -L_lb .* d
-
         sol = solve(p; guess=ref, autoscale=true, linear_solver=:sweeps, tol=1e-9)
         @test sol.status == :SOLVE_SUCCEEDED
         @test sol.objective ≈ ref.objective rtol=1e-7
@@ -107,20 +103,14 @@
     @test efree.otail == 0
     @test check_derivatives(free; engine=efree).ok
 
-    # A fixed zero gain prevents feedback from reducing the quadratic cost.
     p = scalar_problem(:covariance)
-    passive = solve(p; L_lb=zeros(1,1), L_ub=zeros(1,1),
-        linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
-    @test passive.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
-    @test maximum(abs, passive.L) < 1e-7
-    @test passive.objective ≈ 10.0 atol=1e-6
+    @test_throws "Feedback gains are unbounded" solve(p; L_lb=zeros(1,1))
+    @test_throws "Feedback gains are unbounded" build_solver(p; L_ub=zeros(1,1))
 
-    # Sign convention, as in ContinuousTimeSOFFC: u = ū - L (x̂ - x̄).  With xdot = u the
-    # stabilising gain is L = R^-1 B'S > 0 in both formulations, so the one-sided bound
-    # L_lb = 0 is inactive.
+    # With xdot = u and u = ū - L (x̂ - x̄), the stabilising gain is positive.
     Lctg = feedback_gain_cov(qsolve(scalar_problem(:cost_to_go))).L
     @test all(>(0), Lctg)
-    signed = solve(p; L_lb=zeros(1,1), linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
+    signed = solve(p; linear_solver=:mumps, tol=1e-9, print_level=MadNLP.ERROR)
     @test signed.status in (:SOLVE_SUCCEEDED, :SOLVED_TO_ACCEPTABLE_LEVEL)
     @test all(>(0), signed.L)
     @test signed.L ≈ Lctg rtol=1e-5

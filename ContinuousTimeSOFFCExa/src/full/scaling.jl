@@ -135,7 +135,7 @@ and its diagonal square roots also scale the gain columns.
 """
 function autoscale!(e::Engine; target=:both,
     P_guess=nothing, S_guess=nothing, Σ_guess=nothing, x_guess=nothing, u_guess=nothing, kw...)
-    _check_scaling_keywords(kw)
+    _check_removed_keywords(kw)
     Σ_guess !== nothing && !_covariance(e.prob) && throw(ArgumentError("Σ_guess requires formulation=:covariance"))
     do_P, do_S = if target in (:none, :off, false, nothing)
         (false, false)

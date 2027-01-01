@@ -67,9 +67,10 @@ solve!(soffc; init=deter.sol)
 soffc.sol.x   # nx × N  mean states
 soffc.sol.u   # nu × N  open-loop control
 soffc.sol.p   # nc × N  a priori estimation error covariance vech(P⁻)
-soffc.sol.s   # nc × N  cost-to-go vech(S)
+soffc.sol.L   # nu × nx × N  feedback gains from the direct solve
+soffc.sol.s   # nc × N  cost-to-go vech(S), when available
 soffc.sol.σ   # nc × N  covariance of the estimate x̂, vech(Σ), or nothing
-soffc.cost    # expected cost
+soffc.cost    # approximate expected cost
 
 # Covariances as matrices
 soffc.lqg.P⁻  # Vector of nx × nx matrices — a priori estimation error covariance P⁻_t
@@ -85,10 +86,9 @@ The state estimate $\hat x_t$ has covariance $\Sigma_t$ about the mean
 trajectory. Since the estimation error is orthogonal to the estimate,
 state chance constraints use the closed-loop state covariance
 $\Sigma_t + P^+_t$ (`soffc.lqg.Σ[t] + soffc.lqg.P⁺[t]`).
-The complete SOFFC formulation propagates the estimate covariance when
-chance bounds are enabled or any entry of `Σ_min` or `Σ_max` is finite.
-Read it from `soffc.sol.σ`
-(packed) or `soffc.lqg.Σ` (matrices).
+With JuMP, `soffc.formulation` determines which matrix is available.
+The `:cost_to_go` solve returns `sol.s` and the `:covariance` solve returns
+`sol.σ`. The other field is `nothing`.
 
 Check the solver status before using the solution: after an unsuccessful solve
 (e.g. `ITERATION_LIMIT`, `LOCALLY_INFEASIBLE`) `sol` and `cost` hold the last
@@ -116,9 +116,9 @@ It is the only path supporting explicit sensory delays `par.δ > 0` (a
 delay-augmented LQG, whose gains `simulate!` uses directly; the observation
 Jacobians `C`, `H` are evaluated at the delayed state $x_{i-\delta}$, as the sensors
 of `simulate!` see it); the complete SOFFC problem requires `par.δ = 0`.
-Conversely, chance constraints are supported by the complete SOFFC problem only:
-the SOOC layer has no closed-loop covariance to tighten its bounds
-with, so `λ` or `bilevel_approx` with a `chance_bounds` backend throws an error.
+The bi-level approximation has no closed-loop covariance for constraint
+tightening. Use the complete SOFFC formulation for chance bounds, chance
+constraints and terminal probability targets.
 
 ## Monte Carlo simulation
 

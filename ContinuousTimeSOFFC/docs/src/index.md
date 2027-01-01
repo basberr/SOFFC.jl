@@ -16,6 +16,59 @@ dy_t = g(t,x_t)\,dt + H(t,x_t)\,dv_t, \qquad y_0 = 0
 \mathbb{J}(u) = \mathbb{E}\!\left[\phi(x_T) + \int_0^{T} \ell(t,x_t,u_t)\,dt\right]
 ```
 
+## Variable-stiffness spring
+
+An overdamped spring with unit damping has one state, the displacement `x[1]`.
+The two controls are the applied force `f` and the added stiffness `k`.
+Increasing the total stiffness `p.k0 + k` helps suppress random
+displacements, even when the mean is zero.
+
+```julia
+using ContinuousTimeSOFFC
+
+dim = (; N=51, nx=1, nu=2, ny=1, nw=1)
+par = (; k0=1.0, σ=0.3, η=0.1)
+
+function dynamics(x, u, t, p)
+    f, k = u
+    return [f - (p.k0 + k) * x[1]], [p.σ;;]
+end
+
+function costs(x, u, t, p)
+    f, k = u
+    ℓ = 10 * x[1]^2 + f^2 + 0.1 * k^2
+    ϕ = 50 * x[1]^2
+    return ℓ, ϕ
+end
+
+outputs(x, t, p) = (x, [p.η;;])
+
+prob = build_problem(;
+    problem_name = "variable_stiffness",
+    dim, par, dynamics, costs, outputs,
+    T = 1.0, x0 = [1.0], P0 = [0.01;;],
+    u_min = [-10.0, 0.0], u_max = [10.0, 5.0],
+)
+
+deter = build_det(prob)    # deterministic open-loop control
+sooc  = build_sooc(prob)   # stochastic optimal open-loop control
+soffc = build_soffc(prob)  # stochastic optimal feedforward-feedback control
+
+solve!(deter; init=0.0)
+solve!(sooc; init=deter.sol)
+solve!(soffc; init=deter.sol)
+```
+
+Compare the added stiffness in `deter.sol.u[2, :]`, `sooc.sol.u[2, :]`
+and `soffc.sol.u[2, :]`.
+
+Try `x0 = [0.0]` and rerun the example. The deterministic optimum has zero
+force and zero added stiffness, though the solver may return small positive
+values for `k` near its lower bound. Under uncertainty, adding stiffness
+can reduce the spread of the displacement even at rest.
+
+For a step-by-step example with four states, see the [cart-pole tutorial](getting_started.md).
+
 ## Augmented state
 
 The augmented state $x_t \in \mathbb{R}^{n_x}$ combines the physical state
@@ -41,7 +94,7 @@ parameters zero drift and diffusion in `dynamics`.
 The running cost $\ell$ and terminal cost $\phi$ are provided as arbitrary
 functions $\ell(t,x,u)$ and $\phi(x)$ in the user-supplied `costs`
 function. The matrices $Q$, $Q_\phi$, $R$ used in the Riccati equations
-are always computed automatically as second-order Hessians of $\ell$/$\phi$:
+are half-Hessians of the scaled costs. Here `cost_scale=1`.
 
 ```math
 R(t) = \tfrac{1}{2}\frac{\partial^2 \ell}{\partial u^2}, \qquad
@@ -66,17 +119,12 @@ derivatives above hold this mean fixed.
 
 ### Scope of the stochastic approximation
 
-The full cost $\ell$/$\phi$ is evaluated along the mean trajectory, but
-the stochastic part (the LQ gains and the covariance terms of the expected cost)
-uses the three blocks above by default, evaluated along the mean trajectory.
-
-- **Mixed state–control curvature is off by default.** A cross term such as
-  $x^\top N u$ contributes $\partial^2\ell/\partial x\,\partial u \neq 0$,
-  which lies outside the $Q$ and $R$ blocks. The full cost evaluated along
-  the mean includes the term.
-  The underlying theory assumes a separable quadratic cost
-  $x^\top Q x + u^\top R u$. Set `ExaBackend(cross_terms=true)` to use the
-  mixed block in the SOFFC solve and in quadratic rollout scoring.
+The nominal objective always includes mixed state–control terms. By
+default, feedback uses only the three Hessian blocks above. Set
+`cross_terms=true` on either backend to include the mixed block
+$N_{xu}=\tfrac12\partial^2\ell/\partial x\,\partial u$ in both SOFFC
+formulations and in quadratic simulation costs. For example, the term
+$2x^\top M u$ contributes $N_{xu}=M$.
 
 ### Deterministic-only terms (`ℓ_mean`, `ϕ_mean`)
 
@@ -109,8 +157,8 @@ d\hat{x}_t = f(t,\hat{x}_t,u_t)\,dt + K(t)\bigl(dy_t - g(t,\hat{x}_t)\,dt\bigr),
 
 ## Approximation strategy
 
-Through statistical linearisation, the original stochastic problem is
-reduced to a deterministic NLP.  Find $\bar{u}(\cdot)$ minimising
+The equations below describe `:cost_to_go` with `noise_order=0`
+and `cross_terms=false`. Find $\bar{u}(\cdot)$ minimising
 
 ```math
 \mathcal{J} = \phi(\bar{x}(T)) + \operatorname{tr}(Q_\phi P(T))
@@ -145,6 +193,27 @@ Optimal gains:
 K(t) = P(t)C(t)^\top(H(t)H(t)^\top)^{-1}, \qquad
 L(t) = R(t)^{-1}B(t)^\top S(t)
 ```
+
+### Covariance formulation
+
+With `formulation=:covariance` the solver optimises $L$ and propagates
+the estimate covariance $\Sigma$ from $\Sigma(0)=0$. At noise order zero,
+
+```math
+\dot\Sigma = (A-BL)\Sigma + \Sigma(A-BL)^\top + KCP .
+```
+
+The running uncertainty cost is
+$\operatorname{tr}(QP)+\operatorname{tr}[(Q+L^\top R L)\Sigma]$
+when mixed curvature is off. The terminal term uses $P(T)+\Sigma(T)$.
+State chance constraints use the same sum at each constrained time.
+First-order noise corrections also require this formulation.
+
+With unconstrained feedback and well-posed Riccati equations, the two
+objectives agree at the optimal gain in continuous time. For Euler schemes
+the discrete identity pairs the stage matrices with $S$ at the opposite
+endpoint. Implicit Euler uses $S_k$ with $K_{k+1}C_{k+1}P_{k+1}$.
+Explicit Euler uses $S_{k+1}$ with $K_k C_k P_k$.
 
 ## Implementation
 

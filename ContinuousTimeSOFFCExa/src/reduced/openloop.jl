@@ -49,6 +49,9 @@ function openloop_adjoint!(w)
     for i in reverse(eachindex(r.U))
         Q,halfstep = r.nodes[r.grid.edge[i]].c.Q,r.grid.dt[i]/2
         for j in reverse(interval_steps(r,i))
+            # Each state event prices P at its own node, before the pullback
+            # through the preceding substep. This includes the terminal price.
+            hasproperty(w,:chance) && (ΛP .+= w.chance.prices[j+1])
             ΛP .+= halfstep.*Q
             congruence!(ΩP[j],r.U[i],ΛP)
             ΛP .= ΩP[j] .+ halfstep.*Q
