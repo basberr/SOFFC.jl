@@ -77,6 +77,57 @@ data2(; kw...) = ProblemData(; problem_name="liftinv", nx=2, nu=2, nw=1, ny=2, N
         phi_plant; mass_matrix=M_plant); use_cache=false)
 end
 
+@testset "Structurally diagonal lifted inverses" begin
+    Hdiag(x, t) = [0.3 + 0.05x[1]^2 0; 0 0.2 + 0.01x[2]^2]
+    cost(x, u, t) = 10x[1]^2 + x[2]^2 + sum(z -> 0.1z^2 + 0.02z^4, u)
+    prob = SOFFCProblem(data2(), f2, G_plant, g2, Hdiag, cost, phi_plant)
+    d = check_derivatives(prob)
+    @test d.ok
+    c = d.engine.code
+    @test c.nr2 == c.nw2 == 2
+    sol = solve(prob; linear_solver=:mumps, tol=1e-10, print_level=MadNLP.ERROR)
+    @test sol.status == :SOLVE_SUCCEEDED
+    # Reference objectives here and below use the full symmetric inverse lift.
+    @test sol.objective ≈ 7.656014149158505 rtol=1e-8
+    v = sol.stats.solution
+    for k in (1, 10, 20)
+        o = (k - 1) * c.nnode
+        @test v[o+c.oR .+ (1:2)] ≈ inv.(0.1 .+ 0.12 .* sol.u[:, k].^2)
+        @test v[o+c.ow .+ (1:2)] ≈ inv.(diag(Hdiag(sol.x[:, k+1], 0)).^2)
+    end
+
+    # Orthogonal rows make HH' diagonal, but the second column has a
+    # shared derivative [1,1], which couples the channels at order one.
+    Hmixed(x, t) = [1 x[1]; -x[1]^2 x[1]]
+    for (H, order, count) in ((Hdiag, 1, 2), (Hmixed, 0, 2), (Hmixed, 1, 3))
+        p = SOFFCProblem(data2(), f2, G_plant, g2, H, cost, phi_plant;
+            formulation=:covariance, noise_order=order)
+        check = check_derivatives(p)
+        @test check.ok
+        e, code = check.engine, check.engine.code
+        @test code.nw2 == count
+        @test code.nr2 == 0
+        order == 0 && continue
+        if H === Hdiag
+            s = solve(p; engine=e, linear_solver=:sweeps, tol=1e-9, print_level=MadNLP.ERROR)
+            @test s.status == :SOLVE_SUCCEEDED
+            @test s.objective ≈ 7.656739585369127 rtol=1e-8
+        end
+        # Check the effective inverse itself. At x = (1, 0.5), the first
+        # coordinate has total variance 0.3 and the second has 0.6.
+        z = zeros(e.nvar)
+        z[1:2] .= (1.0, 0.5)
+        z[code.oP .+ (1:3)] .= [0.1, 0, 0.2] ./ scales_P(e)
+        z[code.oS .+ (1:3)] .= [0.2, 0, 0.4] ./ scales_S(e)
+        Hx = H(z, 0)
+        correction = H === Hdiag ? Diagonal([0.3*0.1^2, 0.6*0.01^2]) : 0.3 .* [1 1; 1 5]
+        W = inv(Hx * Hx' + correction)
+        z[code.ow .+ (1:count)] .= count == 2 ? diag(W) : pack_vech(W)
+        r = residual!(zeros(e.ncon), z, e)
+        @test norm(r[e.nrow-count+1:e.nrow], Inf) < 1e-12
+    end
+end
+
 @testset "Physical coefficients against ForwardDiff" begin
     ct = ContinuousTimeSOFFCExa
     fd = ct.ForwardDiff

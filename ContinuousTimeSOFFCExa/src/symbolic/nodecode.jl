@@ -16,9 +16,11 @@ The node block `w` is laid out as
 with `P`/`S` present when the problem carries a covariance / a cost-to-go, `xdot`,
 `a`, `b`, `g` the lifted `xdot`, `A`, `B`, `G` (only on the `liftrows`), `jg` the
 lifted first-order noise Jacobians d(M^-1 G_rhs)/d(x, u) on the `liftrows` (noise_order
-= 1 with a mass matrix; columns `jgcols`), `c`, `w`,
-`R` the lifted `C`, `(H H')^-1`, `R^-1` when state-dependent, and `tf` the per-node
-copy of a free horizon. The covariance formulation stores Σ in the second
+= 1 with a mass matrix; columns `jgcols`), and `tf` the per-node copy of a free
+horizon. The blocks `c`, `w`, `R` lift variable `C`, the effective sensor
+covariance inverse and `R^-1`, respectively. Each lifted inverse stores its
+diagonal if structurally diagonal and its lower triangle otherwise.
+The covariance formulation stores Σ in the second
 matrix slot and the gain immediately after u.
 """
 Base.@kwdef struct NodeLayout
@@ -31,8 +33,8 @@ Base.@kwdef struct NodeLayout
     nb::Int
     ng::Int
     nc::Int
-    nw2::Int
-    nr2::Int
+    nw2::Int          # lifted sensor inverse entries (diagonal or vech)
+    nr2::Int          # lifted control inverse entries (diagonal or vech)
     ntf::Int          # 1 when the horizon is free
     npar::Int         # declared scalar parameters
     cross::Bool = false   # SOFFC with an x-u cross weight N = 1/2 d2l/dxdu in `l`

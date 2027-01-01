@@ -63,6 +63,21 @@ function _inverse_rows(Z, X)
     Num.(pack_vech(Z * X + X * Z - 2 * Matrix{Num}(I, n, n)))
 end
 
+# Test the final symbolic matrix, never its value at a particular iterate.
+# For first-order observation noise this includes the P + Σ correction.
+function _lift_inverse!(flow, Z, name)
+    n = size(Z, 1)
+    if all(i == j || _symzero(Z[i, j]) for j in 1:n, i in 1:n)
+        v = Symbolics.variables(name, 1:n)
+        append!(flow, [Z[i, i] * v[i] - 1 for i in 1:n])
+        return v, Diagonal(v)
+    end
+    v = Symbolics.variables(name, 1:_np(n))
+    X = unpack_P(v, n)
+    append!(flow, _inverse_rows(Z, X))
+    return v, X
+end
+
 """
     _sandwich(M, X) -> Matrix{Num}
 
@@ -216,7 +231,7 @@ function _trace_node_ast(prob, verbose)
         av, bv, gv = Num[], Num[], Num[]
     end
 
-    nc, nwv2, nr2 = 0, 0, 0
+    nc = 0
     icC = Tuple{Int,Int}[]
     cvv, wvv, rvv = Num[], Num[], Num[]
     flow = Vector{Num}()       # defining rows of the lifted variables
@@ -318,10 +333,7 @@ function _trace_node_ast(prob, verbose)
                 Cuse = Cm
             end
             if _depends_on(Hm, xset)
-                nwv2 = _np(ny)
-                wvv = Symbolics.variables(:wl, 1:nwv2)
-                Wuse = unpack_P(wvv, ny)
-                append!(flow, _inverse_rows(HHt, Wuse))
+                wvv, Wuse = _lift_inverse!(flow, HHt, :wl)
             else
                 _check_posdef_or_warn(HHt, "H*H'")
                 Wuse = _inv_const(HHt)
@@ -363,10 +375,7 @@ function _trace_node_ast(prob, verbose)
     elseif hasW
         # Lift R^-1 only when R depends on (x, u); a constant R is inverted here.
         if _depends_on(Rm, Set(Symbolics.value.(vcat(xv, uv))))
-            nr2 = _np(nu)
-            rvv = Symbolics.variables(:rl, 1:nr2)
-            Ruse = unpack_P(rvv, nu)
-            append!(flow, _inverse_rows(Rm, Ruse))
+            rvv, Ruse = _lift_inverse!(flow, Rm, :rl)
         else
             _check_posdef_or_warn(Rm, "R")
             Ruse = _inv_const(Rm)
@@ -401,6 +410,7 @@ function _trace_node_ast(prob, verbose)
     ojg = og + ng
     oc = ojg + njg
     ow = oc + nc
+    nwv2, nr2 = length(wvv), length(rvv)
     oR = ow + nwv2
     otf = oR + nr2
     nnode = otf + ntf

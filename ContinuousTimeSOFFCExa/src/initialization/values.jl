@@ -55,9 +55,12 @@ function _write_lifted!(v, o, c, lifted)
     for (k2, ij) in enumerate(c.icC)
         v[o+c.oc+k2] = C[ij[1], ij[2]]
     end
-    # Lifted inverses are carried as vech (they are symmetric).
-    c.nw2 > 0 && (v[o+c.ow+1:o+c.ow+c.nw2] = pack_vech(W))
-    c.nr2 > 0 && (v[o+c.oR+1:o+c.oR+c.nr2] = pack_vech(Ri))
+    # Match the traced inverse layout even when a dense inverse happens to
+    # be diagonal at this starting point.
+    for (off, count, X) in ((c.ow, c.nw2, W), (c.oR, c.nr2, Ri))
+        count == 0 && continue
+        v[o+off+1:o+off+count] = count == size(X, 1) ? diag(X) : pack_vech(X)
+    end
     v
 end
 
