@@ -113,6 +113,13 @@ function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, _st
     obj_hess_structure!(obj_rows, obj_cols, e)
     if !isnothing(_chance)
         if _chance.native
+            # Native chance rows are all inequalities, ordered by event,
+            # then by stage. A joint target contributes one final row.
+            for block in _chance.blocks
+                append!(_stages.rows, block.stages)
+            end
+            isnothing(_chance.region) || push!(_stages.rows, e.M)
+            append!(_stages.slacks, _stages.rows)
             core = _add_chance_constraints(core,vv,_chance,host_eval)
         elseif !isnothing(e.backend) && !isnothing(_chance.region)
             _full_penalty!(_chance,sv)

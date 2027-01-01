@@ -10,9 +10,20 @@
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:lagged)
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:anderson)
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:unknown)
+    @test_throws ArgumentError solve_chance(p;opts...,method=:reduced_kkt,chance_update=:native)
     for order in 0:1
         prob = ex.integrator(21;order)
         native = solve_chance(prob;opts...,linear_solver=:mumps)
+        # One NLP with exact chance rows, including their covariance derivatives.
+        swept = solve_chance(prob;opts...,linear_solver=:sweeps,chance_update=:native)
+        @test swept.status === :SOLVE_SUCCEEDED
+        h = only(swept.history)
+        @test h.update === :native
+        @test h.linear_stats.solves > 0
+        @test h.linear_stats.direct_factorizations == h.linear_stats.fallbacks == 0
+        @test swept.objective ≈ native.objective atol=1e-7
+        @test swept.margins ≈ native.margins atol=1e-6
+        @test swept.multipliers ≈ native.multipliers atol=2e-5
         augmented = solve_chance(prob;opts...,linear_solver=:sweeps,chance_update=:coupled)
         for r in (native,augmented)
             @test r.status == :SOLVE_SUCCEEDED

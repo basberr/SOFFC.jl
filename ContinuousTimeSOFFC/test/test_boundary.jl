@@ -61,4 +61,28 @@
         @test q.sol.x[1,1] ≈ 0.8 atol=1e-5
         @test q.sol.x[1,end] ≈ 0.8 atol=1e-5
     end
+
+    # Mix a periodic equality and a nominal inequality with chance slacks.
+    # The free initial mean also enters the projected initial variance.
+    prob = build_problem(; args..., dim=(; args.dim..., N=8), x0_min=[0.1],
+        P0=[0.01;;], boundary=periodic, terminal=(xf,T,p) -> xf[1], terminal_min=0.1,
+        path=(x,t,p) -> x[1]^2, path_max=1.0, chance_path=true,
+        costs=(x,u,t,p) -> (u[1]^2, (x[1]-p.target)^2))
+    for build in (build_sooc, build_soffc)
+        swept, reference = map((:sweeps, :mumps)) do linear_solver
+            backend = ExaBackend(; method=:full_kkt, linear_solver, kwargs=(; chance_update=:native))
+            q = build(prob, backend)
+            solve!(q; init=0.1, tol=1e-8, print_iter=false)
+            @test is_solved(q)
+            q
+        end
+        @test swept.cost ≈ reference.cost atol=2e-6
+        @test swept.sol.x ≈ reference.sol.x atol=2e-5
+        if build === build_soffc
+            h = only(swept.chance.history)
+            @test h.update === :native
+            @test h.linear_stats.solves > 0
+            @test h.violation <= 1e-6
+        end
+    end
 end

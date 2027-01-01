@@ -23,7 +23,8 @@ Explicit `:sweeps` on a deterministic model selects `:blocktridiag` on the
 standard CPU layout and a sparse direct solver otherwise.
 
 `sweep_dual_init = :auto` tries a moment adjoint for cold starts with
-`:sweeps` at noise order zero unless `constr_mult_init_max` is supplied.
+`:sweeps` at noise order zero unless `constr_mult_init_max` is supplied or
+native chance rows require joint multiplier initialization.
 Coupled first-order noise defaults to MadNLP's initialisation. Select `:madnlp` for
 MadNLP's own rule or `:adjoint` to try the adjoint even with an explicit
 least-squares limit. See `sweep_stats(engine).dual_init`.

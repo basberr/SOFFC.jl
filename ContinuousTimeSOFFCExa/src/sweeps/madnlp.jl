@@ -203,6 +203,8 @@ struct _SweepAdjoint <: MadNLP.DualInitializeOptions end
 # preconditioner. Its dual solves satisfy Jzz' λz = -gz and minimize
 # ‖gy + Jzy' λz + Jyy' λy‖₂. Use the objective gradient alone because propagating
 # the initial unit bound multipliers through Jzz' can swamp the cost adjoint.
+# With native chance rows this argument applies in transformed slack
+# coordinates. The default then uses MadNLP's joint initialization.
 function _initial_adjoint!(S::SweepSolver{T}, y, g) where T
     nv = S.L.nvar
     rhs, out = S.pw[1], S.pw[2]

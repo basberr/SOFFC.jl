@@ -1,7 +1,7 @@
 # Locate moment variables and constraints in the KKT system, including terminal
 # and lifted blocks.
 
-# Stage of each extra mean constraint and of each MadNLP inequality slack.
+# Stage of each extra nominal or chance constraint and of each MadNLP inequality slack.
 # Zero marks a row coupling both endpoints.
 struct StateStages
     rows::Vector{Int}

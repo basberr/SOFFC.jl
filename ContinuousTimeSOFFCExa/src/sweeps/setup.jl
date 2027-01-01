@@ -56,6 +56,22 @@ function _principal_lower(csc, I::Vector{Int})
     SparseMatrixCSC{eltype(csc),Int32}(n, n, colptr, Int32.(Ri), zeros(eltype(csc), length(P))), P
 end
 
+# Only inequality rows can read moments outside J_zz. Pair by actual KKT
+# row, since nominal and chance events can be mixed with equalities.
+function _moment_slacks(csc, Yc, Zv, slacks)
+    rows, moments, positions = _entries(csc, Yc, Zv)
+    isempty(rows) && return NTuple{4,Int}[]
+    r, s, p = _entries(csc, Yc, slacks)
+    length(r) == length(slacks) && allunique(r) && allunique(s) ||
+        error("sweeps: expected one independent slack per inequality")
+    byrow = Dict(i => (j,q) for (i,j,q) in zip(r,s,p))
+    map(rows,moments,positions) do row,z,q
+        haskey(byrow,row) || error("sweeps: row $row reads moments without a slack")
+        slack,d = byrow[row]
+        (slack,z,q,d)
+    end
+end
+
 function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     opt::SweepOptions=SweepOptions(), logger=MadNLP.MadNLPLogger()) where {T<:LinearAlgebra.BlasReal}
     opt.sweep_mreg === :auto || opt.sweep_mreg isa Bool ||
@@ -78,9 +94,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     Yc = [i for i in nvar+1:n if !inz[i]]
     Iy = vcat(Yv, Yc)
 
-    # J_yz = 0 and J_zz block-bidiagonal, from the stored pattern
-    Ryz, _, _ = _entries(csc, Yc, Zv)
-    isempty(Ryz) || error("sweeps: $(length(Ryz)) entries of rows outside P/S read P or S")
+    slack_map = _moment_slacks(csc, Yc, Zv, nvar-length(L.events.slacks)+1:nvar)
     blockof = zeros(Int, n)          # the stage of a z index (M + 1 for the tail)
     kindof = zeros(Int8, n)          # 1 P var, 2 S var, 3 tail var, 4 P row, 5 S row, 6 tail row,
     for b in 1:M                     # 7 W var, 8 W row
@@ -190,7 +204,7 @@ function SweepSolver(csc::SparseMatrixCSC{T,Int32};
     chZr = _balanced([Int(zr_ptr[t+1] - zr_ptr[t]) + 1 for t in eachindex(Zc)], nch)
 
     S = SweepSolver{T}(csc, L, opt, logger, Zv, Zc, Yv, Yc, Iy,
-        zy_ptr, zy_pos, parts, cross, zeros(T, L.covariance ? n : 0),
+        zy_ptr, zy_pos, slack_map, parts, cross, zeros(T, L.covariance ? n : 0),
         pr, pc, tail_p, nothing,
         Ky, Ky_p, nothing, itype, iopt,
         ntuple(_ -> zeros(T, n), 8), zeros(T, length(Iy)),

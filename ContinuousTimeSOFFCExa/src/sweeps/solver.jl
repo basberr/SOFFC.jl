@@ -2,8 +2,8 @@
 
 # The z variables and rows are the moment blocks, including the terminal
 # cost-to-go or lifted observation inverse when present. The y block holds
-# everything else. The constraint Jacobian has J_yz = 0, and J_zz is swept
-# along time. Standard diagonal blocks act as X -> F X + X F'.
+# everything else. After a change of slack coordinates, J_yz = 0
+# and J_zz is swept along time. Standard diagonal blocks act as X -> F X + X F'.
 #
 # The constraint preconditioner keeps the full Jacobian and the y Hessian.
 # Applying its inverse takes a transposed sweep, a sparse solve for y, and
@@ -124,6 +124,8 @@ mutable struct SweepSolver{T<:LinearAlgebra.BlasReal} <: MadNLP.AbstractLinearSo
     # J_zy and the two parts of J_zz as column-wise nzval positions (CSC order, Int32):
     # products read MadNLP's matrix in place, contiguously
     zy_ptr::Vector{Int32}; zy_pos::Vector{Int32}
+    # (slack, moment, moment derivative position, slack derivative position)
+    slack_map::Vector{NTuple{4,Int}}
     # the two parts of J_zz, P (1) and S + tail (2)
     parts::NTuple{2,_LyapPart{T}}
     # :covariance: Σ rows of stage b x P vars of stage b, and the second part's right-hand side

@@ -81,6 +81,15 @@ gradients. The inner solver, `sweep_inner`, factors only that smaller block.
   the solver can factor the full system with MA97 when available or MUMPS
   otherwise. `sweep_rtol` sets the residual target.
 
+For [native chance inequalities](chance.md), a linearized row has the form
+``a^T \Delta y + b^T \Delta z - \Delta s = r``, where ``z`` contains the
+moments and ``s`` is its slack. In the preconditioner, substitute
+``\Delta s = \Delta u_s + b^T \Delta z``. The row then involves only
+the non-moment variables and the transformed slack. Applying the transposed change
+to the right-hand side and undoing the substitution after the forward
+sweep keeps the projection symmetric. PCG uses the original KKT equations
+for curvature and residual checks.
+
 Call [`sweep_stats`](@ref) on `swept.engine` for iterations,
 full-system `fallbacks` and `inner_fallbacks`. Set `sweep_verbose=true`
 to see individual solves.

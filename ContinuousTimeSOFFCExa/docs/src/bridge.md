@@ -211,8 +211,16 @@ Control bounds apply to nominal commands. To model the actuator in the
 dynamics, use e.g. `saturation(u[1], -p.limit, p.limit)`.
 A `target` works without a `terminal` callback or any chance flag. It enforces
 membership at the mean for Det and a joint Gaussian hit probability for
-SOOC and SOFFC. Use a direct full solver
-or reduced KKT for SOOC chance constraints and targets.
+SOOC and SOFFC. To put the probability inequalities directly in a single
+full KKT solve with structured CPU sweeps, use
+
+```julia
+backend = ExaBackend(method=:full_kkt, linear_solver=:sweeps,
+                     kwargs=(; chance_update=:native))
+```
+
+This is automatic for SOOC sweeps. SOFFC sweeps default to the
+[outer method](chance.md).
 
 ## Probability-based events
 

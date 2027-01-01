@@ -97,8 +97,7 @@ function _add_chance_constraints(core,v,s,host_eval)
     bounded ? _add_region_constraint(core,v,s.endpoint,s.par) : core
 end
 
-# For sweeps the moment equations must remain the only constraints reading
-# P and Σ. Use the same margins in the objective and keep the original J.
+# The outer method puts margins in the objective and keeps the original J.
 function _full_penalty!(s,x)
     # The outer loop may call a freshly compiled device function on the host.
     Base.invokelatest(_event_eval!,s.values,x,s,:value!)

@@ -3,8 +3,7 @@
 Use [`solve_chance`](@ref) with a `SOFFCProblem` and
 `formulation=:covariance`. The solver estimates probabilities under a
 local Gaussian model. Choose one or more events. A `SOOCProblem`
-supports the same events using the open-loop covariance with reduced KKT
-or a direct full KKT solver.
+supports the same events using the open-loop covariance with either KKT method.
 
 | Option | Probability applies to |
 |---|---|
@@ -50,7 +49,7 @@ trajectory.
 The solver linearizes nonlinear paths and target maps. A path with
 a vanishing gradient can hide uncertainty. Validate nonlinear events by
 simulation. Use functions that Symbolics can differentiate twice.
-Full KKT with a direct solver needs three derivatives of nonlinear event maps
+Full KKT with native inequalities needs three derivatives of nonlinear event maps
 because the projected covariance already contains the map's Jacobian.
 
 ## Chance solver options and status
@@ -58,10 +57,11 @@ because the projected covariance already contains the map's Jacobian.
 | Method | How constraints enter the solve |
 |---|---|
 | [Full KKT](backends.md) with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` | Native inequalities for all events |
-| Full KKT with `:sweeps` | Repeated solves with updated penalties and multipliers |
+| Full KKT with `:sweeps`, `chance_update=:native` | Native inequalities on CPU. Automatic for SOOC. |
+| Full KKT with `:sweeps`, SOFFC default | Repeated solves with updated penalties and multipliers |
 | [Reduced KKT](reduced.md) (default) | Repeated solves with eliminated or explicit gains |
 
-For a bounded interval, disk or rectangle, a direct full KKT solve adds
+For a bounded interval, disk or rectangle, a native full KKT solve adds
 one inequality for the probability of reaching the entire target. MadNLP
 computes its multiplier in the same solve as the path and dynamics constraints.
 The host computes the probability and its derivatives in Float64, even with
@@ -75,14 +75,36 @@ The term and its first two derivatives vanish inside and on the boundary.
 The reported terminal margin always uses the requested probability minus
 the computed hit probability.
 
-Reduced KKT and full KKT with `:sweeps` update the target multiplier and
-the terminal mean and covariance weights between solves. For a comparison
-on the same implicit Euler grid, solve with `method=:full_kkt` and switch
-`linear_solver` between `:mumps` and `:sweeps`.
+To compare native inequalities against MUMPS on the same implicit Euler grid,
+use the same guess and scaling for both solvers.
 
-For scalar margins, `chance_update=:auto` starts with `:lagged` and can
-switch to `:anderson`. Use `:coupled` to recompute the margin at each
-trial point. `tol` controls the inner solve and `chance_tol` the chance checks.
+```julia
+opts = (; method=:full_kkt, chance_bounds=0.95, autoscale=true)
+direct = solve_chance(cov; opts..., linear_solver=:mumps)
+swept = solve_chance(cov; opts..., linear_solver=:sweeps, chance_update=:native)
+stats = only(swept.history).linear_stats
+```
+
+The native sweep option is experimental. Many active inequalities can
+increase PCG iterations and trigger sparse factorizations. Check
+`stats.fallbacks`, `stats.direct_factorizations` and `stats.inner_fallbacks`.
+Native sweeps initialize the chance and moment multipliers together.
+For integrated terminal targets the default inertia correction also
+regularizes the covariance step. For scalar margins it regularizes the
+reduced variables. To match MadNLP's usual regularization on all variables,
+pass `sweep_reduced_regularization=false`.
+
+For SOFFC with full KKT and `:sweeps`, use `chance_update=:auto` (the
+default) for outer iterations. Reduced KKT always uses outer iterations.
+For bounded targets, the solver updates the target multiplier and the
+terminal mean and covariance weights between solves.
+
+For scalar margins, `:auto` starts with `:lagged` and can switch to
+`:anderson`. Set `chance_update=:lagged` or `:anderson` to choose one
+strategy throughout. With `:coupled`, the solver recomputes the full margin
+at each trial point and still updates multipliers between solves.
+
+`tol` controls the inner solve and `chance_tol` the chance checks.
 The defaults are `tol=1e-8` and `chance_tol=1e-6` in Float64, and `1e-4`
 for both in Float32. `max_iter` limits each inner solve. `max_outer`
 limits outer iterations.

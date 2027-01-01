@@ -208,17 +208,25 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         opts[:sweep_layout] = sweep_layout(e, stages)
     end
     if ls === SweepSolver
-        # With coupled first-order noise, even a small adjoint residual can
-        # lead the next step outside the feasible covariance domain.
-        # An explicit least-squares limit requests MadNLP's initialization.
-        # Explicit dual_initialization_method and dual_initialized still win.
+        native_chance = !isnothing(_chance) && _chance.native
+        if native_chance && !isnothing(_chance.region)
+            # A bounded target integrates over the projected covariance.
+            # Dampen its step too when inertia correction is needed, and
+            # keep shifts of the inner preconditioner local to that solve.
+            opts[:sweep_reduced_regularization] = false
+            opts[:sweep_mreg] = true
+        end
+        # Native chance multipliers enter moment stationarity. Initialize
+        # them jointly, as for coupled first-order noise. Explicit dual
+        # initialization and least-squares limits still take precedence.
         if sweep_dual_init === :adjoint ||
-           (sweep_dual_init === :auto && !_noise1(prob) && !haskey(kwargs, :constr_mult_init_max))
+           (sweep_dual_init === :auto && !native_chance && !_noise1(prob) &&
+            !haskey(kwargs, :constr_mult_init_max))
             opts[:dual_initialization_method] = _SweepAdjoint
         end
         # the fallback's pivot order comes from this pairing (kktorder.jl); without
         # one (an unexpected layout) the fallback orders the KKT itself
-        isnothing(_state_constraints) && (opts[:sweep_pairing] = _try_kkt_pairing(e, opts[:sweep_layout]))
+        isempty(stages.rows) && (opts[:sweep_pairing] = _try_kkt_pairing(e, opts[:sweep_layout]))
         # Leave margin for MadNLP's refinement check on the full KKT system.
         rtol_cap = T === Float64 ? _SWEEP_RTOL : 1e-5
         opts[:sweep_rtol] = min(float(get(kwargs, :richardson_tol, tol^(5 / 4))), rtol_cap)
