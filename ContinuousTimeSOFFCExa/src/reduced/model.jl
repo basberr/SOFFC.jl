@@ -43,7 +43,9 @@ function model(e, cb, meta, rows=nothing, stages=CT.StateStages())
         (jac_structure!)=cb.J.pattern!, (hess!)=Callback(T,cb.hess!), (hess_structure!)=cb.H.pattern!,
         nnzj=length(cb.J.I),nnzh=length(cb.H.I))
     isnothing(rows) || (core = CT._add_state_constraints(core,v,e,rows,stages))
+    has_obj_hess = !isempty(cb.O.I)
     cost = Exa.ScalarNonlinearOracle(; nvar=nv, f=Callback(T,cb.obj), (grad!)=Callback(T,cb.grad!),
-        (hess!)=Callback(T,cb.objh!), nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
+        (hess!)=has_obj_hess ? Callback(T,cb.objh!) : nothing,
+        nnzh=length(cb.O.I), hess_rows=cb.O.I, hess_cols=cb.O.J)
     Exa.ExaModel(Exa.objective(core,cost))
 end
