@@ -117,6 +117,49 @@ import JuMP
     end
 end
 
+@testset "Coupled endpoint means" begin
+    args = (; dim=(; N=4, nx=1, nu=1, nw=1, ny=1), T=1.0, par=(; target=1.2, limit=.64),
+        dynamics=(x,u,t,p) -> ([u[1]], [.1;;]),
+        outputs=(x,t,p) -> (x, [.25;;]),
+        costs=(x,u,t,p) -> ((u[1]-1)^2, (x[1]-p.target)^2))
+    periodic(x0,xf,T,p) = xf - x0
+    @test_throws ArgumentError build_problem(; args..., boundary_min=0.)
+    @test_throws ArgumentError build_problem(; args..., boundary=(x,t,p) -> x)
+    @test_throws DimensionMismatch build_problem(; args..., boundary=periodic, boundary_max=zeros(2))
+
+    # Periodicity forces zero average control despite the preference for u = 1.
+    prob = build_problem(; args..., boundary=periodic)
+    @test prob.boundary_min == prob.boundary_max == [0.]
+    for build in (build_det, build_sooc, build_soffc)
+        q = build(prob)
+        solve!(q; init=.25, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,1] ≈ q.sol.x[1,end] atol=1e-5
+        @test q.sol.x[1,end] ≈ 1.2 atol=1e-5
+    end
+
+    # With positive periodic endpoints the second row caps x at sqrt(limit).
+    limited = build_problem(; args..., x0_min=[.1],
+        boundary=(x0,xf,T,p) -> [xf[1]-x0[1], x0[1]*xf[1]],
+        boundary_min=[0.,-Inf], boundary_max=p -> [0.,p.limit])
+    q = build_det(limited)
+    for limit in (.64,.81)
+        set_par!(q; limit)
+        solve!(q; init=.25, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,1] ≈ sqrt(limit) atol=1e-5
+    end
+
+    # Fully prescribed rows are checked again after a horizon update.
+    fixed = build_problem(; args..., x0=[0.], xf=[1.],
+        boundary=(x0,xf,T,p) -> xf[1]-x0[1]-T)
+    q = build_det(fixed)
+    solve!(q; init=1., print_iter=false)
+    @test is_solved(q)
+    set_par!(q; T=2.)
+    @test_throws ArgumentError solve!(q; print_iter=false)
+end
+
 @testset "Nonlinear state chance constraints" begin
     # The sensor carries no information. Var(x) = P₀ = 0.04 throughout,
     # so the upper margin on x² is 2|x|*0.2 for κ = 1.

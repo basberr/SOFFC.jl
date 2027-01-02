@@ -26,9 +26,16 @@ function _constraint_rows(name, f, bounds, x, t, p, params; cse, symbolic_simpli
         isempty(bounds) || throw(ArgumentError("Bounds supplied without a $name callback"))
         return ()
     end
-    applicable(f, x, t, p) || throw(ArgumentError(
-        name === :terminal ? "Expected terminal(xf, T, p)" : "Expected $name(x, t, p)"))
-    values = f(x, t, p)
+    if name === :boundary
+        x0 = Symbolics.variables(:x0, 1:length(x))
+        applicable(f, x0, x, t, p) || throw(ArgumentError("Expected boundary(x0, xf, T, p)"))
+        values = f(x0, x, t, p)
+        x = [x0; x]
+    else
+        applicable(f, x, t, p) || throw(ArgumentError(
+            name === :terminal ? "Expected terminal(xf, T, p)" : "Expected $name(x, t, p)"))
+        values = f(x, t, p)
+    end
     values isa Real && (values = [values])
     values isa AbstractVector && !isempty(values) && all(v -> v isa Real && !(v isa Bool), values) ||
         throw(ArgumentError("$name must return a real scalar or nonempty vector"))
@@ -42,19 +49,20 @@ function _constraint_rows(name, f, bounds, x, t, p, params; cse, symbolic_simpli
         states = findall(xi -> xi in vars, x)
         value = _build_rgf_scalar(expr, x, t, params; cse)
         # Only the state coordinates used by this row enter its projected variance.
-        gradient = isempty(states) ? nothing :
+        gradient = name === :boundary || isempty(states) ? nothing :
             _build_rgf(Symbolics.gradient(expr, x[states]), x, t, params; cse)
         (; value, gradient, states, uses_time=t in vars, uses_T=p.T in vars)
     end
 end
 
-function _compile_constraints(path, terminal, data, x, t, p, params; kwargs...)
+function _compile_constraints(path, terminal, boundary, data, x, t, p, params; kwargs...)
     bnd = data.bounds
     rows = _constraint_rows(:path, path, bnd.path_min, x, t, p, params; kwargs...)
     final = _constraint_rows(:terminal, terminal, bnd.terminal_min, x, t, p, params; kwargs...)
+    coupled = _constraint_rows(:boundary, boundary, bnd.boundary_min, x, t, p, params; kwargs...)
     target = _compile_target(data.target, x, t, p, params; kwargs...)
-    isempty(rows) && isempty(final) && isnothing(target) && return nothing
-    constraints = (; path=rows, terminal=final, target)
+    isempty(rows) && isempty(final) && isempty(coupled) && isnothing(target) && return nothing
+    constraints = (; path=rows, terminal=final, boundary=coupled, target)
     _default_equalities!(bnd, constraints)
     return constraints
 end
@@ -142,7 +150,8 @@ function _add_state_constraints!(model, data, fun, params, τ=range(0.0, 1.0; le
     nominal = kind === :det && !isnothing(target) ? target.nominal : nothing
     groups = (
         (:path, rows.path, bnd.path_min, bnd.path_max, 1:N),
-        (:terminal, rows.terminal, bnd.terminal_min, bnd.terminal_max, N:N))
+        (:terminal, rows.terminal, bnd.terminal_min, bnd.terminal_max, N:N),
+        (:boundary, rows.boundary, bnd.boundary_min, bnd.boundary_max, N:N))
     if !isnothing(nominal)
         groups = (groups..., (:target, nominal.rows, nominal.lo, nominal.hi, N:N))
     end
@@ -151,6 +160,10 @@ function _add_state_constraints!(model, data, fun, params, τ=range(0.0, 1.0; le
         for j in nodes
             state = _fixed_state(bnd, j, N)
             xj = x[:, j]
+            if name === :boundary
+                state = [_fixed_state(bnd, 1, N); state]
+                xj = [x[:, 1]; xj]
+            end
             for (i, row) in enumerate(block)
                 lo, hi = lower[i], upper[i]
                 varies = free && (row.uses_T || (row.uses_time && j != 1))

@@ -93,6 +93,7 @@ function _default_equalities!(bounds, rows)
     for (block, lo, hi) in (
         (rows.path, bounds.path_min, bounds.path_max),
         (rows.terminal, bounds.terminal_min, bounds.terminal_max),
+        (rows.boundary, bounds.boundary_min, bounds.boundary_max),
     )
         isempty(lo) || continue
         fill!(resize!(lo, length(block)), 0.0)
@@ -118,6 +119,7 @@ function _resolve_bounds(dim, par, bounds_orig)
     xf, xf_min, xf_max = _endpoint(d.xf, d.xf_min, d.xf_max, nx, :xf)
     path_min, path_max = _constraint_bounds(d.path_min, d.path_max, :path)
     terminal_min, terminal_max = _constraint_bounds(d.terminal_min, d.terminal_max, :terminal)
+    boundary_min, boundary_max = _constraint_bounds(d.boundary_min, d.boundary_max, :boundary)
     P0 = d.P0 === nothing ? 1e-6 * eye(nx) : Matrix{Float64}(_shape(:P0, d.P0, (nx, nx)))
     all(isfinite, P0) && issymmetric(P0) &&
         eigmin(Symmetric(P0)) >= -100eps(Float64) * max(1, opnorm(P0, Inf)) ||
@@ -125,7 +127,7 @@ function _resolve_bounds(dim, par, bounds_orig)
     iszero(view(P0, idx_s, idx_ξ)) || throw(ArgumentError(
         "P0 must have zero initial cross-covariance between physical states and ξ"))
     return (; x_min, x_max, u_min, u_max, x0, x0_min, x0_max, xf, xf_min, xf_max, P0,
-        path_min, path_max, terminal_min, terminal_max)
+        path_min, path_max, terminal_min, terminal_max, boundary_min, boundary_max)
 end
 
 function _validate_chance_rows(bounds, chance_path, chance_terminal)
@@ -174,6 +176,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
     xf_min=nothing, xf_max=nothing,
     path_min=nothing, path_max=nothing,
     terminal_min=nothing, terminal_max=nothing,
+    boundary_min=nothing, boundary_max=nothing,
     chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
     symb=(), cost_scale=1.0)
 
@@ -189,7 +192,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
         x0, xf, P0,
         x_min, x_max, u_min, u_max,
         x0_min, x0_max, xf_min, xf_max,
-        path_min, path_max, terminal_min, terminal_max,
+        path_min, path_max, terminal_min, terminal_max, boundary_min, boundary_max,
     ))
     bounds = _resolve_bounds(dim, params, bounds_orig)
 
@@ -207,7 +210,7 @@ function ProblemData(dim::Dimensions, par::NamedTuple;
 end
 
 """
-    build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
+    build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing, boundary=nothing,
                   chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
                   par=(;), problem_name="", ...)
 
@@ -234,6 +237,8 @@ these three callbacks for mean-dependent models. Local derivatives hold it fixed
 Supply `path(x,t,p)` at all state nodes and/or `terminal(xf,T,p)`
 at the final node. Each returns a scalar or vector evaluated on the nominal state.
 Use `path_min` or `path_max` for `path` and `terminal_min` or `terminal_max` for `terminal`.
+Use `boundary(x0, xf, T, p)` with `boundary_min` and/or `boundary_max` to relate
+the initial and final means. Both endpoint callbacks receive the fixed horizon `T = p.T`.
 Omit both bounds to constrain every component to zero. A single bound gives
 a one-sided inequality. Bounds can be scalars, matching vectors or functions of `p`.
 For SOOC and SOFFC, `chance_bounds=true` tightens state bounds. Use
@@ -246,12 +251,12 @@ Det enforces membership at the mean. SOOC and SOFFC use the projected Gaussian.
 
 Set `cost_scale` to multiply the entire cost (default 1). Use `p.T` for the horizon. Compilation options include `cse` and `symbolic_simplify`, plus `filter_exact` and `semi_implicit`.
 """
-function build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing,
+function build_problem(; dim, dynamics, costs, outputs=nothing, path=nothing, terminal=nothing, boundary=nothing,
     chance_bounds=false, chance_path=false, chance_terminal=false, target=nothing,
     par=(;), problem_name::String="", cse=true, symbolic_simplify=false, filter_exact=false, semi_implicit=false, kwargs...)
     data = ProblemData(_parse_dim(dim), _normalize_par(par);
         chance_bounds, chance_path, chance_terminal, target, kwargs...)
-    fun = build_funcs(dynamics, costs, outputs, data; path, terminal, cse, symbolic_simplify, filter_exact, semi_implicit)
+    fun = build_funcs(dynamics, costs, outputs, data; path, terminal, boundary, cse, symbolic_simplify, filter_exact, semi_implicit)
     return Problem(problem_name, data, fun)
 end
 
@@ -274,7 +279,7 @@ function set_par!(prob::Union{Problem,Det,Sooc,Soffc}; kwargs...)
     bounds = _resolve_bounds(data.dim, p, data.bounds_orig)
     _default_equalities!(bounds, prob.fun.constraints)
     _validate_chance_rows(bounds, data.chance_path, data.chance_terminal)
-    for key in (:path_min, :terminal_min)
+    for key in (:path_min, :terminal_min, :boundary_min)
         length(bounds[key]) == length(data.bounds[key]) ||
             throw(DimensionMismatch("Changing the number of $key rows requires rebuilding the problem"))
     end

@@ -184,7 +184,7 @@ you call `build_soffc`. Read the choice in `soffc.formulation`.
 Any of `chance_bounds`, `chance_path`, `chance_terminal`, a `target`,
 finite bounds on `Σ` or `noise_order=1` selects `:covariance`. Otherwise
 `:auto` selects `:cost_to_go`. An incompatible explicit choice raises
-an error. Nominal path and terminal constraints alone leave the default unchanged.
+an error. Nominal path, terminal and boundary constraints leave the default unchanged.
 
 ```julia
 backend = JuMPBackend(noise_order=1, cross_terms=true)
@@ -332,6 +332,23 @@ The bi-level approximation rejects probability targets and chance constraints.
 Pass `x0=zeros(dim.nx)` to fix the initial mean or use `x0_min` and
 `x0_max` for a box. The corresponding terminal keywords are `xf`, `xf_min`
 and `xf_max`. A `NaN` entry in `x0` or `xf` leaves that component free.
+
+Omit `x0` to optimize the entire initial mean. State bounds still apply at
+both endpoints. The initial covariance `P0` remains prescribed.
+
+Use `boundary(x0, xf, T, p)` to relate the endpoint means. For periodicity,
+omit both bounds so that `xf - x0 == 0` componentwise.
+
+```julia
+boundary(x0, xf, T, p) = xf - x0
+prob = build_problem(; dim, par, dynamics, costs, T=1.0, boundary)
+```
+
+Use `boundary_min` and `boundary_max` for other limits. Supplying only one
+gives a one-sided inequality. Each limit can be a scalar, a matching vector
+or a function of `p`. The callback receives the fixed horizon `T = p.T`.
+In Det, SOOC and SOFFC, these constraints apply only to the mean.
+The covariance and feedback need not be periodic.
 
 For diagnostics, JuMP accepts symmetric `nx × nx` matrices `P_min` and
 `P_max` in `build_sooc` and `build_soffc`. Feedback also accepts `S_min`,
