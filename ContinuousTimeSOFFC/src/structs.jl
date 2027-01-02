@@ -278,9 +278,6 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
     i_nnzinvR::Vector{CartesianIndex{2}}
     i_nnzinvHH::Vector{CartesianIndex{2}}
 
-    R_is_constant::Bool  # Whether R has no state/control/time-dependent entries
-    HH_is_constant::Bool # Whether H*Hᵀ has no state/control/time-dependent entries
-
     has_massmatrix::Bool # Whether dynamics are provided through a mass-matrix implicit expression
 
     uses_mean::Bool      # True if any user callback accepts the nominal mean state x̄

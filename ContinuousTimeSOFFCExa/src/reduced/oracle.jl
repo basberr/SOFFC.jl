@@ -6,7 +6,7 @@ function oracle(e)
     T = CT._eltype(e)
     c, n, m, M = e.code, e.nnode, e.nrow, e.M
     o = c.obj
-    A, a, C, d = maps(e)
+    A, a, C, d, sync! = maps(e)
     w, g = similar(a), similar(a)
     block(t) = (t-1)*n+1:t*n
     rows(t) = (t-1)*m+1:t*m
@@ -72,15 +72,6 @@ function oracle(e)
         end
         o.phi_hess!(view(O.raw,M*k+1:M*k+length(o.phi_hrow)),view(w,block(M+1)),final())
         O.scatter!(out)
-    end
-    function sync!()
-        CT._free_initial(e.prob.data) && return
-        if local_midpoint(e)
-            d[1:e.nx] .= .-e.x0c
-        else
-            a[1:e.nx] .= 0.5 .* e.x0c
-            d[1:e.nx] .= -1.5 .* e.x0c
-        end
     end
     (;J,H,O,res! = Callback(T,res!),jac! = Callback(T,jac!),hess! = Callback(T,hess!),
         obj=Callback(T,obj),grad! = Callback(T,grad!),objh! = Callback(T,objh!),sync!)

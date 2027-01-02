@@ -170,6 +170,10 @@ function solve_chain!(B::ChainSolver,x)
     x
 end
 
+# Scalar solves and batched SR1 updates use the same backward error test.
+_chain_error(B, x) = _sym_csc_berr(B.csc, x, B.rhs_buf, B.res_buf, B.abs_buf)
+_chain_tol(B) = max(1e-9, 32eps(eltype(B.csc)))
+
 function MadNLP.solve_linear_system!(B::ChainSolver{T},x::AbstractVector{T}) where T
     B.use_fallback && return _solve_fallback!(B,x)
     copyto!(B.rhs_buf,x)
@@ -177,8 +181,8 @@ function MadNLP.solve_linear_system!(B::ChainSolver{T},x::AbstractVector{T}) whe
     # Large bound diagonals can amplify cancellation in the Schur updates.
     # Refine with the same factors before retrying with the sparse solver.
     for attempt in 1:3
-        err = _sym_csc_berr(B.csc,x,B.rhs_buf,B.res_buf,B.abs_buf)
-        err <= max(1e-9,32eps(eltype(B.csc))) && return x
+        err = _chain_error(B,x)
+        err <= _chain_tol(B) && return x
         (attempt == 3 || !isfinite(err)) && break
         x .+= solve_chain!(B,B.res_buf)
     end

@@ -108,10 +108,10 @@ function base_solve!(base,x)
     end
 end
 
-function solve_updates!(B::ChainSolver,Z,U)
-    if B.use_fallback || size(Z,2) == 1
+function solve_updates!(B,Z,U)
+    if !(B isa ChainSolver) || B.use_fallback || size(Z,2) == 1
         for z in eachcol(Z)
-            MN.solve_linear_system!(B,z)
+            base_solve!(B,z)
         end
         return
     end
@@ -121,15 +121,9 @@ function solve_updates!(B::ChainSolver,Z,U)
         copyto!(B.rhs_buf,view(U,:,j))
         fill!(view(B.rhs_buf,n+1:length(z)),0.)
         # Keep the scalar refinement and sparse retry for difficult columns.
-        if B.use_fallback || CT._sym_csc_berr(B.csc,z,B.rhs_buf,B.res_buf,B.abs_buf) > max(1e-9,32eps(eltype(B.csc)))
+        if B.use_fallback || CT._chain_error(B,z) > CT._chain_tol(B)
             MN.solve_linear_system!(B,copyto!(z,B.rhs_buf))
         end
-    end
-end
-
-function solve_updates!(base,Z,U)
-    for z in eachcol(Z)
-        base_solve!(base,z)
     end
 end
 
@@ -137,14 +131,16 @@ function MN.factorize!(B::Solver{T}) where T
     B.active = 0
     MN.factorize!(B.base)
     n,m = size(B.U)
+    nprimal = n + B.nslack
+    expected = (nprimal, 0, B.dim - nprimal)
     nk = B.newton
     if nk !== nothing
-        nk.active = nk.ready && MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack)
+        nk.active = nk.ready && MN.inertia(B.base) == expected
         nk.solved = false
         return
     end
     # Let MadNLP correct an indefinite base before applying Woodbury.
-    m > 0 && MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack) || return
+    m > 0 && MN.inertia(B.base) == expected || return
     if size(B.Z,2) < m
         B.Z = Matrix{T}(undef,B.dim,m)
         resize!(B.tmp,m)
@@ -154,7 +150,7 @@ function MN.factorize!(B::Solver{T}) where T
     fill!(view(Z,n+1:B.dim,:),0.)
     solve_updates!(B.base,Z,B.U)
     # A residual check can replace the chain factorization with a sparse one.
-    MN.inertia(B.base) == (n+B.nslack,0,B.dim-n-B.nslack) || return
+    MN.inertia(B.base) == expected || return
     size(B.W,1) == m || (B.W = lu_storage(m,T))
     W = B.W.factors
     mul!(W,B.U',view(Z,1:n,:))

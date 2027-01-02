@@ -191,13 +191,8 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
     if has_outputs
         g_expr = outputs_expr[1]
         H_expr = outputs_expr[2]
-        HHt = _noise_covariance(H_expr)
-        idxHH_var, _ = classify_entries(vec(HHt), par_array)
-        HH_is_constant = isempty(idxHH_var)
-        # symbolic inverse (lower triangle) when HHᵀ depends on the parameters only
-        invHH_tril = HH_is_constant ? _weight_inverse_tril(HHt) : nothing
+        invHH_tril = _weight_inverse_tril(_noise_covariance(H_expr), par_array)
     else
-        HH_is_constant = true
         invHH_tril = nothing
     end
 
@@ -238,11 +233,7 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
     has_cross && @warn "ℓ has mixed state-control curvature ∂²ℓ/∂x∂u ≠ 0. " *
                        "The feedback approximation excludes it by default. Set cross_terms=true to include it."
 
-    # Symbolic inversion of R, only when constant (see above) and used (SOFFC
-    # gains, which need outputs)
-    idxR_var, _ = classify_entries(R_expr.nzval, par_array)
-    R_is_constant = isempty(idxR_var)
-    invR_tril = has_outputs && R_is_constant ? _weight_inverse_tril(R_expr) : nothing
+    invR_tril = has_outputs ? _weight_inverse_tril(R_expr, par_array) : nothing
 
     # ---- Non-zero index sets ----
     if has_outputs
@@ -327,7 +318,6 @@ function build_funcs(dynamics::TD, costs::TC, outputs::TO, data::ProblemData;
         idxC_var, idxC_fix, idxG_var, idxG_fix,
         idxH_var, idxH_fix,
         i_nnzQ, i_nnzQf, i_nnzR, i_nnzinvR, i_nnzinvHH,
-        R_is_constant, HH_is_constant,
         has_mass, uses_mean,
         oracle_fun,   # residual maps of the JuMP :oracle path, per problem kind
         constraints,
@@ -336,7 +326,11 @@ end
 
 # Symbolics' dense inverse expands minors even for a diagonal weight. Keep
 # parameter-dependent diagonal entries symbolic and invert them independently.
-function _weight_inverse_tril(W)
+function _weight_inverse_tril(W, par_array)
+    # Lift the inverse in the NLP if the weight varies across nodes.
+    entries = W isa SparseMatrixCSC ? nonzeros(W) : vec(W)
+    varying, _ = classify_entries(entries, par_array)
+    isempty(varying) || return nothing
     isdiag(W) && return spdiagm(inv.(diag(W)))
     return tril(sparse(inv(Matrix(W))))
 end
@@ -574,24 +568,20 @@ function _model_setup!(formulation, opts::SolveOptions, backend::JuMPBackend)
     model.ext[:revision] = data.revision
     _configure_optimizer!(model, opts, backend)
 
-    # ---- Parameters ----
-    par_array = get_par_array(par) # Array of the values of parameters
-    par_idx = field_positions(par) # Indices of parameters in the array
-    # Create JuMP parameters - useful for quick updates without a model rebuild
+    par_array = get_par_array(par)
+    iT = field_positions(par)[:T]
     JuMP.@variable(model, params[i in 1:length(par_array)] in JuMP.Parameter(par_array[i]))
 
-    # ---- Horizon: decision variable (free time) or parameter/fixed scalar ----
     T_nom = free_time(data) ? formulation.ini.t[end] : data.T
     if free_time(data)
         JuMP.@variable(model, data.T_min <= T_var <= data.T_max, start = T_nom)
         T_scale = T_var
         # The oracle reads the numeric parameters separately from the free time.
         params = copy(params)
-        params[par_idx[:T]] = T_var
+        params[iT] = T_var
         @info "Free time horizon: T ∈ [$(data.T_min), $(data.T_max)], initial guess T = $T_nom"
     else
-        # T could be a tunable parameter or a fixed value
-        T_scale = haskey(par_idx, :T) ? params[par_idx[:T]] : T_nom
+        T_scale = params[iT]
         @info "Fixed time horizon: T = $T_nom"
     end
 
@@ -599,7 +589,7 @@ function _model_setup!(formulation, opts::SolveOptions, backend::JuMPBackend)
     dt_norm, τ = is_colloc(discretization) ? collocation_times(colloc, 1.0) :
                  (1.0 / (N - 1), collect(range(0.0, 1.0, length=N)))
     JuMP.@expression(model, t[j=1:N], T_scale * τ[j]) # true time grid (may be non-uniform with colloc)
-    grid_ref = (; τ, T_nom, iT=haskey(par_idx, :T) ? par_idx[:T] : 0)
+    grid_ref = (; τ, iT)
 
     bnd = data.bounds
     return (; model, N, params, T_nom, T_scale, dt_norm, grid_ref, bnd)
@@ -653,7 +643,6 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     JuMP.set_start_value.(u, ini.u)
     helper_path == :oracle && _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
-    det.mod = model
     det.helper_path = helper_path
     return nothing
 end
@@ -802,7 +791,6 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
 
     chol && _matrix_constraints!(model, sooc.matrix_bounds, P)
     _set_auxiliary_starts!(model, ϵmin)
-    sooc.mod = model
     sooc.helper_path = helper_path
     sooc.autoscale = autoscale
     sooc.scale_p = sP
@@ -1007,7 +995,6 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     tracing || _set_oracle_start!(model, fun, ini, T_nom .* grid_ref.τ, T_nom)
 
     _set_auxiliary_starts!(model, ϵmin)
-    soffc.mod = model
     soffc.chol = chol
     soffc.autoscale = autoscale
     soffc.scale_p = sP

@@ -70,8 +70,6 @@ end
 _tighten(data, name) = !iszero(data.par.κ) &&
     ((name === :path && data.chance_path) || (name === :terminal && data.chance_terminal))
 
-_chance_events(data) = !isnothing(data.target) || _tighten(data, :path) || _tighten(data, :terminal)
-
 _needs_covariance(soffc) = soffc.formulation === :covariance
 
 # NaN marks a free coordinate. A row can be fixed even at a partially free endpoint.

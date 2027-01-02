@@ -658,6 +658,22 @@ Symbolics.@register_symbolic _filter_exprel(z)
 #---------- JuMP Model Builders --------#
 #---------------------------------------#
 
+# All formulations share the parameter vector and the uniform time grid.
+# Keep dt symbolic so set_par! can change T without rebuilding the model.
+function _model_setup!(formulation, opts::SolveOptions, backend::JuMPBackend)
+    (; data) = formulation
+    model = formulation.mod
+    JuMP.num_variables(model) != 0 && JuMP.empty!(model)
+    model.ext[:revision] = data.revision
+    _configure_optimizer!(model, opts, backend)
+
+    par_array = get_par_array(data.par)
+    par_idx = field_positions(data.par)
+    JuMP.@variable(model, params[i in 1:length(par_array)] in JuMP.Parameter(par_array[i]))
+    dt = params[par_idx[:T]] / (data.dim.N - 1)
+    return (; model, params, par_array, par_idx, dt)
+end
+
 """
     build_jump_model(deter; opts, backend, helper_path=deter.helper_path) -> nothing
 
@@ -673,20 +689,8 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     (; N, nx, nu) = data.dim
 
     (; u_min, u_max, x_min, x_max) = data.bounds
-    par = data.par
-
-    model = det.mod
-    JuMP.num_variables(model) != 0 && JuMP.empty!(model)
-    model.ext[:revision] = det.data.revision
-    _configure_optimizer!(model, opts, backend)
-
-    # ---- Parameters ----
-    par_array = get_par_array(par)
-    par_idx = field_positions(par)
-    JuMP.@variable(model, params[i in 1:length(par_array)] in JuMP.Parameter(par_array[i]))
-    T = haskey(par_idx, :T) ? params[par_idx[:T]] : data.T
-
-    dt = T / (N - 1)
+    setup = _model_setup!(det, opts, backend)
+    (; model, params, dt) = setup
 
     # ---- Decision variables ----
     JuMP.@variables(model, begin
@@ -698,16 +702,10 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     # ---- Dynamics ----
     @info "Add JuMP dynamics (path: $helper_path)"
     if helper_path == :oracle
-        T_concrete = haskey(par_idx, :T) ? JuMP.parameter_value(params[par_idx[:T]]) : data.T
-        dt_concrete = T_concrete / (N - 1)
-        t_concrete = [(j - 1) * dt_concrete for j in 1:N]
         # No A/G helpers: without covariance recursion nothing consumes them (the
         # oracle Jacobian of the step evaluates A/B directly at the iterate).
-        ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, ini;
-            x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
+        ℓ_cost, ϕ_cost = _add_oracle_helpers!(setup, fun, ini)
         JuMP.@constraint(model, u[:, end-1] .== u[:, end])  # unused terminal control
-        _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
     else
         _add_state_dynamics!(model, N, dt, fun, params)
     end
@@ -728,7 +726,6 @@ function build_jump_model(det::Det; opts::SolveOptions, backend::JuMPBackend,
     JuMP.set_start_value.(x, ini.x)
     JuMP.set_start_value.(u, ini.u)
 
-    det.mod = model
     det.helper_path = helper_path
     return nothing
 end
@@ -745,15 +742,9 @@ to `1 - λ`).
 function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     chol::Bool=false, helper_path::Symbol=sooc.helper_path, autoscale::Bool=sooc.autoscale)
 
-    dim = sooc.data.dim
-    (; N, nx, nc, nu, nw) = dim
-
-    bounds = sooc.data.bounds
-
-    (; u_min, u_max, x_min, x_max, P0) = bounds
-    data = sooc.data
-    par = data.par
-    fun = sooc.fun
+    (; data, fun, ini) = sooc
+    (; N, nx, nc, nu, nw) = data.dim
+    (; u_min, u_max, x_min, x_max, P0) = data.bounds
     (; A_fun, G_fun, ℓ_fun, ϕ_fun, Q_fun, Qf_fun, i_nnzA, i_nnzG, i_nnzQ, i_nnzQf,
         idxA_var, idxA_fix, idxG_var, idxG_fix) = fun
     # helper sizes (the structural non-zeros of this Funcs)
@@ -764,33 +755,10 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     nnzA_decl = helper_path == :tracing ? length(idxA_var) : nnzA
     nnzG_decl = helper_path == :tracing ? length(idxG_var) : nnzG
 
-    ini = sooc.ini
-    model = sooc.mod
-
-    JuMP.num_variables(model) != 0 && JuMP.empty!(model)
-    model.ext[:revision] = sooc.data.revision
-    _configure_optimizer!(model, opts, backend)
-
-    # ---- Parameters ----
-    par_array = get_par_array(par)
-    par_idx = field_positions(par)
-    JuMP.@variable(model, params[i in 1:length(par_array)] in JuMP.Parameter(par_array[i]))
-
-    T = haskey(par_idx, :T) ? params[par_idx[:T]] : data.T
-    βsooc = params[par_idx[:βsooc]]
-
-    ϵmin = par.ϵmin
-
-    dt = T / (N - 1)
-
-    # Concrete (Float64) time/reference, used only by the oracle path.
-    # (`if` does not introduce a scope, so these stay visible at the
-    #  oracle-guarded use sites below.)
-    if helper_path == :oracle
-        T_concrete = haskey(par_idx, :T) ? JuMP.parameter_value(params[par_idx[:T]]) : data.T
-        dt_concrete = T_concrete / (N - 1)
-        t_concrete = [(j - 1) * dt_concrete for j in 1:N]
-    end
+    setup = _model_setup!(sooc, opts, backend)
+    (; model, params, dt) = setup
+    βsooc = params[setup.par_idx[:βsooc]]
+    ϵmin = data.par.ϵmin
 
     # p: vech(P), or vech of its Cholesky factor with chol = true (diagonal ≥ ϵmin)
     psdmin = _psd_min(fill(-Inf, nc), chol ? ϵmin : 0.0, nx)
@@ -869,9 +837,7 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     # ---- Helper constraints + dynamics ----
     @info "Add JuMP helper variable constraints (path: $helper_path)"
     if helper_path == :oracle
-        ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, ini; a, g,
-            x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
+        ℓ_cost, ϕ_cost = _add_oracle_helpers!(setup, fun, ini; a, g)
         JuMP.@constraint(model, u[:, end-1] .== u[:, end])
     else
         _add_helper_constraints!(model, fun, params, dt; a, g)
@@ -904,12 +870,9 @@ function build_jump_model(sooc::Sooc; opts::SolveOptions, backend::JuMPBackend,
     JuMP.set_start_value.(u, ini.u)
     JuMP.set_start_value.(a, helper_path == :tracing ? ini.a[idxA_var, :] : ini.a)
     JuMP.set_start_value.(g, helper_path == :tracing ? ini.g[idxG_var, :] : ini.g)
-    helper_path == :oracle &&
-        _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
 
     chol && _matrix_constraints!(model, sooc.matrix_bounds, P)
     _set_auxiliary_starts!(model, ϵmin)
-    sooc.mod = model
     sooc.chol = chol
     sooc.helper_path = helper_path
     sooc.autoscale = autoscale
@@ -957,15 +920,9 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     autoscale::Union{Bool,Symbol}=soffc.autoscale)
 
     propagate_Σ = _needs_covariance(soffc)
-    dim = soffc.data.dim
-    (; N, nx, nc, nu, ny, nw, nn) = dim
-
-    bounds = soffc.data.bounds
-
-    (; u_min, u_max, x_min, x_max, P0) = bounds
-    data = soffc.data
-    par = data.par
-    fun = soffc.fun
+    (; data, fun) = soffc
+    (; N, nx, nc, nu, ny, nw, nn) = data.dim
+    (; u_min, u_max, x_min, x_max, P0) = data.bounds
     (; A_fun, B_fun, C_fun, G_fun, H_fun,
         ℓ_fun, ϕ_fun, Q_fun, Qf_fun, R_fun,
         i_nnzA, i_nnzB, i_nnzC, i_nnzG, i_nnzH, i_nnzQ, i_nnzQf, i_nnzR,
@@ -984,35 +941,11 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     nnzH_decl = helper_path == :tracing ? length(idxH_var) : nnzH
 
     ini = _jump_feedback_start!(soffc)
-    model = soffc.mod
-
-    _check_no_delay(par)
-
+    _check_no_delay(data.par)
     @info "Building JuMP model for complete discrete-time SOFFC problem..."
-
-    JuMP.num_variables(model) != 0 && JuMP.empty!(model)
-    model.ext[:revision] = soffc.data.revision
-    _configure_optimizer!(model, opts, backend)
-
-    # ---- Parameters ----
-    par_array = get_par_array(par)
-    par_idx = field_positions(par)
-    JuMP.@variable(model, params[i in 1:length(par_array)] in JuMP.Parameter(par_array[i]))
-
-    T = haskey(par_idx, :T) ? params[par_idx[:T]] : data.T
-
-    ϵmin = par.ϵmin
-
-    dt = T / (N - 1)
-
-    # Concrete (Float64) time/reference, used only by the oracle path.
-    # (`if` does not introduce a scope, so these stay visible at the
-    #  oracle-guarded use sites below.)
-    if helper_path == :oracle
-        T_concrete = haskey(par_idx, :T) ? JuMP.parameter_value(params[par_idx[:T]]) : data.T
-        dt_concrete = T_concrete / (N - 1)
-        t_concrete = [(j - 1) * dt_concrete for j in 1:N]
-    end
+    setup = _model_setup!(soffc, opts, backend)
+    (; model, params, dt) = setup
+    ϵmin = data.par.ϵmin
 
     psdmin = _psd_min(fill(-Inf, nc), chol ? ϵmin : 0.0, nx)
 
@@ -1032,8 +965,8 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     # true value of `S_ii` at the optimum, not a guess.
     T_nom = data.T
     Qf_num = do_scale_S ?
-             Matrix(vec2symm(Qf_fun(ini.x[:, end], T_nom, ini.x[:, end], get_par_array(par)),
-        nx, i_nnzQf)) : zeros(nx, nx)
+             Matrix(vec2symm(Qf_fun(ini.x[:, end], T_nom, ini.x[:, end], setup.par_array),
+                             nx, i_nnzQf)) : zeros(nx, nx)
     S_diag_ref = _envelope_diag(diag(Qf_num), ini.s, nx)
     e_scale = do_scale_S ? _scale_from_diag(S_diag_ref, nx) : ones(nx)
 
@@ -1133,9 +1066,7 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     # ---- Helper constraints + dynamics ----
     @info "Add JuMP helper variable constraints (path: $helper_path)"
     if helper_path == :oracle
-        ℓ_cost, ϕ_cost = _add_oracle_helpers!(model, fun, x, dt_concrete, t_concrete,
-            params, par_idx, N, nx, ini; a, b, g, c, h,
-            x_ref=ini.x[:, 1], u_ref=ini.u[:, 1], x_ref_terminal=ini.x[:, end])
+        ℓ_cost, ϕ_cost = _add_oracle_helpers!(setup, fun, ini; a, b, g, c, h)
     else
         _add_helper_constraints!(model, fun, params, dt; a, b, g, c, h)
         ℓ_cost = [ℓ_fun(x[:, j], u[:, j], t[j], x[:, j], dt, params) for j in 1:N-1]
@@ -1172,12 +1103,9 @@ function build_jump_model(soffc::Soffc; opts::SolveOptions, backend::JuMPBackend
     JuMP.set_start_value.(h, helper_path == :tracing ? ini.h[idxH_var, :] : ini.h)
     JuMP.set_start_value.(K, ini.K)
     JuMP.set_start_value.(L, ini.L)
-    helper_path == :oracle &&
-        _init_oracle_cost_starts!(model, fun, t_concrete, dt_concrete, par_array, ini, N)
     JuMP.set_start_value.(p, pguess)
 
     _set_auxiliary_starts!(model, ϵmin)
-    soffc.mod = model
     soffc.chol = chol
     soffc.autoscale = autoscale
     soffc.scale_p = sP
@@ -1191,42 +1119,34 @@ end
 #------- Helper Constraint Functions ---#
 #---------------------------------------#
 
-# Oracle AD setup evaluates the model at sample points from the initial guess.
-# x_ref and u_ref come from the first node, x_ref_terminal from the last.
-# The oracle falls back to zeros for omitted inputs, which can make M(x) singular.
-function _add_oracle_helpers!(model, fun::Funcs, x, dt_concrete, t_concrete,
-    params, par_idx, N, nx, ini;
-    a=nothing, b=nothing, g=nothing, c=nothing, h=nothing,
-    x_ref=nothing,
-    u_ref=nothing,
-    x_ref_terminal=nothing)
+# Prepare AD at the guessed states and controls, since M(0) can be singular.
+# Use the same numeric grid to initialize the lifted costs.
+function _add_oracle_helpers!(setup, fun::Funcs, ini;
+    a=nothing, b=nothing, g=nothing, c=nothing, h=nothing)
+    (; model, params, par_idx, par_array) = setup
+    x = model[:x]
+    nx, N = size(x)
+    iT = par_idx[:T]
+    dt = JuMP.parameter_value(params[iT]) / (N - 1)
+    t = [(j - 1) * dt for j in 1:N]
+
     JuMP.@variable(model, xnext[i=1:nx, j=1:N])
     JuMP.@variable(model, ℓ_cost[j=1:N])
     JuMP.@variable(model, ϕ_cost)
-    _build_oracle_constraints!(model, fun, dt_concrete, t_concrete,
-        params, par_idx, xnext, a, b, g, c, h, ℓ_cost;
-        x_ref=x_ref,
-        u_ref=u_ref)
-    _build_phi_oracle_constraint!(model, fun, t_concrete[end],
-        params, par_idx, ϕ_cost;
-        x_ref=x_ref_terminal)
+    _build_oracle_constraints!(model, fun, dt, t, params, iT, xnext, a, b, g, c, h, ℓ_cost;
+        x_ref=ini.x[:, 1], u_ref=ini.u[:, 1])
+    _build_phi_oracle_constraint!(model, fun, t[end], params, iT, ϕ_cost; x_ref=ini.x[:, end])
     JuMP.@constraint(model, [j = 1:N-1], x[:, j+1] .== xnext[:, j])
+
     JuMP.set_start_value.(xnext[:, 1:N-1], ini.x[:, 2:N])
     JuMP.set_start_value.(xnext[:, N], ini.x[:, N])
-    return ℓ_cost, ϕ_cost
-end
-
-# Warm-start the lifted cost variables from the actual cost at the initial guess
-# (otherwise they default to 0). Shared by the SOOC and SOFFC builders.
-function _init_oracle_cost_starts!(model, fun::Funcs, t_concrete,
-    dt_concrete, par_array, ini, N)
     for j in 1:N
-        JuMP.set_start_value(model[:ℓ_cost][j],
-            fun.ℓ_fun(ini.x[:, j], ini.u[:, j], t_concrete[j], ini.x[:, j], dt_concrete, par_array))
+        xj = ini.x[:, j]
+        JuMP.set_start_value(ℓ_cost[j], fun.ℓ_fun(xj, ini.u[:, j], t[j], xj, dt, par_array))
     end
-    JuMP.set_start_value(model[:ϕ_cost],
-        fun.ϕ_fun(ini.x[:, end], t_concrete[end], ini.x[:, end], par_array))
-    return nothing
+    xf = ini.x[:, end]
+    JuMP.set_start_value(ϕ_cost, fun.ϕ_fun(xf, t[end], xf, par_array))
+    return ℓ_cost, ϕ_cost
 end
 
 # Pins all Jacobian/diffusion helper variables to their analytical values.

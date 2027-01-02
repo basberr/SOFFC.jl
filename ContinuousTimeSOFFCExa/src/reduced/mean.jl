@@ -37,19 +37,13 @@ function maps(e)
             entry!(A,j,j,1)
             entry!(A,j,j+c.oxd,-e.dtau/2)
             entry!(C,r,j+c.oxd,e.dtau/2)
-            if left == 0
-                d[r] = -e.x0c[i]
-            else
-                entry!(C,r,left,-1)
-            end
+            left == 0 || entry!(C,r,left,-1)
         else
             # The generated residual already contains x_mid. Add
             # x_right - x_left - x_mid to get the midpoint defect.
             entry!(A,j,j,0.5)
             entry!(C,r,j,0.5)
-            if left == 0
-                a[j], d[r] = 0.5 * e.x0c[i], -1.5 * e.x0c[i]
-            else
+            if left != 0
                 entry!(A,j,left,0.5)
                 entry!(C,r,left,-1.5)
             end
@@ -64,7 +58,19 @@ function maps(e)
     for i in 1:n
         entry!(A,e.M*n+i,(e.M-1)*n+i,1)
     end
-    sparse(A...,length(a),e.nvar), a, sparse(C...,e.ncon,e.nvar), d
+    # A fixed initial mean enters only the affine offsets. Refresh them
+    # identically at construction and after a boundary update.
+    function sync!()
+        CT._free_initial(e.prob.data) && return
+        if lifted
+            d[1:e.nx] .= .-e.x0c
+        else
+            a[1:e.nx] .= 0.5 .* e.x0c
+            d[1:e.nx] .= -1.5 .* e.x0c
+        end
+    end
+    sync!()
+    sparse(A...,length(a),e.nvar), a, sparse(C...,e.ncon,e.nvar), d, sync!
 end
 
 # Compile the sparse chain rule once. ExaModels accepts repeated coordinates.

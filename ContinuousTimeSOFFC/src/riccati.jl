@@ -288,6 +288,26 @@ end
 # Core Scheme-Compatible Discrete Matrix Flow Integrators
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Implicit Euler and trapezoidal steps share the same Newton solve.
+# The caller selects the coefficient nodes for forward and backward flows.
+# Count only failed substeps, as in _flow_return.
+function _implicit_flow_step!(dest, origin, dt, stage, flow_fn, jac_fn, rate_fn;
+    trap_from=nothing)
+    h = isnothing(trap_from) ? dt : dt / 2
+    rhs = isnothing(trap_from) ? origin : origin .+ h .* flow_fn(origin, trap_from)
+    residual(X) = X .- rhs .- h .* flow_fn(X, stage)
+    jacobian(X) = jac_fn(X, stage, h)
+    value, ok = _newton_riccati_step(residual, jacobian, dest)
+    failures = 0
+    if !ok && !isnothing(rate_fn)
+        value, covered = _flow_interval_fallback(
+            X -> flow_fn(X, stage), X -> rate_fn(X, stage), origin, dt)
+        failures = covered ? 0 : 1
+    end
+    dest .= make_psd(value, 0.0)
+    return failures
+end
+
 """
     _solve_discrete_forward_flow!(X, tspan, flow_fn, jac_fn, X0, disc, colloc; rate_fn=nothing)
 
@@ -312,34 +332,11 @@ function _solve_discrete_forward_flow!(X::Vector{<:AbstractMatrix}, tspan::Abstr
             X[j+1] .= make_psd(X[j] .+ dt .* flow_fn(X[j], j), 0.0)
         end
 
-    elseif disc == :euler_implicit
-        # Implicit Euler: X_{j+1} - X_j - dt * flow(X_{j+1}, j+1) = 0
+    elseif disc in (:euler_implicit, :trapz)
         for j in 1:N-1
             dt = tspan[j+1] - tspan[j]
-            res(X_next) = X_next .- X[j] .- dt .* flow_fn(X_next, j + 1)
-            jac(X_next) = jac_fn(X_next, j + 1, dt)
-            X_next, ok = _newton_riccati_step(res, jac, X[j+1])
-            if !ok && !isnothing(rate_fn)
-                X_next, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j + 1), X_val -> rate_fn(X_val, j + 1), X[j], dt)
-                ok_fb || (fallback_failures += 1)
-            end
-            X[j+1] .= make_psd(X_next, 0.0)
-        end
-
-    elseif disc == :trapz
-        # Trapezoidal rule: X_{j+1} - [X_j + 0.5*dt*flow(X_j, j)] - 0.5*dt*flow(X_{j+1}, j+1) = 0
-        for j in 1:N-1
-            dt = tspan[j+1] - tspan[j]
-            h = 0.5 * dt
-            Xref = X[j] .+ h .* flow_fn(X[j], j)
-            res(X_next) = X_next .- Xref .- h .* flow_fn(X_next, j + 1)
-            jac(X_next) = jac_fn(X_next, j + 1, h)
-            X_next, ok = _newton_riccati_step(res, jac, X[j+1])
-            if !ok && !isnothing(rate_fn)
-                X_next, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j + 1), X_val -> rate_fn(X_val, j + 1), X[j], dt)
-                ok_fb || (fallback_failures += 1)
-            end
-            X[j+1] .= make_psd(X_next, 0.0)
+            fallback_failures += _implicit_flow_step!(X[j+1], X[j], dt, j+1,
+                flow_fn, jac_fn, rate_fn; trap_from=disc == :trapz ? j : nothing)
         end
 
     elseif is_colloc(disc)
@@ -411,34 +408,15 @@ function _solve_discrete_backward_flow!(X::Vector{<:AbstractMatrix}, tspan::Abst
             X[j] .= make_psd(X[j+1] .+ dt .* flow_fn(X[j+1], j), 0.0)
         end
 
-    elseif disc == :euler_implicit
-        # Implicit Euler adjoint uses the stage coefficients at j+1.
+    elseif disc in (:euler_implicit, :trapz)
+        # Implicit Euler pairs S[j] with the forward coefficients at j+1.
+        # Trapezoidal integration evaluates each endpoint at its own node.
+        trap = disc == :trapz
         for j in N-1:-1:1
             dt = tspan[j+1] - tspan[j]
-            res(X_prev) = X_prev .- X[j+1] .- dt .* flow_fn(X_prev, j+1)
-            jac(X_prev) = jac_fn(X_prev, j+1, dt)
-            X_prev, ok = _newton_riccati_step(res, jac, X[j])
-            if !ok && !isnothing(rate_fn)
-                X_prev, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j+1), X_val -> rate_fn(X_val, j+1), X[j+1], dt)
-                ok_fb || (fallback_failures += 1)
-            end
-            X[j] .= make_psd(X_prev, 0.0)
-        end
-
-    elseif disc == :trapz
-        # Trapezoidal rule backward: X_j - [X_{j+1} + 0.5*dt*flow(X_{j+1}, j+1)] - 0.5*dt*flow(X_j, j) = 0
-        for j in N-1:-1:1
-            dt = tspan[j+1] - tspan[j]
-            h = 0.5 * dt
-            Xref = X[j+1] .+ h .* flow_fn(X[j+1], j + 1)
-            res(X_prev) = X_prev .- Xref .- h .* flow_fn(X_prev, j)
-            jac(X_prev) = jac_fn(X_prev, j, h)
-            X_prev, ok = _newton_riccati_step(res, jac, X[j])
-            if !ok && !isnothing(rate_fn)
-                X_prev, ok_fb = _flow_interval_fallback(X_val -> flow_fn(X_val, j), X_val -> rate_fn(X_val, j), X[j+1], dt)
-                ok_fb || (fallback_failures += 1)
-            end
-            X[j] .= make_psd(X_prev, 0.0)
+            stage = trap ? j : j+1
+            fallback_failures += _implicit_flow_step!(X[j], X[j+1], dt, stage,
+                flow_fn, jac_fn, rate_fn; trap_from=trap ? j+1 : nothing)
         end
 
     elseif is_colloc(disc)

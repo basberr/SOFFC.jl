@@ -31,9 +31,6 @@ function _build_oracle_constraints!(model, fun::Funcs, grid_ref, params, a, b, g
     end
 end
 
-# Horizon of a fixed-time model: the T parameter (current value), or the constant T_nom
-_fixed_T(grid_ref, params_vals) = grid_ref.iT == 0 ? grid_ref.T_nom : params_vals[grid_ref.iT]
-
 # DI backends for Jacobian and Hessian of the node block residuals w.r.t. [x; u] variables.
 # The declared NLP sparsity below is built directly from these patterns 
 # See _oracle_jac_structure / _oracle_hess_structure.
@@ -218,11 +215,8 @@ end
 # (residuals_xu_ad) on the x/u columns, +1 on the helper columns. Only the
 # SCT-detected pattern is declared (see _oracle_jac_structure / _oracle_hess_structure).
 #
-# Parameter values, and with them T, the node times T·τ_k and the references
-# of T by set_par! needs no rebuild. The refresh is O(npar + N) and removes any
-# dependence on solver callback ordering (eval_f is NOT contractually guaranteed to
-# precede eval_jac/eval_hess through the MOI layer — derivative checkers and
-# restoration phases can reorder calls).
+# Refresh parameters and node times before each callback. The solver can
+# request derivatives before evaluating the residuals.
 #
 # AD setup evaluates the user functions at x_ref and u_ref. The builders
 # supply the first node of the initial guess because M(0) can be singular.
@@ -243,7 +237,7 @@ function _build_fixedtime_oracle!(model, fun::Funcs, grid_ref, params, a, b, g, 
     t_nodes = zeros(N)
     function _refresh!()
         map!(JuMP.parameter_value, params_vals, params)
-        T = _fixed_T(grid_ref, params_vals)
+        T = params_vals[grid_ref.iT]
         for k in 1:N
             t_nodes[k] = T * grid_ref.τ[k]
         end
@@ -640,14 +634,11 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_c
 
     if isnothing(T_var)
         # ── Fixed Time formulation ──
-        # terminal time and reference at the current T: refreshed in every callback
-        t_N_buf = [0.0]
         function _refresh_ϕ!()
             map!(JuMP.parameter_value, params_vals, params)
-            T = _fixed_T(grid_ref, params_vals)
-            t_N_buf[1] = T * grid_ref.τ[end]
+            return params_vals[grid_ref.iT] * grid_ref.τ[end]
         end
-        _refresh_ϕ!()
+        t_N = _refresh_ϕ!()
         iϕ = nx + 1
 
         residuals_xϕ_fixed(xϕ, t_k) = [fun.ϕ_fun(@view(xϕ[1:nx]), t_k, @view(xϕ[1:nx]), params_vals)]
@@ -657,9 +648,9 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_c
         x_refϕ = something(x_ref, zeros(nx))
         xϕ_ref = vcat(Float64.(x_refϕ), 0.0)
         jac_prep = DI.prepare_jacobian(residuals_xϕ_fixed, backend, copy(xϕ_ref),
-            DI.Constant(t_N_buf[1]))
+            DI.Constant(t_N))
         hess_prep = DI.prepare_hessian(lagrangian_xϕ_fixed, backend, copy(xϕ_ref),
-            DI.Constant(t_N_buf[1]), DI.Constant([1.0]);
+            DI.Constant(t_N), DI.Constant([1.0]);
             strict=Val(false))
 
         jac_struct = Tuple{Int,Int}[(1, col) for col in 1:nx]
@@ -670,20 +661,20 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_c
 
         xϕ_buf = zeros(nx + 1)
         J_ad_buf = DI.jacobian(residuals_xϕ_fixed, jac_prep, backend, copy(xϕ_ref),
-            DI.Constant(t_N_buf[1]))
+            DI.Constant(t_N))
         H_buf = DI.hessian(lagrangian_xϕ_fixed, hess_prep, backend, copy(xϕ_ref),
-            DI.Constant(t_N_buf[1]), DI.Constant([1.0]))
+            DI.Constant(t_N), DI.Constant([1.0]))
 
         function eval_f_fixed!(ret, Z)
-            _refresh_ϕ!()
-            ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), t_N_buf[1], @view(Z[1:nx]), params_vals)
+            t_final = _refresh_ϕ!()
+            ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), t_final, @view(Z[1:nx]), params_vals)
         end
 
         function eval_jac_fixed!(J_flat, Z)
-            _refresh_ϕ!()
+            t_final = _refresh_ϕ!()
             xϕ_buf .= Z
             DI.jacobian!(residuals_xϕ_fixed, J_ad_buf, jac_prep, backend, xϕ_buf,
-                DI.Constant(t_N_buf[1]))
+                DI.Constant(t_final))
             for cnt in 1:nx
                 J_flat[cnt] = -J_ad_buf[1, cnt]
             end
@@ -691,10 +682,10 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, grid_ref, params, ϕ_c
         end
 
         function eval_hess_fixed!(H_flat, Z, mu_k)
-            _refresh_ϕ!()
+            t_final = _refresh_ϕ!()
             xϕ_buf .= Z
             DI.hessian!(lagrangian_xϕ_fixed, H_buf, hess_prep, backend, xϕ_buf,
-                DI.Constant(t_N_buf[1]), DI.Constant(mu_k))
+                DI.Constant(t_final), DI.Constant(mu_k))
             for cnt in eachindex(hess_i_vec)
                 H_flat[cnt] = -H_buf[hess_i_vec[cnt], hess_j_vec[cnt]]
             end

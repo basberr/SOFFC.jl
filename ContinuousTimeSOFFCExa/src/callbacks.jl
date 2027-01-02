@@ -1,5 +1,12 @@
-# Pass vectors and views to the CPU callbacks of both ExaModels oracles
-# without allocating a new box for every view.
+# Shared objective registration and CPU argument handling for both KKT methods.
+
+# ExaModels requires absent second-derivative callbacks for a linear objective.
+function _objective_oracle(nvar, f, grad!, hess!, rows, cols; hvp=nothing, kwargs...)
+    linear = isempty(rows)
+    ExaModels.ScalarNonlinearOracle(; nvar, f, grad!,
+        (hess!)=linear ? nothing : hess!, (hvp!)=linear ? nothing : hvp,
+        nnzh=length(rows), hess_rows=rows, hess_cols=cols, kwargs...)
+end
 
 const _OracleView{T} = SubArray{T,1,Vector{T},Tuple{UnitRange{Int}},true}
 

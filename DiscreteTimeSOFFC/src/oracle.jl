@@ -190,14 +190,11 @@ end
 # SCT-detected pattern is declared (see _oracle_jac_structure /
 # _oracle_hess_structure).
 #
-# Runtime state: _refresh_concrete!() updates params_vals, dt_buf, the time
-# parameter). It is called at the top of ALL THREE callbacks — the refresh is
-# O(npar + N·nx), trivial compared to one derivative sweep, and removes any
-# dependence on solver callback ordering.
-#
+# Refresh the parameters and grid before each callback. The solver can
+# request derivatives before evaluating the residuals.
 # ─────────────────────────────────────────────────────────────────────────────
 function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
-                                    t_concrete, params, par_idx,
+                                    t_concrete, params, iT,
                                     xnext, a, b, g, c, h, ℓ_cost;
                                     x_ref=nothing, u_ref=nothing)
     x = model[:x]; u = model[:u]
@@ -208,15 +205,12 @@ function _build_oracle_constraints!(model, fun::Funcs, dt_concrete::Float64,
 
     params_vals = JuMP.parameter_value.(params)
     dt_buf      = [dt_concrete]
-    has_T       = haskey(par_idx, :T)
-    T_fixed     = dt_concrete * (N - 1)
 
     function _refresh_concrete!()
         map!(JuMP.parameter_value, params_vals, params)
-        T_val     = has_T ? params_vals[par_idx[:T]] : T_fixed
-        dt_buf[1] = T_val / (N - 1)
+        dt_buf[1] = params_vals[iT] / (N - 1)
         for j in 1:N
-            t_concrete[j]      = (j-1) * dt_buf[1]
+            t_concrete[j] = (j-1) * dt_buf[1]
         end
     end
 
@@ -359,20 +353,16 @@ end
 # All three callbacks refresh parameter values and terminal time independently.
 # AD setup uses the terminal state of the initial guess, or zeros if x_ref is omitted.
 # ─────────────────────────────────────────────────────────────────────────────
-function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, params, par_idx, ϕ_cost;
+function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, params, iT, ϕ_cost;
                                        x_ref=nothing)
     x = model[:x]; nx = size(x, 1)
     iϕ = nx + 1
 
     params_vals = JuMP.parameter_value.(params)
-    t_N_buf     = [t_N]
-    has_T       = haskey(par_idx, :T)
-    T_fixed     = t_N
 
     function _refresh_phi!()
         map!(JuMP.parameter_value, params_vals, params)
-        T_val      = has_T ? params_vals[par_idx[:T]] : T_fixed
-        t_N_buf[1] = T_val
+        return params_vals[iT]
     end
 
     residuals_xϕ(xϕ, t_k) = [fun.ϕ_fun(@view(xϕ[1:nx]), t_k, @view(xϕ[1:nx]), params_vals)]
@@ -399,24 +389,24 @@ function _build_phi_oracle_constraint!(model, fun::Funcs, t_N, params, par_idx, 
                            DI.Constant(t_N), DI.Constant([1.0]))
 
     eval_f!(ret, Z) = begin
-        _refresh_phi!()
-        ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), t_N_buf[1], @view(Z[1:nx]), params_vals)
+        T = _refresh_phi!()
+        ret[1] = Z[iϕ] - fun.ϕ_fun(@view(Z[1:nx]), T, @view(Z[1:nx]), params_vals)
     end
 
     eval_jac!(J_flat, Z) = begin
-        _refresh_phi!()
+        T = _refresh_phi!()
         xϕ_buf .= Z
         DI.jacobian!(residuals_xϕ, J_ad_buf, jac_prep, backend, xϕ_buf,
-                     DI.Constant(t_N_buf[1]))
+                     DI.Constant(T))
         for cnt in 1:nx; J_flat[cnt] = -J_ad_buf[1, cnt]; end
         J_flat[nx+1] = 1.0
     end
 
     eval_hess!(H_flat, Z, mu_k) = begin
-        _refresh_phi!()
+        T = _refresh_phi!()
         xϕ_buf .= Z
         DI.hessian!(lagrangian_xϕ, H_buf, hess_prep, backend, xϕ_buf,
-                    DI.Constant(t_N_buf[1]), DI.Constant(mu_k))
+                    DI.Constant(T), DI.Constant(mu_k))
         for cnt in eachindex(hess_i_vec); H_flat[cnt] = -H_buf[hess_i_vec[cnt], hess_j_vec[cnt]]; end
     end
 

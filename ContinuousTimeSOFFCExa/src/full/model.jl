@@ -130,14 +130,8 @@ function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, _st
         end
     end
     isnothing(_state_constraints) || (core = _add_state_constraints(core,vv,e,_state_constraints,_stages))
-    has_obj_hess = !isempty(obj_rows)
-    obj_oracle = ExaModels.ScalarNonlinearOracle(;
-        nvar=e.nvar,
-        f=cb.obj, (grad!)=cb.grad,
-        (hess!)=has_obj_hess ? cb.obj_hess : nothing,
-        (hvp!)=has_obj_hess ? cb.hvp : nothing,
-        nnzh=length(obj_rows), hess_rows=obj_rows, hess_cols=obj_cols,
-        adapt=Val(host_eval))
+    obj_oracle = _objective_oracle(e.nvar, cb.obj, cb.grad, cb.obj_hess,
+        obj_rows, obj_cols; hvp=cb.hvp, adapt=Val(host_eval))
     core = ExaModels.objective(core, obj_oracle)
     # `prod = true` builds the KA extension's `prodhelper`, which MadNLP needs
     # (`jtprod!` for fixed variables) on any device backend, KA.CPU() included.
