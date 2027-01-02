@@ -16,7 +16,8 @@ const DEFAULT_CACHE_DIR = joinpath(
 # Files that only consume the AST are left out.
 const _GENERATOR_FILES = (
     "problems.jl", "utils.jl", "symbolic/nodecode.jl", "symbolic/coefficients.jl",
-    "symbolic/weights.jl", "symbolic/build.jl", "symbolic/codegen.jl", "symbolic/trace_key.jl",
+    "symbolic/weights.jl", "symbolic/moments.jl", "symbolic/build.jl",
+    "symbolic/codegen.jl", "symbolic/trace_key.jl",
 )
 
 # Drop line numbers and docstrings, so only code changes change the fingerprint.
@@ -48,8 +49,9 @@ const _GENERATOR_FINGERPRINT =
     hash(map(f -> _code_fingerprint(joinpath(@__DIR__, f)), _GENERATOR_FILES))
 
 "Namespace and version the trace key for the disk and session caches."
-compute_cache_key(prob::AbstractOptimalControlProblem, trace_key=compute_trace_key(prob)) =
+compute_cache_key(prob::AbstractOptimalControlProblem, trace_key=compute_trace_key(prob); codegen=:rgf) =
     (problem_name=prob.data.problem_name, trace=trace_key, generator=_GENERATOR_FINGERPRINT,
+     factored=_factor_moments(prob, codegen),
      versions=(VERSION, pkgversion(Symbolics), pkgversion(Symbolics.SymbolicUtils)))
 
 """
@@ -146,7 +148,7 @@ function build_node_code(prob::AbstractOptimalControlProblem;
     # Every NodeCode carries its provenance, including code traced without a cache.
     trace_key = compute_trace_key(prob)
     use_cache || return _build_node_code(prob, trace_key, nothing, verbose, codegen, eltype, cache_dir)
-    key = compute_cache_key(prob, trace_key)
+    key = compute_cache_key(prob, trace_key; codegen)
     lock(_CODE_LOCK) do
         _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_dir)
     end
@@ -168,7 +170,7 @@ function _build_node_code(prob, trace_key, key, verbose, codegen, eltype, cache_
                 cached_ast, key.trace; codegen=codegen, eltype=eltype)
     end
 
-    ast = _trace_node_ast(prob, verbose)
+    ast = _trace_node_ast(prob, verbose; factored=_factor_moments(prob, codegen))
     cd = materialize_node_code(ast, trace_key; codegen=codegen, eltype=eltype)
     key === nothing && return cd
     save_cached_node_ast(prob, ast; cache_dir=cache_dir, verbose=verbose, key=key)

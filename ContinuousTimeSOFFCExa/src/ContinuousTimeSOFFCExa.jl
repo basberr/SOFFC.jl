@@ -38,6 +38,7 @@ include("symbolic/codegen.jl")
 include("symbolic/coefficients.jl")
 include("symbolic/weights.jl")
 include("symbolic/trace_key.jl")
+include("symbolic/moments.jl")
 include("symbolic/build.jl")
 include("symbolic/pointwise.jl")
 

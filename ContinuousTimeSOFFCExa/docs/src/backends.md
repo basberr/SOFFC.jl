@@ -17,6 +17,14 @@ For `:covariance`, full KKT optimizes one feedback gain per interval.
 Gains are unbounded. Supply `L_guess` of size `(nu, nx, N-1)` in physical units
 to initialize them.
 
+The default CPU generator (`codegen=:rgf`) uses the product rule to assemble
+the Jacobian and constraint Hessian of the moment equations for all SOOC
+and SOFFC models. Symbolics differentiates the factors, including the gain
+and noise terms. This limits the size of the generated functions.
+Device kernels (`codegen=:eval`) use fully symbolic derivatives.
+Compare assembled sparse matrices across these modes, since their coordinate
+order can differ.
+
 ## Linear solvers
 
 Start with `linear_solver=:auto`. On CPU it selects `:sweeps` with

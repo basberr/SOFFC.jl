@@ -63,7 +63,13 @@ function materialize_node_code(ast::NodeAST, trace_key; codegen::Symbol=:eval,
     obj = ObjectiveCode(cc(o.l_val_expr), cc(o.l_grad_expr), cc(o.l_hexpr),
         o.l_hrow, o.l_hcol, cc(o.phi_val_expr), cc(o.phi_grad_expr), cc(o.phi_hexpr),
         o.phi_hrow, o.phi_hcol)
-    res!, jac!, hess! = cc(ast.res_expr), cc(ast.jac_expr), cc(ast.hes_expr)
+    res! = cc(ast.res_expr)
+    if ast.jac_expr isa NamedTuple
+        codegen === :rgf || error("Factored moment kernels require CPU codegen=:rgf")
+        jac!, hess! = _compile_moments(ast, cc, eltype)
+    else
+        jac!, hess! = cc(ast.jac_expr), cc(ast.hes_expr)
+    end
     times = merge(ast.times, (materialize=time() - t0, strategy=codegen, eltype=eltype))
     NodeCode(ast.layout, res!, jac!, hess!, tail, obj, times, trace_key)
 end
