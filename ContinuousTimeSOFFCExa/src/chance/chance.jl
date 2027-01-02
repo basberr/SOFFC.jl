@@ -250,8 +250,7 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
     # native inequalities, since the outer feedback update requires Σ.
     native = method === :full_kkt &&
         (linear_solver !== :sweeps || chance_update === :native || p isa SOOCProblem)
-    if native && (chance_update in (:lagged,:anderson) ||
-                  (linear_solver === :sweeps && chance_update === :coupled))
+    if native && chance_update in (:lagged,:anderson,:coupled)
         throw(ArgumentError("native inequalities have no outer chance update"))
     end
     side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor;native)

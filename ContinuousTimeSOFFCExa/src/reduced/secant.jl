@@ -307,7 +307,7 @@ function solver_model(a;_state_constraints=nothing,backend=nothing,memory=6,max_
         nlp_scaling=false,fixed_variable_treatment=MN.RelaxBound,bound_relax_factor=T === Float32 ? 10eps(T) : 1e-12,
         tol=default_tol(T),acceptable_tol=T === Float32 ? 1e-3 : 1e-10,
         max_iter,print_level=MN.ERROR,opts...)
-    settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)),T)
+    settings = CT._solver_precision!(Dict{Symbol,Any}(pairs(options)), T, e.prob.data, stages)
     ips = MN.MadNLPSolver(m;settings...)
     solver[] = ips.kkt.linear_solver
     if !isnothing(nk) && !isnothing(_state_constraints)

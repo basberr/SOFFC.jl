@@ -262,7 +262,17 @@ end
 
 _unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
 
-function _solver_precision!(opts, ::Type{T}) where T
+function _solver_precision!(opts, ::Type{T}, d::ProblemData, stages) where T
+    # RelaxBound pins can produce bound multipliers of order μ / brf.
+    # Large multipliers can also mask stationarity errors on state and
+    # native chance rows, even without an explicit pin.
+    pinned(lo, hi) = any(i -> lo[i] == hi[i], eachindex(lo, hi))
+    brf = opts[:bound_relax_factor]
+    if opts[:fixed_variable_treatment] === MadNLP.RelaxBound && brf > 0 &&
+       (!isempty(stages.rows) || pinned(d.x0_lb, d.x0_ub) || pinned(d.xf_lb, d.xf_ub) ||
+        pinned(d.x_lb, d.x_ub) || pinned(d.u_lb, d.u_ub))
+        get!(opts, :s_max, inv(brf))
+    end
     if T !== Float64
         # MadNLP <= 0.11 does not auto-convert Float64 option values to T in MadNLPOptions{T}.
         for (k, v) in opts

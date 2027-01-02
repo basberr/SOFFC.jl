@@ -132,7 +132,7 @@ function _resolve_stats!(e; warm, warm_barrier, x0)
     if S isa SweepSolver
         S.cnt = _SweepCounts()
         S.dM_last = 0.0
-        S.inner isa BlockTridiagSolver && (S.inner.nfallback = 0)
+        S.inner isa AbstractBlockTridiagSolver && (S.inner.nfallback = 0)
     end
     t = @elapsed st = if mu0 === nothing
         Base.invokelatest(MadNLP.solve!, ca.solver)

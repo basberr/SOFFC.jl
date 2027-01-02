@@ -115,11 +115,12 @@ function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, _st
         if _chance.native
             # Native chance rows are all inequalities, ordered by event,
             # then by stage. A joint target contributes one final row.
+            first_row = length(_stages.rows) + 1
             for block in _chance.blocks
                 append!(_stages.rows, block.stages)
             end
             isnothing(_chance.region) || push!(_stages.rows, e.M)
-            append!(_stages.slacks, _stages.rows)
+            append!(_stages.slacks, view(_stages.rows, first_row:length(_stages.rows)))
             core = _add_chance_constraints(core,vv,_chance,host_eval)
         elseif !isnothing(e.backend) && !isnothing(_chance.region)
             _full_penalty!(_chance,sv)

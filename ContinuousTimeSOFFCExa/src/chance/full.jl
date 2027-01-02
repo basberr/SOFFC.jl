@@ -138,8 +138,9 @@ function _penalty_derivative!(out,s,x,hessian)
             i = s.ids[row]
             μ = s.μ[i]
             weights = SVector(μ,μ > 0 ? s.ρ[] : 0.,s.lagged ? s.λ[i]/(2s.anchor[i]) : 0.)
-            f!(view(out,offset+1:offset+nz),view(x,(t-1)*s.width+1:t*s.width),
-                    weights,_at(s.par[],t))
+            # Initial events gather the free mean after the first stage's variables.
+            v = isnothing(b.inputs) ? view(x,(t-1)*s.width+1:t*s.width) : view(x,b.inputs)
+            f!(view(out,offset+1:offset+nz),v,weights,_at(s.par[],t))
             offset += nz
         end
     end

@@ -388,8 +388,8 @@ end
     _unflatten(engine, v) -> (x, u, P, S, tf)
 
 Undo the node-block layout (block `t` holds `x`, `P` at node `t+1` and `S_t`).
-`x_1`, `P_1` and a constant `S_N` come from the engine, not the solution vector;
-`P` and `S` are scaled back
+The engine supplies a fixed `x_1`, `P_1` and a constant `S_N`. A free
+initial mean comes from the solution vector. `P` and `S` are scaled back
 to physical units.
 """
 function _unflatten(e::Engine, sol::AbstractVector)

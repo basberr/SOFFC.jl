@@ -59,7 +59,8 @@ end
     p = SOFFCProblem(d,(x,u,t)->[u[1]],(x,u,t)->fill(.01,1,1),(x,t)->[x[1]],nothing,
                      (x,u,t)->1+u[1]^2,(x,t)->0*x[1];formulation=:covariance)
     for opts in ((;method=:reduced_kkt), (;method=:reduced_kkt,gain_policy=:explicit),
-                 (;method=:full_kkt), (;method=:full_kkt,linear_solver=:sweeps))
+                 (;method=:full_kkt), (;method=:full_kkt,linear_solver=:sweeps),
+                 (;method=:full_kkt,linear_solver=:sweeps,chance_update=:native))
         @test_throws ArgumentError solve_chance(p;opts...,chance_path=(x,t)->x[1]+1-t)
         # The terminal switch is always false at t=0 for positive durations.
         switched(x,t,p) = ifelse(t >= p.tf-p.tf/20, x[1]-p.tf, x[1]+1)

@@ -188,12 +188,6 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         :acceptable_tol => acc_tol,
         :print_level => print_level, :nlp_scaling => nlp_scaling, :linear_solver => ls,
         :fixed_variable_treatment => MadNLP.RelaxBound, :bound_relax_factor => brf)
-    if !isnothing(_state_constraints)
-        # RelaxBound pins can generate multipliers of order μ / brf. Scaling
-        # by those multipliers can declare convergence with the initial barrier
-        # still active, leaving even unrelated state inequalities far from optimal.
-        opts[:s_max] = inv(brf)
-    end
     if ls === MadNLP.MumpsSolver
         merge!(opts, _MUMPS_DEFAULTS)
         if kkt_sys === MadNLP.SparseCondensedKKTSystem
@@ -255,7 +249,7 @@ function _build_full_solver(prob, e; guess, linear_solver, max_iter=DEFAULT_MAX_
         opts[:intermediate_callback] = _Restorer(e,
             get(opts, :intermediate_callback, MadNLP.NoUserCallback()), gm1, gain_stats)
     end
-    _solver_precision!(opts,T)
+    _solver_precision!(opts, T, prob.data, stages)
     ips = Base.invokelatest(MadNLP.MadNLPSolver, model; opts...)
     # A parameter change alters no dimension, sparsity or bound: `resolve!`
     # reuses this model and solver.

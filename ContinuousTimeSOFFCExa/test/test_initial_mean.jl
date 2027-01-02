@@ -44,6 +44,17 @@
     @test check_derivatives(prob).ok
 end
 
+@testset "A feasible start can still have a suboptimal initial mean" begin
+    d = ProblemData(nx=2, nu=1, nw=0, N=8, T=1., x0=[NaN, 1.], P0=zeros(2,2))
+    p = DetProblem(d, (x,u,t)->[u[1], 0.], (x,u,t)->u[1]^2, (x,t)->(x[1]-.5)^2)
+    for method in (:full_kkt, :reduced_kkt)
+        s = solve(p; method, init=0., tol=1e-6)
+        @test s.status === :SOLVE_SUCCEEDED
+        @test s.x[:,1] ≈ [.5, 1.] atol=1e-5
+        @test s.objective < 1e-10
+    end
+end
+
 @testset "Initial chance margin moves with the mean" begin
     d = ProblemData(nx=1,nu=1,nw=1,N=8,T=1.,x0=[NaN],xf=[1.0],P0=[0.04;;])
     p = SOOCProblem(d,(x,u,t)->[u[1]],(x,u,t)->[0.0;;],(x,u,t)->u[1]^2,(x,t)->0.0)
