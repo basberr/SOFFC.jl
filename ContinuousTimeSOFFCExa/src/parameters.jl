@@ -66,13 +66,14 @@ update_boundary!(e::Engine; x0=nothing, P0=nothing) = _update_boundary!(e,e.prob
 
 function _update_boundary!(e::Engine{T}, prob, x0, P0) where {T}
     x = if x0 !== nothing
-        v = collect(float.(x0))
+        v = collect(T, x0)
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
         d = e.prob.data
-        _free_initial(d) ? _check_initial_state_box(v, d.x0_lb, d.x0_ub) :
-                           _check_initial_state_box(v, d.x_lb, d.x_ub)
-        _check_observation(prob, v, 0.0, _pnum(prob.data, params(e)))
-        Vector{T}(v)
+        lo, hi = _free_initial(d) ? (d.x0_lb, d.x0_ub) : (d.x_lb, d.x_ub)
+        # Compare in solver precision so a Float32 solution respects its own pins.
+        _check_initial_state_box(v, convert(Vector{T}, lo), convert(Vector{T}, hi))
+        _check_observation(prob, v, 0.0, _pnum(d, params(e)))
+        v
     end
     p = if P0 !== nothing
         e.hasP || error("this problem carries no covariance, so P0 means nothing")

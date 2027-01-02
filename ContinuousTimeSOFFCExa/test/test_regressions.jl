@@ -137,6 +137,17 @@ end
     @test maximum(abs, r[e.rtail+1:e.rtail+e.npx]) < 1e-12
 end
 
+@testset "Linear objective with an empty Hessian" begin
+    d = ProblemData(nx=1, nu=1, nw=0, N=5, T=1., x0=[0.], P0=zeros(1,1),
+                    u_lb=[-1.], u_ub=[1.])
+    p = DetProblem(d, (x,u,t)->[u[1]], (x,u,t)->0., (x,t)->-x[1])
+    for method in (:full_kkt, :reduced_kkt)
+        s = solve(p; method, init=0., tol=1e-8)
+        @test s.status === :SOLVE_SUCCEEDED
+        @test s.objective ≈ -1. atol=1e-6
+    end
+end
+
 @testset "model Hessian = constraint Hessian + σ objective Hessian" begin
     for (lbl, mk) in (("host", p -> Engine(p)),
         ("KA", p -> Engine(p; backend=KernelAbstractions.CPU())),
