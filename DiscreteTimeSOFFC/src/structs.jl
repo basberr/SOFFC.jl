@@ -277,7 +277,7 @@ mutable struct Funcs{TF<:Function,TO,TG<:Function,
     # Node residual maps of the :oracle path, per problem kind: (; det, sooc, soffc)
     oracle_fun::TOracle
     constraints::TConstraints    # Compiled state constraints and target coordinates
-    # The user maps and build options: (; dynamics, costs, outputs, path, terminal,
+    # The user maps and build options: (; dynamics, costs, outputs, path, terminal, boundary,
     # filter_exact, semi_implicit).
     user_fun::Any
 end

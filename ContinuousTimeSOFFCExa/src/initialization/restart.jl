@@ -45,8 +45,11 @@ function _can_seed_covariance_duals(e, guess, kw)
     ref = SOFFCProblem(prob.data, prob.f_rhs, prob.G_rhs, prob.g, prob.H, prob.l, prob.phi;
         mass_matrix=prob.mass_matrix, l_mean=prob.l_mean, phi_mean=prob.phi_mean,
         cross_terms=prob.cross_terms)
+    # A free start belongs to the source solution. Only a fixed start must
+    # match the target engine's prescribed mean.
     _engine_fits(ref, src) && isequal(guess.params, params(e)) &&
-        guess.x[:, 1] == e.x0c && guess.P[:, 1] ≈ e.p0c .* scales_P(e)
+        guess.x[:, 1] == _initial_mean(src, ca.last, e.x0c) &&
+        guess.P[:, 1] ≈ e.p0c .* scales_P(e)
 end
 
 function _covariance_dual_seed(e, ips, guess)
@@ -82,6 +85,11 @@ function _covariance_dual_seed(e, ips, guess)
             z[v+nx+1:v+nx+np] .= ratio .* view(zsrc, s+nx+1:s+nx+np)
             z[v+e.code.ou+1:v+e.code.ou+nu] .= view(zsrc, s+src.code.ou+1:s+src.code.ou+nu)
         end
+    end
+    if _free_initial(e.prob.data)
+        dst, from = _initial_columns(e), _initial_columns(src)
+        zl[dst] .= view(source_zl, from)
+        zu[dst] .= view(source_zu, from)
     end
     (; x, y, zl, zu, mu=source.mu)
 end

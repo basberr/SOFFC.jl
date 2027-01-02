@@ -163,3 +163,24 @@ end
     J = fd.jacobian(z -> r(z, t), x)
     @test gn_weight(r)(x, t) ≈ J' * J
 end
+
+@testset "Factored moment derivatives" begin
+    ct = ContinuousTimeSOFFCExa
+    G(x, u, t) = [x[1]*u[1]; t*x[2] + u[1];;]
+    H(x, t) = [0.3 + 0.02*x[1]^2;;]
+    cost(x, u, t) = ell_plant(x, u, t) + 0.3*x[1]*u[1] + u[1]^4
+    coupled(order) = SOFFCProblem(plant_data(5; Tmin=1., Tmax=3.), f_plant, G,
+        g_plant, H, cost, phi_plant; mass_matrix=M_plant, cross_terms=true, noise_order=order)
+    for p in (build_sooc(5), coupled(0), coupled(1))
+        # Check the default CPU path against AD of the residual at arbitrary
+        # lifted variables, gains and moments, with unequal scales.
+        @test ct.compute_cache_key(p).factored
+        @test !ct.compute_cache_key(p; codegen=:eval).factored
+        e = Engine(p)
+        set_scales!(e; sP=[0.1, 0.2, 0.3], sS=e.hasW ? [1., 2., 3.] : nothing)
+        v = randn(MersenneTwister(32), e.nvar)
+        d = check_derivatives(p; engine=e, v, ndir=2, full_hess=true)
+        @test d.jac_relerr < 1e-10
+        @test d.hess_relerr < 1e-10
+    end
+end

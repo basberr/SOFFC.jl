@@ -388,8 +388,8 @@ end
     _unflatten(engine, v) -> (x, u, P, S, tf)
 
 Undo the node-block layout (block `t` holds `x`, `P` at node `t+1` and `S_t`).
-`x_1`, `P_1` and a constant `S_N` come from the engine, not the solution vector;
-`P` and `S` are scaled back
+The engine supplies a fixed `x_1`, `P_1` and a constant `S_N`. A free
+initial mean comes from the solution vector. `P` and `S` are scaled back
 to physical units.
 """
 function _unflatten(e::Engine, sol::AbstractVector)
@@ -403,7 +403,7 @@ function _unflatten(e::Engine, sol::AbstractVector)
     hasS = e.hasW && !_covariance(e.prob)
     S = Matrix{Float64}(undef, hasS ? np : 0, hasS ? N : 0)
     @inbounds begin
-        X[:, 1] .= e.x0c
+        X[:, 1] .= _initial_mean(e, v)
         for t in 1:M, k in 1:nx
             X[k, t+1] = v[(t-1)*nnode+c.ox+k]
         end

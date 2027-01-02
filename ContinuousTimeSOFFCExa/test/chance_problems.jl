@@ -6,7 +6,7 @@ using ContinuousTimeSOFFCExa, LinearAlgebra
 # At order zero, dx = u dt + 0.2 dW and dY = x dt + 0.1 dV. The Kalman
 # error variance stays at 0.02 and the innovation variance rate is 0.04.
 const κ = 1.6448536269514722
-terminal(x,t,p) = p.b - x[1]
+terminal(xf,T,p) = p.b - xf[1]
 path(x,t,p) = x[1] + 0.1*x[1]^2 - 0.405 - 1.6*t^5
 
 function integrator(N; order=0, w=0.2, μ=0., scale=1.)

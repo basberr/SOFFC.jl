@@ -136,7 +136,7 @@ function residual!(rr, v, e::Engine)
     hasP, hasW = e.hasP, e.hasW
     covariance = _covariance(e.prob)
     ox, oP, oS = c.ox, c.oP, c.oS
-    x0, p0, sT, par, f!, ot = e.x0, e.p0, e.sT, e.par[], c.res!, e.otail
+    x0, p0, sT, par, f!, ot = _initial_mean(e, v, e.x0), e.p0, e.sT, e.par[], c.res!, e.otail
     ok, otf = e.oclk, c.otf
     if e.backend === nothing
         @batch for t in 1:M
@@ -224,6 +224,10 @@ function jac_structure!(I, J, e::Engine)
     hasP, hasW = e.hasP, e.hasW
     covariance = _covariance(e.prob)
     ox, oP, oS = c.ox, c.oP, c.oS
+    if _free_initial(e.prob.data)
+        append!(I, 1:nx)
+        append!(J, _initial_columns(e))
+    end
     for t in 1:M                              # neighbour -1 entries
         r0 = (t - 1) * e.nrow
         op, on = (t - 2) * nnode, t * nnode
@@ -304,7 +308,7 @@ function residual_oop(v::AbstractVector{T}, e::Engine) where {T}
     rr = Vector{T}(undef, e.ncon)
     par = e.par[]
     for t in 1:e.M
-        _node_res!(rr, v, c.res!, e.x0c, e.p0c, e.sTc, e.otail, e.oclk, c.otf,
+        _node_res!(rr, v, c.res!, _initial_mean(e, v), e.p0c, e.sTc, e.otail, e.oclk, c.otf,
             par, t, e.M, e.nx, e.npx, e.nnode, e.nrow, c.ox, c.oP, c.oS,
             e.hasP, e.hasW, _covariance(e.prob))
     end

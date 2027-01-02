@@ -7,8 +7,8 @@ import JuMP
         costs=(x,u,t,p) -> (u[1]^2, 0.0),
         outputs=(x,t,p) -> (x, [0.2;;]), par=(; center=2.0, radius=1.0))
     path(x,t,p) = x[1]^2 - (0.25 + 4*(t-0.5)^2)^2
-    terminal(x,t,p) = (x[1] - p.center)^2
-    target = (; terminal, term_max=p -> p.radius^2)
+    terminal(xf,T,p) = (xf[1] - p.center)^2
+    target = (; terminal, terminal_max=p -> p.radius^2)
     backend = JuMPBackend()
 
     @testset "Active terminal and interior rows" begin
@@ -28,23 +28,46 @@ import JuMP
             @test JuMP.objective_value(form.mod) ≈ 1.25 atol=1e-5
         end
     end
+    @testset "Default zero equalities" begin
+        fixed = build_problem(; args..., path=(x,t,p) -> x[1] - t)
+        @test fixed.path_min == fixed.path_max == [0.0]
+        q = build_det(fixed, backend)
+        solve!(q; init=1.0, print_iter=false)
+        @test is_solved(q)
+        @test q.sol.x[1,:] ≈ [0., 0.5, 1.] atol=1e-5
+
+        final = build_problem(; args..., terminal=(xf,T,p) -> xf[1] - p.center)
+        set_par!(final; center=1.25)
+        @test final.terminal_min == final.terminal_max == [0.0]
+        q = build_det(final, backend)
+        solve!(q; init=1.0, print_iter=false)
+        @test is_solved(q)
+        @test q.sol.x[1,end] ≈ 1.25 atol=1e-5
+
+        both = build_problem(; args..., path=(x,t,p) -> [x[1],t],
+            terminal=(xf,T,p) -> [xf[1],T], path_min=[0.,1.])
+        @test both.path_max == [Inf,Inf]
+        @test both.terminal_min == both.terminal_max == zeros(2)
+        @test_throws ArgumentError build_problem(; args..., path, chance_path=true)
+        @test_throws ArgumentError build_problem(; args..., terminal, chance_terminal=true)
+    end
     @testset "Validation and updates" begin
-        for bad in ((; path), (; term_min=1.0), (; path, path_max=Inf),
+        for bad in ((; path=(x,t,p) -> Float64[]), (; terminal_min=1.0), (; path, path_max=Inf),
                     (; path, path_min=2.0, path_max=1.0), (; path, path_max=NaN),
-                    (; path, path_min=Float64[]), (; terminal, term_max=[1.0;;]),
+                    (; path, path_min=Float64[]), (; terminal, terminal_max=[1.0;;]),
                     (; path=(x,u,t,p) -> x[1], path_max=1.0),
-                    (; terminal=(x,t,p) -> Inf, term_min=0.0),
-                    (; terminal=(x,t,p) -> [x[1];;], term_min=0.0))
+                    (; terminal=(xf,T,p) -> Inf, terminal_min=0.0),
+                    (; terminal=(xf,T,p) -> [xf[1];;], terminal_min=0.0))
             @test_throws ArgumentError build_problem(; args..., bad...)
         end
         @test_throws DimensionMismatch build_problem(; args..., path, path_max=[1.0, 2.0])
-        @test_throws DimensionMismatch build_problem(; args..., terminal, term_min=0.0, term_max=[1.0, 2.0])
+        @test_throws DimensionMismatch build_problem(; args..., terminal, terminal_min=0.0, terminal_max=[1.0, 2.0])
         prob = build_problem(; args..., terminal,
-            term_max=p -> p.radius > 0 ? [p.radius^2] : [1.0, 2.0])
-        @test prob.term_min == [-Inf]
-        @test_throws ArgumentError prob.term_max[1] = 2.0
+            terminal_max=p -> p.radius > 0 ? [p.radius^2] : [1.0, 2.0])
+        @test prob.terminal_min == [-Inf]
+        @test_throws ArgumentError prob.terminal_max[1] = 2.0
         @test_throws DimensionMismatch set_par!(prob; radius=-1.0)
-        @test prob.par.radius == 1 && prob.term_max == [1.0]
+        @test prob.par.radius == 1 && prob.terminal_max == [1.0]
 
         form = build_det(prob, backend)
         solve!(form; init=1.0, print_iter=false)
@@ -66,7 +89,7 @@ import JuMP
         # The equality at the fixed initial state must be checked, then omitted.
         prob = build_problem(; args..., path=(x,t,p) -> [x[1] - t, x[1]^2 + p.center],
             path_min=[0.0, 1.0], path_max=[0.0, 3.5],
-            terminal=(x,t,p) -> 0.1 + 0.2, term_min=0.3, term_max=0.3)
+            terminal=(xf,T,p) -> 0.1 + 0.2, terminal_min=0.3, terminal_max=0.3)
         form = build_det(prob, backend)
         solve!(form; init=1.0, print_iter=false)
         @test is_solved(form)
@@ -78,7 +101,7 @@ import JuMP
         mass(x,u,t,p) = ([u[1], u[1]], [0.1; 0.0;;], [2.0 0.0; 0.0 1.0])
         mixed = build_problem(; dim=(; N=5, nx=2, nu=1, nw=1), T=1.0,
             dynamics=mass, costs=args.costs, x0=zeros(2), xf=[0.5, NaN],
-            terminal=(x,t,p) -> [x[1]^2, x[2]^2], term_min=[0.25, 0.5], term_max=[0.25, Inf])
+            terminal=(xf,T,p) -> [xf[1]^2, xf[2]^2], terminal_min=[0.25, 0.5], terminal_max=[0.25, Inf])
         q = build_det(mixed, JuMPBackend(helper_path=:oracle))
         solve!(q; init=1.0, print_iter=false)
         @test is_solved(q)
@@ -94,6 +117,49 @@ import JuMP
     end
 end
 
+@testset "Coupled endpoint means" begin
+    args = (; dim=(; N=4, nx=1, nu=1, nw=1, ny=1), T=1.0, par=(; target=1.2, limit=.64),
+        dynamics=(x,u,t,p) -> ([u[1]], [.1;;]),
+        outputs=(x,t,p) -> (x, [.25;;]),
+        costs=(x,u,t,p) -> ((u[1]-1)^2, (x[1]-p.target)^2))
+    periodic(x0,xf,T,p) = xf - x0
+    @test_throws ArgumentError build_problem(; args..., boundary_min=0.)
+    @test_throws ArgumentError build_problem(; args..., boundary=(x,t,p) -> x)
+    @test_throws DimensionMismatch build_problem(; args..., boundary=periodic, boundary_max=zeros(2))
+
+    # Periodicity forces zero average control despite the preference for u = 1.
+    prob = build_problem(; args..., boundary=periodic)
+    @test prob.boundary_min == prob.boundary_max == [0.]
+    for build in (build_det, build_sooc, build_soffc)
+        q = build(prob)
+        solve!(q; init=.25, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,1] ≈ q.sol.x[1,end] atol=1e-5
+        @test q.sol.x[1,end] ≈ 1.2 atol=1e-5
+    end
+
+    # With positive periodic endpoints the second row caps x at sqrt(limit).
+    limited = build_problem(; args..., x0_min=[.1],
+        boundary=(x0,xf,T,p) -> [xf[1]-x0[1], x0[1]*xf[1]],
+        boundary_min=[0.,-Inf], boundary_max=p -> [0.,p.limit])
+    q = build_det(limited)
+    for limit in (.64,.81)
+        set_par!(q; limit)
+        solve!(q; init=.25, print_iter=false, tol=1e-8)
+        @test is_solved(q)
+        @test q.sol.x[1,1] ≈ sqrt(limit) atol=1e-5
+    end
+
+    # Fully prescribed rows are checked again after a horizon update.
+    fixed = build_problem(; args..., x0=[0.], xf=[1.],
+        boundary=(x0,xf,T,p) -> xf[1]-x0[1]-T)
+    q = build_det(fixed)
+    solve!(q; init=1., print_iter=false)
+    @test is_solved(q)
+    set_par!(q; T=2.)
+    @test_throws ArgumentError solve!(q; print_iter=false)
+end
+
 @testset "Nonlinear state chance constraints" begin
     # The sensor carries no information. Var(x) = P₀ = 0.04 throughout,
     # so the upper margin on x² is 2|x|*0.2 for κ = 1.
@@ -102,7 +168,7 @@ end
         costs=(x,u,t,p) -> ((u[1]-2)^2, 0.0), outputs=(x,t,p) -> ([0.0], [1.0;;]))
     function constrained(chance_path, chance_terminal)
         build_problem(; args..., path=(x,t,p) -> x[1]^2, path_max=1.0, chance_path,
-            terminal=(x,t,p) -> x[1], term_min=-1.0, term_max=1.0, chance_terminal)
+            terminal=(xf,T,p) -> xf[1], terminal_min=-1.0, terminal_max=1.0, chance_terminal)
     end
     for (path, term, endpoint) in ((false,false,1.0), (true,false,sqrt(1.04)-0.2),
                                    (false,true,0.8), (true,true,0.8))
@@ -126,12 +192,12 @@ end
     @test_throws ArgumentError build_problem(; args..., chance_path=true)
     @test_throws ArgumentError build_problem(; args..., chance_terminal=true)
     @test_throws ArgumentError build_problem(; args..., path_max=1.0, chance_path=true)
-    @test_throws ArgumentError build_problem(; args..., term_max=1.0, chance_terminal=true)
+    @test_throws ArgumentError build_problem(; args..., terminal_max=1.0, chance_terminal=true)
     @test_throws ArgumentError build_problem(; args..., chance_bounds=1)
     bad = build_problem(; args..., path=(x,t,p) -> x[1], path_max=0.05, chance_path=true)
     @test_throws ArgumentError solve!(build_soffc(bad))
-    @test_throws ArgumentError build_problem(; args..., terminal=(x,t,p) -> x[1],
-        term_min=1., term_max=1., chance_terminal=true)
+    @test_throws ArgumentError build_problem(; args..., terminal=(xf,T,p) -> xf[1],
+        terminal_min=1., terminal_max=1., chance_terminal=true)
     for old in (:state, :control)
         @test_throws ArgumentError build_problem(; args..., chance_bounds=old)
         @test_throws ArgumentError JuMPBackend(; chance_bounds=old)
@@ -203,7 +269,7 @@ end
     # Setting κ to zero removes only the per-side margins.
     half = InRegion(coord, Interval(-Inf,1); probability=0.95)
     mixed = build_problem(; args..., target=half, par=(; κ=0.0),
-        terminal=coord, term_max=1.0, chance_terminal=true)
+        terminal=coord, terminal_max=1.0, chance_terminal=true)
     feedback = build_soffc(mixed)
     solve!(feedback; init=0.5, print_iter=false)
     @test is_solved(feedback)
@@ -231,7 +297,7 @@ end
         P0=0.04*eye(2), par=(; bias=0.0),
         dynamics=(x,u,t,p) -> (u, zeros(2,2)),
         costs=(x,u,t,p) -> ((u[1]-1.2)^2 + u[2]^2, 0.0),
-        terminal=(x,t,p) -> x[2], term_min=0.0, term_max=0.0,
+        terminal=(xf,T,p) -> xf[2], terminal_min=0.0, terminal_max=0.0,
         target=InRegion((x,t,p) -> [x[1]+p.bias,x[2]], Disk((0,0),1); probability=0.95))
     q = build_sooc(reach)
     solve!(q; init=[0.6,0.0], print_iter=false, tol=1e-8)

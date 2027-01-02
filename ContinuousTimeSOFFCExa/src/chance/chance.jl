@@ -76,6 +76,15 @@ function _foreach_chance_event(visit,p,x,t,par,path,terminal,path_probability,te
     end
 end
 
+# A free component can change the event or the normal used to project P0.
+function _initial_event(d,g,a,x,τ,tf)
+    _initial_clock(g,a,τ,tf) && return true
+    _free_initial(d) || return false
+    free = x[d.x0_lb .< d.x0_ub]
+    atzero = Dict(τ=>0.)
+    any(y -> !isdisjoint(Symbolics.get_variables(Symbolics.substitute(y,atzero)),free), [g;a])
+end
+
 # A fixed initial distribution need not give a fixed event. At t=0 an
 # explicit p.tf can still move a boundary or change its normal.
 function _initial_clock(g,a,τ,tf)
@@ -169,7 +178,8 @@ end
 """
     solve_chance(p; method=:reduced_kkt, chance_bounds=nothing,
                  chance_path=nothing, path_probability=.99,
-                 chance_terminal=nothing, terminal_probability=.99, ...)
+                 chance_terminal=nothing, terminal_probability=.99,
+                 chance_update=:auto, ...)
 
 Experimental solve for a fixed- or free-time `SOFFCProblem` with `formulation=:covariance`.
 A `SOOCProblem` uses its open-loop covariance for all state events.
@@ -193,7 +203,9 @@ Use `gain_policy=:explicit` for held gains or a gain guess.
 
 Full KKT with `:mumps` (CPU default), `:ma97`, `:sds` (Metal) or `:cudss` (NVIDIA default)
 uses native inequalities, including one joint probability row per bounded target.
-Reduced KKT and full KKT with `:sweeps` use outer iterations.
+With `linear_solver=:sweeps`, set `chance_update=:native` to impose the same
+inequalities in a single NLP on CPU. This is automatic for SOOC. SOFFC sweeps
+default to outer iterations. Reduced KKT always uses outer iterations.
 
 For scalar margins in an outer iteration, `chance_update=:auto` starts with
 lagged spread updates and can switch to Anderson mixing. Use `:lagged` or
@@ -220,11 +232,8 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
         warm_start=nothing,mu_init=nothing,kwargs...)
     _check_removed_keywords(kwargs)
     guess = _initial_guess(p, init, guess, method, tf_guess)
-    if p isa SOOCProblem
-        linear_solver === :sweeps && throw(ArgumentError("SOOC chance constraints require a direct full solver or reduced KKT"))
-    else
-        _covariance(p) || throw(ArgumentError("chance constraints require formulation=:covariance"))
-    end
+    p isa SOOCProblem || _covariance(p) ||
+        throw(ArgumentError("chance constraints require formulation=:covariance"))
     T = _solver_type(eltype,backend)
     tol = something(tol,T === Float32 ? 1e-4 : 1e-8)
     chance_tol = something(chance_tol,T === Float32 ? 1e-4 : 1e-6)
@@ -233,9 +242,17 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
     chance_path,path_probability = _with_bounds(p,chance_bounds,chance_path,path_probability)
     isnothing(chance_path) && isnothing(chance_terminal) && isnothing(_terminal_sides) &&
         throw(ArgumentError("supply finite bounds, a path or a terminal target"))
-    chance_update in (:auto,:coupled,:lagged,:anderson) ||
-        throw(ArgumentError("chance_update must be :auto, :coupled, :lagged or :anderson"))
-    native = method === :full_kkt && linear_solver !== :sweeps
+    chance_update in (:auto,:native,:coupled,:lagged,:anderson) ||
+        throw(ArgumentError("chance_update must be :auto, :native, :coupled, :lagged or :anderson"))
+    chance_update === :native && method !== :full_kkt &&
+        throw(ArgumentError("chance_update=:native requires full KKT"))
+    # Preserve the SOFFC sweep default. Open-loop sweeps only support
+    # native inequalities, since the outer feedback update requires Σ.
+    native = method === :full_kkt &&
+        (linear_solver !== :sweeps || chance_update === :native || p isa SOOCProblem)
+    if native && chance_update in (:lagged,:anderson,:coupled)
+        throw(ArgumentError("native inequalities have no outer chance update"))
+    end
     side,region = _terminal_event(p,chance_terminal,terminal_probability,variance_floor;native)
     if !isnothing(_terminal_sides)
         # Keep a joint region event separate from the per-side scalar margins.
@@ -260,13 +277,12 @@ function solve_chance(p::Union{SOFFCProblem,SOOCProblem}; method=:reduced_kkt,li
         cpu = isnothing(backend) || backend === KA.CPU()
         # Preserve the established automatic mode for integrated targets.
         !isnothing(region) && !cpu && eval_on === :auto && (eval_on = :host)
+        _free_initial(p.data) && !isnothing(chance_path) && eval_on === :auto && (eval_on = :host)
         e = Engine(p;engine_opts...,eval_on)
-        # Sweeps needs the original moment rows. Direct solvers accept
-        # additional inequalities that read the covariance variables.
+        _free_initial(p.data) && !isnothing(chance_path) && !isnothing(e.backend) &&
+            throw(ArgumentError("Free initial chance rows require eval_on=:host"))
         ls = linear_solver === :auto ? (cpu ? :mumps : _is_metal(backend) ? :sds : :cudss) : linear_solver
         ls in (:sweeps,:mumps,:ma97,:cudss,:sds) || throw(ArgumentError("unsupported full KKT chance solver"))
-        native && chance_update in (:lagged,:anderson) &&
-            throw(ArgumentError("native inequalities have no outer chance update"))
         lagged = !native && chance_update !== :coupled
         s = _full_chance(e,native,chance_tol;lagged,region_probability=terminal_probability,events...)
         # A small initial barrier keeps the start close to active bounds.
@@ -314,7 +330,7 @@ function _solve_native(e,ips,s,tol)
     residual = norm(max.(s.c,-s.μ),Inf)
     status = sol.status != :SOLVE_SUCCEEDED ? :INNER_FAILED :
              violation <= tol ? :SOLVE_SUCCEEDED : :CHANCE_VIOLATION
-    history = [(;outer=1,update=:native,inner_tol=ips.opt.tol,linear_stats=nothing,sol.status,sol.iter,sol.time,sec_per_iter=t/max(1,sol.iter),
+    history = [(;outer=1,update=:native,inner_tol=ips.opt.tol,linear_stats=sweep_stats(e),sol.status,sol.iter,sol.time,sec_per_iter=t/max(1,sol.iter),
                 sol.objective,violation,residual,price_residual=0.,hit,penalty=0.,sweeps=0)]
     (;status,solution=sol,sol.objective,history,violation,residual,price_residual=0.,
       margins=copy(s.c),multipliers=copy(s.μ))

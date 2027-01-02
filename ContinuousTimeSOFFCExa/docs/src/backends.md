@@ -17,6 +17,14 @@ For `:covariance`, full KKT optimizes one feedback gain per interval.
 Gains are unbounded. Supply `L_guess` of size `(nu, nx, N-1)` in physical units
 to initialize them.
 
+The default CPU generator (`codegen=:rgf`) uses the product rule to assemble
+the Jacobian and constraint Hessian of the moment equations for all SOOC
+and SOFFC models. Symbolics differentiates the factors, including the gain
+and noise terms. This limits the size of the generated functions.
+Device kernels (`codegen=:eval`) use fully symbolic derivatives.
+Compare assembled sparse matrices across these modes, since their coordinate
+order can differ.
+
 ## Linear solvers
 
 Start with `linear_solver=:auto`. On CPU it selects `:sweeps` with
@@ -46,6 +54,13 @@ and the associated gain columns. An unselected block keeps its current
 scale. Use `autoscale=false` to preserve both scales. For an existing
 engine, pass the same choices as `target` to [`autoscale!`](@ref).
 
+Nominal path constraints from the [bridge](bridge.md) keep the same solver
+selection. The block solver groups the mean variables, constraint multipliers
+and inequality slacks by time stage. With mixed path and boundary constraints
+it pairs stages from opposite ends so that endpoint couplings stay within
+one block. For a fixed number of rows per node, the block sizes remain
+independent of the horizon length.
+
 Use the same guess and scaling to compare solvers.
 
 ```julia
@@ -73,6 +88,15 @@ gradients. The inner solver, `sweep_inner`, factors only that smaller block.
 - If the iterative solve fails its residual check or reaches `sweep_maxit`,
   the solver can factor the full system with MA97 when available or MUMPS
   otherwise. `sweep_rtol` sets the residual target.
+
+For [native chance inequalities](chance.md), a linearized row has the form
+``a^T \Delta y + b^T \Delta z - \Delta s = r``, where ``z`` contains the
+moments and ``s`` is its slack. In the preconditioner, substitute
+``\Delta s = \Delta u_s + b^T \Delta z``. The row then involves only
+the non-moment variables and the transformed slack. Applying the transposed change
+to the right-hand side and undoing the substitution after the forward
+sweep keeps the projection symmetric. PCG uses the original KKT equations
+for curvature and residual checks.
 
 Call [`sweep_stats`](@ref) on `swept.engine` for iterations,
 full-system `fallbacks` and `inner_fallbacks`. Set `sweep_verbose=true`

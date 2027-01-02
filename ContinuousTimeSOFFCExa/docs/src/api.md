@@ -22,7 +22,9 @@ end
 | `N` | — | number of nodes; `N ≥ 4` |
 | `T` | — | horizon when fixed, starting guess when free |
 | `Tmin, Tmax` | `T, T` | `Tmin < Tmax` makes the horizon a variable |
-| `x0` | — | initial mean state |
+| `x0` | `nothing` | initial mean, with `NaN` for free components. Omit for a free start |
+| `x0_lb, x0_ub` | `nothing` | initial box, mutually exclusive with `x0` |
+| `x0_guess` | `nothing` | initial mean for model checks and initialization, projected into the box |
 | `P0` | — | initial covariance, `nx × nx` |
 | `Qf` | `zeros(0,0)` | terminal weight: empty ⇒ from `phi`; a matrix pins it; a function follows `x` |
 | `params` | `nothing` | a `NamedTuple` of scalars; makes every user function take a trailing `p` |
@@ -30,6 +32,11 @@ end
 | `u_lb, u_ub` | `∓Inf` | box on the control |
 | `xf` | `nothing` | terminal box shorthand; `NaN` leaves a component free |
 | `xf_lb, xf_ub` | `nothing` | terminal box, long form; mutually exclusive with `xf` |
+
+State bounds apply at both endpoints. A free initial mean adds a first
+state block. Its optimized value is `sol.x[:, 1]`. The initial covariance
+is always data. Free initial means work with full-KKT `:sweeps` and
+the reduced `:blocktridiag` solver.
 
 Full KKT bounds the diagonals of `P` and `S` below by zero and leaves
 `Σ` unbounded. Check positive semidefiniteness with [`psd_report`](@ref).

@@ -116,6 +116,25 @@
     @test signed.L ≈ Lctg rtol=1e-5
 end
 
+@testset "Riccati start transfers initial bound multipliers" begin
+    d = plant_data(8; x0=nothing, x0_lb=[.35,0.], x0_ub=[1.,0.], x0_guess=[.8,0.])
+    problem(formulation) = SOFFCProblem(d, f_plant, G_plant, g_plant, H_plant,
+        ell_plant, phi_plant; mass_matrix=M_plant, formulation)
+    ref = qsolve(problem(:cost_to_go))
+    @test ref.status === :SOLVE_SUCCEEDED
+    @test ref.x[1,1] ≈ .35 atol=1e-5
+    p = problem(:covariance)
+    e = Engine(p)
+    ips = build_solver(p; engine=e, guess=ref, warm_start=true)
+    @test CTC._can_seed_covariance_duals(e, ref, (; warm_start=true))
+    seed = CTC._covariance_dual_seed(e, ips, ref)
+    src = warm_state(ref)
+    i, j = CTC._initial_columns(e), CTC._initial_columns(ref.engine)
+    @test src.zl[first(j)] > 0
+    @test seed.zl[i] == src.zl[j]
+    @test seed.zu[i] == src.zu[j]
+end
+
 @testset "Riccati primal-dual start for covariance solves" begin
     data = plant_data(21)
     G(x, u, t) = reshape([0.0, 1.0 + 0.01 * u[1]], 2, 1)

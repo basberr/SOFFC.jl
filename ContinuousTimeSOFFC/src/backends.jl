@@ -95,8 +95,9 @@ to `build_det`, `build_sooc` or `build_soffc`, or switch with `solve!(soffc, bac
 With `formulation=:auto`, the problem and noise order determine the formulation.
 Copying a backend preserves an explicit formulation choice.
 
-Both methods require a fixed initial state. Free `x0` entries are pinned to
-the guess. Initial boxes, `chol=true` and callbacks with a nominal mean argument are unsupported.
+Both methods optimize free initial means, including `NaN` entries in `x0`
+and boxes specified by `x0_min` and `x0_max`. Nominal `path`, `terminal` and
+`boundary` rows support the structured CPU solvers. `chol=true` and callbacks with a nominal mean argument are unsupported.
 Diagnostic matrix bounds require JuMP. For free duration, `p.T` gives
 the trial duration and `tf` is a reserved parameter name.
 

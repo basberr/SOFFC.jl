@@ -37,6 +37,7 @@ function _probe_point(e::Engine; seed::Int=20260905)
     nx, nu, np = e.nx, e.nu, e.npx
     p = _npar(d) == 0 ? d.params : params(e)
     v = zeros(e.nvar)
+    _free_initial(d) && (v[_initial_columns(e)] .= e.x0c)
     stage = e.hasP ? _stage_code(prob, c.trace_key) : nothing
     for t in 1:e.M
         o = (t - 1) * e.nnode

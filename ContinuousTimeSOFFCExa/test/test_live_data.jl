@@ -37,7 +37,7 @@ end
         P0=[0.1;;], x_lb=[-1.0])
     f(x, u, t) = [u[1]]
     cost(x, u, t) = x[1]^2 + u[1]^2
-    terminal(x, t) = x[1]^2
+    terminal(xf, T) = xf[1]^2
 
     @test_throws ArgumentError data([-2.0])
     e = Engine(DetProblem(data([0.0]), f, cost, terminal))

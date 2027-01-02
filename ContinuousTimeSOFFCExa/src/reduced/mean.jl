@@ -13,6 +13,10 @@ function ranges(e,i)
     o+1:o+n,o+c.ou+1:o+c.ou+m,o+c.oxd+1:o+c.oxd+c.nxd
 end
 
+# Return zero for the fixed left endpoint, otherwise the primal column.
+@inline left_column(e, i, j) = i > 1 ? (i-2)*e.nnode + j :
+    CT._free_initial(e.prob.data) ? CT._initial_columns(e)[j] : 0
+
 function maps(e)
     c, n, m = e.code, e.nnode, e.nrow
     lifted = local_midpoint(e)
@@ -28,25 +32,26 @@ function maps(e)
         end
         # With a drift lift, x_mid = x_right - h*xdot/2 on the dynamics
         # manifold. This keeps nonlinear terms local to one stage.
+        left = left_column(e,t,i)
         if lifted
             entry!(A,j,j,1)
             entry!(A,j,j+c.oxd,-e.dtau/2)
             entry!(C,r,j+c.oxd,e.dtau/2)
-            if t == 1
+            if left == 0
                 d[r] = -e.x0c[i]
             else
-                entry!(C,r,j-n,-1)
+                entry!(C,r,left,-1)
             end
         else
             # The generated residual already contains x_mid. Add
             # x_right - x_left - x_mid to get the midpoint defect.
             entry!(A,j,j,0.5)
             entry!(C,r,j,0.5)
-            if t == 1
+            if left == 0
                 a[j], d[r] = 0.5 * e.x0c[i], -1.5 * e.x0c[i]
             else
-                entry!(A,j,j-n,0.5)
-                entry!(C,r,j-n,-1.5)
+                entry!(A,j,left,0.5)
+                entry!(C,r,left,-1.5)
             end
         end
     end

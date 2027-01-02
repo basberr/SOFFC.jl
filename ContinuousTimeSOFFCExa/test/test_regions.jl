@@ -29,8 +29,9 @@ end
     data = ProblemData(;nx=1,nu=1,nw=1,N=6,T=1.,x0=[0.],P0=[0.;;],x_ub=[1.])
     p = SOOCProblem(data,(x,u,t)->[u[1]],(x,u,t)->[.25u[1];;],
                     (x,u,t)->(u[1]-2)^2,(x,t)->0.)
-    for method in (:full_kkt,:reduced_kkt)
-        r = solve_chance(p; method, chance_bounds=.8413447460685429, init=.7)
+    for opts in ((;method=:full_kkt), (;method=:reduced_kkt),
+                 (;method=:full_kkt, linear_solver=:sweeps))
+        r = solve_chance(p; opts..., chance_bounds=.8413447460685429, init=.7)
         @test r.status === :SOLVE_SUCCEEDED
         @test r.solution.x[1,end] ≈ .8 atol=1e-5
         @test r.solution.P[1,end] ≈ .04 atol=1e-5
@@ -64,6 +65,12 @@ end
             @test only(r.history).update === :native
             @test length(r.solution.stats.constraints) == r.solution.engine.ncon + 1
             @test only(r.multipliers) > 0
+            direct = solve_chance(p; method=:full_kkt, linear_solver=:sweeps,
+                chance_update=:native, chance_terminal=target, terminal_probability=.95, tol=1e-7)
+            @test direct.status === :SOLVE_SUCCEEDED
+            @test only(direct.history).update === :native
+            @test direct.objective ≈ r.objective atol=5e-6
+            @test direct.multipliers ≈ r.multipliers atol=2e-4
             # Compare the native multiplier and the outer update on the same grid.
             swept = solve_chance(p;method=:full_kkt,linear_solver=:sweeps,
                 chance_terminal=target,terminal_probability=.95,tol=1e-7)

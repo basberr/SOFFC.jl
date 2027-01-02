@@ -289,7 +289,7 @@ mutable struct Funcs{TF<:Function, TO, TG<:Function,
     oracle_fun::TOracle
     constraints::TConstraints    # Compiled state constraints and target coordinates
 
-    # User-supplied maps (dynamics, costs, outputs, path, terminal) and build options, kept so a
+    # User-supplied maps (dynamics, costs, outputs, path, terminal, boundary) and build options, kept so a
     # non-JuMP backend (ExaBackend) can trace them itself.
     user_fun::Any
 end

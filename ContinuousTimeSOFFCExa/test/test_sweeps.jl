@@ -291,7 +291,7 @@ end
     # residual. The first projection can then give a negative or zero
     # product while the original equations are still far from solved.
     L = cte.SweepLayout(false, 5, 3, 1, 1, 1, 3, 2, 1:0, [3:3], [5:5],
-        UnitRange{Int}[], UnitRange{Int}[], 1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+        UnitRange{Int}[], UnitRange{Int}[], 1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[], ContinuousTimeSOFFCExa.StateStages())
     function system(c, d, h; maxit=10)
         A = [1.0 0 0 0 0; 0 1 0 0 0; 0 0 h 0 0; 1 0 0 0 0; 0 c d 0 0]
         opt = cte.SweepOptions(sweep_layout=L, sweep_inner=:mumps, sweep_threads=1,
@@ -444,7 +444,7 @@ end
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 4, 4))
         L = ContinuousTimeSOFFCExa.SweepLayout(false, 4, 2, 1, 0, 2, 1, 1, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
-            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[], ContinuousTimeSOFFCExa.StateStages())
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, [1, 2], [3, 4], L, 1)
         MadNLP.factorize!(bt)
         @test bt.use_fallback
@@ -486,7 +486,7 @@ end
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, 10, 10))
         L = ContinuousTimeSOFFCExa.SweepLayout(false, 10, 6, 1, 0, 2, 3, 2, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
-            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[], ContinuousTimeSOFFCExa.StateStages())
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:6), collect(7:10), L, 1)
         @test bt.def !== nothing
         MadNLP.factorize!(bt)
@@ -536,7 +536,7 @@ end
         csc = SparseMatrixCSC{Float64,Int32}(sparse(I_idx, J_idx, V_val, n, n))
         L = ContinuousTimeSOFFCExa.SweepLayout(false, n, nvar, nc, 0, M, nnode, nrow, 1:0,
             UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[], UnitRange{Int}[],
-            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[])
+            1:0, 1:0, false, UnitRange{Int}[], UnitRange{Int}[], ContinuousTimeSOFFCExa.StateStages())
         bt = ContinuousTimeSOFFCExa.BlockTridiagSolver(csc, collect(1:nvar), collect(nvar+1:n), L, M)
         MadNLP.factorize!(bt)
         @test bt.use_def == (growth < 1)
@@ -596,7 +596,7 @@ end
     # Nearly singular stage pivot on well-conditioned global KKT triggers residual-based sparse fallback
     let R = UnitRange{Int}[],
         L = ContinuousTimeSOFFCExa.SweepLayout(false, 6, 4, 1, 0, 2, 2, 1, 1:0,
-            R, R, R, R, 1:0, 1:0, false, R, R),
+            R, R, R, R, 1:0, 1:0, false, R, R, ContinuousTimeSOFFCExa.StateStages()),
         rhs = [1.0, -2.0, 3.0, 0.5, 1.2, 0.91]
 
         @test_throws ErrorException ContinuousTimeSOFFCExa.BlockTridiagSolver(

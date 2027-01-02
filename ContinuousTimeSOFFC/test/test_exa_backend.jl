@@ -147,12 +147,13 @@ end
     @test is_solved(e2j)
     @test isnothing(e2j.exa_stats) && isnothing(e2j.engine)
 
-    # x0: free (NaN) components are pinned to the guess; a box on the others still errors
+    # The guess supplies starting values while the bounds remain independent.
     Ext = Base.get_extension(ContinuousTimeSOFFC, :ContinuousTimeSOFFCExaExt)
     dim2 = Dimensions(N=11, nx=2, nξ=0, nu=1, ny=1, nw=1, nn=1)
     mk_data2(lo, hi) = ProblemData(dim2, par; x0_min=lo, x0_max=hi)
     @test Ext._exa_data(ProblemData(dim2, par; x0=[NaN, 0.4]), "s0mix"; x0_fill=[0.1, 0.5]).x0 ≈ [0.1, 0.4]
-    @test_throws ErrorException Ext._exa_data(mk_data2([-Inf, 0.3], [Inf, 0.7]), "s0mix"; x0_fill=[0.1, 0.5])
+    boxed = Ext._exa_data(mk_data2([-Inf, 0.3], [Inf, 0.7]), "s0mix"; x0_fill=[0.1, 0.5])
+    @test boxed.x0_lb == [-Inf, 0.3] && boxed.x0_ub == [Inf, 0.7]
 end
 
 # ---------------- Mass-matrix dynamics (cartpole of runtests.jl) ----------------

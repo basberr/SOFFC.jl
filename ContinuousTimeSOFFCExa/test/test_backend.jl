@@ -39,12 +39,14 @@
     @test gpu_readiness(Engine(prob; backend=KernelAbstractions.CPU())).strategy === :eval
 end
 
-@testset "KA backend reproduces the Polyester oracle exactly" begin
+using SparseArrays
+
+@testset "KA and Polyester agree on the assembled derivatives" begin
     prob = build_soffc(15)
     e_poly = Engine(prob)
     e_ka = Engine(prob; backend=KernelAbstractions.CPU(), codegen=:eval)
 
-    # Same layout, entry for entry.
+    # Factored and symbolic kernels may emit the same entries in different orders.
     @test e_ka.nvar == e_poly.nvar && e_ka.ncon == e_poly.ncon
     @test e_ka.nnzj == e_poly.nnzj && e_ka.nnzh == e_poly.nnzh
 
@@ -59,12 +61,19 @@ end
     jp, jk = zeros(e_poly.nnzj), zeros(e_ka.nnzj)
     Base.invokelatest(jacobian!, jk, v, e_ka)
     jacobian!(jp, v, e_poly)
-    @test jp == jk
+    function assembled(structure!, e, values, nrows)
+        rows, cols = Int[], Int[]
+        structure!(rows, cols, e)
+        sparse(rows, cols, values, nrows, e.nvar)
+    end
+    @test assembled(jac_structure!, e_poly, jp, e_poly.ncon) ≈
+          assembled(jac_structure!, e_ka, jk, e_ka.ncon) rtol=1e-13
 
     hp, hk = zeros(e_poly.nnzh), zeros(e_ka.nnzh)
     Base.invokelatest(hessian!, hk, v, y, e_ka)
     hessian!(hp, v, y, e_poly)
-    @test hp == hk
+    @test assembled(hess_structure!, e_poly, hp, e_poly.nvar) ≈
+          assembled(hess_structure!, e_ka, hk, e_ka.nvar) rtol=1e-13
 end
 
 @testset "a KA solve lands on the Polyester optimum" begin
@@ -74,9 +83,9 @@ end
         max_iter=300, tol=1e-8, print_level=MadNLP.ERROR)
     sol_p = solve(prob; linear_solver=:mumps, max_iter=300, tol=1e-8,
         print_level=MadNLP.ERROR)
-    @test sol_ka.status == :SOLVE_SUCCEEDED
-    @test sol_ka.objective == sol_p.objective
-    @test states(sol_ka) == states(sol_p)
+    @test sol_ka.status == sol_p.status == :SOLVE_SUCCEEDED
+    @test sol_ka.objective ≈ sol_p.objective rtol=1e-11
+    @test states(sol_ka) ≈ states(sol_p) rtol=1e-10
 end
 
 # formulation = :covariance with first-order noise on the device code path: the

@@ -157,6 +157,10 @@ end
 function BlockTridiagSolver(Ky::SparseMatrixCSC{T,Int32}, S_Yv::Vector{Int},
     S_Yc::Vector{Int}, L::SweepLayout, nch::Int;
     opt::BlockTridiagOptions=BlockTridiagOptions(sweep_layout=L)) where T
+    # Interior state rows need variable-size stage blocks. Reserving one
+    # global border column per node would destroy linear scaling in M.
+    _has_interior(L.events, L.M) &&
+        return ChainSolver(Ky, L; original=vcat(S_Yv, S_Yc))
     M, nvar = L.M, L.nvar
     nnode, nrow = L.nnode, L.nrow
     nKy = size(Ky, 1)
@@ -339,6 +343,6 @@ if isdefined(MadNLP, :create_linear_solver)
         BlockTridiagSolver(csc; kwargs...)
 end
 MadNLP.inertia(B::AbstractBlockTridiagSolver) = (B.in_pos, B.in_zero, B.in_neg)
-MadNLP.is_inertia(::BlockTridiagSolver) = true
-MadNLP.improve!(::BlockTridiagSolver) = false
+MadNLP.is_inertia(::AbstractBlockTridiagSolver) = true
+MadNLP.improve!(::AbstractBlockTridiagSolver) = false
 MadNLP.introduce(::BlockTridiagSolver) = "BlockTridiag (pure-Julia LBL')"

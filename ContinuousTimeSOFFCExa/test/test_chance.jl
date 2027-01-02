@@ -29,7 +29,7 @@
         v = a.meta.x0 + .08randn(rng,length(a.meta.x0))
         ordinary = a.cb.obj(v)
         b = mid.chance_oracle(a,p;chance_path=(x,t)->[x[1]^2+x[1]*x[2]+.1sin(t)-.02,x[2]-.01],
-            chance_terminal=(x,t)->x[2]^2-.01,path_probability=[.95,.99],penalty=2.,lagged)
+            chance_terminal=(xf,T)->xf[2]^2-.01,path_probability=[.95,.99],penalty=2.,lagged)
         if lagged
             b.w.chance.anchor .= .2
             b.w.chance.λ .= .3
@@ -54,7 +54,7 @@ end
                      mass_matrix=M_plant,formulation=:covariance)
     # Both state components and the off-diagonal covariance affect the margin.
     path(x,t) = [sin(x[1])+x[1]*x[2]+t-1.1,x[2]-5.]
-    opts = (;chance_path=path,chance_terminal=(x,t)->x[1]^2+x[2]-.1,
+    opts = (;chance_path=path,chance_terminal=(xf,T)->xf[1]^2+xf[2]-.1,
             path_probability=[.95,.99],terminal_probability=.9,variance_floor=1e-12,penalty=3.)
     for (native,lagged) in ((true,false),(false,false),(false,true))
         e = Engine(p)
@@ -82,6 +82,19 @@ end
         @test (f(x+h*d)-f(x-h*d))/(2h) ≈ dot(g(x),d) rtol=2e-6 atol=1e-7
         @test (g(x+h*d)-g(x-h*d))/(2h) ≈ nlp.hprod(mdl,x,y,d) rtol=2e-6 atol=1e-7
         if native
+            # Check the projection against the untransformed Jacobian. Random
+            # slack RHS entries exercise the transpose of the slack change.
+            ips = build_solver(p; engine=e, linear_solver=:sweeps, _chance=s)
+            MadNLP.initialize!(ips)
+            S = ips.kkt.linear_solver
+            @test !isempty(S.slack_map) && !S.mode_direct
+            rhs = randn(rng, S.L.n, 2)
+            steps = hcat((ct._precond!(zeros(S.L.n), S, r) for r in eachcol(rhs))...)
+            nv = S.L.nvar
+            J = S.csc[nv+1:end,1:nv]
+            @test J * steps[1:nv,:] ≈ rhs[nv+1:end,:] rtol=1e-9
+            @test rhs' * steps ≈ steps' * rhs rtol=1e-9
+
             a = [cos(.8)+.1,.8]
             V = [.15 .005; .005 .15]
             @test nlp.cons(mdl,x)[e.ncon+1] ≈ path([.8,.1],e.dtau)[1] +

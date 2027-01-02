@@ -162,7 +162,22 @@ _ztsolve!(y, S::SweepSolver, d) = _zboth!(y, S, d, true)
 # needs just these two solves and can skip the forward moment sweep.
 function _sweep_adjoint!(out, S::SweepSolver, rhs)
     # 1. multipliers of the P/S rows:  J_zz' lambda_z = d_z
-    _ztsolve!(out, S, rhs)
+    # For an inequality a*dy + b*dz + d*ds = r use ds = du - b*dz/d.
+    # This triangular change T cancels b in J*T without changing J_zz.
+    # Apply T' to the RHS here and T to the result after the forward sweep.
+    # PCG still uses the original Hessian and Jacobian, including slack bounds.
+    zrhs = rhs
+    if !isempty(S.slack_map)
+        zrhs = S.w[7]
+        nz = S.csc.nzval
+        @inbounds for z in S.Zv
+            zrhs[z] = rhs[z]
+        end
+        @inbounds for (s,z,q,d) in S.slack_map
+            zrhs[z] -= nz[q] / nz[d] * rhs[s]
+        end
+    end
+    _ztsolve!(out, S, zrhs)
     # 2. the deterministic-size KKT, its dual right-hand side corrected by J_zy' lambda_z
     wy, Iy = S.wy, S.Iy
     @inbounds for k in eachindex(Iy); wy[k] = rhs[Iy[k]]; end
@@ -203,6 +218,9 @@ function _precond!(out, S::SweepSolver, rhs)
         end
     end
     _zsolve!(out, S, rz)
+    @inbounds for (s,z,q,d) in S.slack_map
+        out[s] -= nz[q] / nz[d] * out[z]
+    end
     out
 end
 

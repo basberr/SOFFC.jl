@@ -11,6 +11,7 @@ import ContinuousTimeSOFFCExa
         include("test_exa_reduced.jl")
         include("test_exa_chance.jl")
         include("test_exa_constraints.jl")
+        include("test_boundary.jl")
         @testset "test_readme_soffc_exa.jl" begin
             m = Module(:ReadmeSoffcExa)
             Base.include(m, joinpath(@__DIR__, "test_readme_soffc_exa.jl"))

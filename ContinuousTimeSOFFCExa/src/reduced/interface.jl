@@ -109,7 +109,11 @@ function _build_reduced_solver(e; _state_constraints, guess, x_guess, u_guess, t
 end
 
 function _check_observation_trajectory(e::ReducedEngine,v)
-    _check_observation(e.prob,e.nominal.x0c,0.,_pnum(e.prob.data,params(e)))
+    _hasW(e.prob) && e.prob.H !== nothing || return
+    b, d = e.nominal, e.prob.data
+    x0 = Array(_initial_mean(b, v))
+    tf = _free_time(d) ? only(Array(view(v, b.oclk+1:b.oclk+1))) : d.T
+    _check_observation(e.prob, x0, 0., _with_tf(d, params(e), tf))
 end
 
 _grid_data(e) = (;params=params(e),x0=copy(e.nominal.x0c),P0=copy(e.P0))

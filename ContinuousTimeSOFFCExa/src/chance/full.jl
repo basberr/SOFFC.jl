@@ -21,12 +21,12 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
     tf = e.oclk == 0 ? nothing : w[e.code.otf+1]
     t = isnothing(tf) ? par[2] : par[2]*tf
     p = _with_tf(d,p,tf)
-    function add_block!(g,b,κ,stages)
+    function add_block!(g,b,κ,stages; atzero=false)
         # Trial covariances can be indefinite during line search.
         variance = ifelse(b < 0,0.,b) + variance_floor
         c = g + κ*sqrt(variance)
         split = lagged ? [g,κ^2*variance] : nothing
-        block = _event_block(e,stages,c,w,par,native,split)
+        block = _event_block(e,stages,c,w,par,native,split; initial=atzero)
         push!(blocks,block)
         for i in stages
             push!(initial,0.)
@@ -43,12 +43,12 @@ function _full_chance(e,native,tol;chance_path,chance_terminal,path_probability,
                            path_probability,terminal_probability) do g,a,κ,nodes
         if first(nodes) == 1
             component += 1
-            if _initial_clock(g,a,par[2],tf)
+            if _initial_event(d,g,a,x,par[2],tf)
                 # Attach the initial event to the first stage's clock.
-                fixed = Dict([x;par[2]] .=> [e.x0c;0.])
+                fixed = Dict([x;par[2]] .=> [_initial_symbols(e);0.])
                 g0 = Symbolics.substitute(g,fixed)
                 a0 = [Symbolics.substitute(y,fixed) for y in a]
-                add_block!(g0,dot(a0,d.P0*a0),κ,1:1)
+                add_block!(g0,dot(a0,d.P0*a0),κ,1:1; atzero=true)
             else
                 z = zeros(e.nnode)
                 z[e.code.ox .+ (1:n)] .= e.x0c
@@ -97,8 +97,7 @@ function _add_chance_constraints(core,v,s,host_eval)
     bounded ? _add_region_constraint(core,v,s.endpoint,s.par) : core
 end
 
-# For sweeps the moment equations must remain the only constraints reading
-# P and Σ. Use the same margins in the objective and keep the original J.
+# The outer method puts margins in the objective and keeps the original J.
 function _full_penalty!(s,x)
     # The outer loop may call a freshly compiled device function on the host.
     Base.invokelatest(_event_eval!,s.values,x,s,:value!)
@@ -139,8 +138,9 @@ function _penalty_derivative!(out,s,x,hessian)
             i = s.ids[row]
             μ = s.μ[i]
             weights = SVector(μ,μ > 0 ? s.ρ[] : 0.,s.lagged ? s.λ[i]/(2s.anchor[i]) : 0.)
-            f!(view(out,offset+1:offset+nz),view(x,(t-1)*s.width+1:t*s.width),
-                    weights,_at(s.par[],t))
+            # Initial events gather the free mean after the first stage's variables.
+            v = isnothing(b.inputs) ? view(x,(t-1)*s.width+1:t*s.width) : view(x,b.inputs)
+            f!(view(out,offset+1:offset+nz),v,weights,_at(s.par[],t))
             offset += nz
         end
     end

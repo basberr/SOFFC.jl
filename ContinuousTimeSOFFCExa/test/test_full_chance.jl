@@ -9,10 +9,22 @@
     @test_throws ArgumentError solve_chance(p;opts...,chance_path=ex.terminal)
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:lagged)
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:anderson)
+    @test_throws ArgumentError solve_chance(p;opts...,linear_solver=:mumps,chance_update=:coupled)
     @test_throws ArgumentError solve_chance(p;opts...,chance_update=:unknown)
+    @test_throws ArgumentError solve_chance(p;opts...,method=:reduced_kkt,chance_update=:native)
     for order in 0:1
         prob = ex.integrator(21;order)
         native = solve_chance(prob;opts...,linear_solver=:mumps)
+        # One NLP with exact chance rows, including their covariance derivatives.
+        swept = solve_chance(prob;opts...,linear_solver=:sweeps,chance_update=:native)
+        @test swept.status === :SOLVE_SUCCEEDED
+        h = only(swept.history)
+        @test h.update === :native
+        @test h.linear_stats.solves > 0
+        @test h.linear_stats.direct_factorizations == h.linear_stats.fallbacks == 0
+        @test swept.objective ≈ native.objective atol=1e-7
+        @test swept.margins ≈ native.margins atol=1e-6
+        @test swept.multipliers ≈ native.multipliers atol=2e-5
         augmented = solve_chance(prob;opts...,linear_solver=:sweeps,chance_update=:coupled)
         for r in (native,augmented)
             @test r.status == :SOLVE_SUCCEEDED
@@ -52,6 +64,19 @@
             @test device.objective ≈ native.objective atol=1e-8
             @test device.margins ≈ native.margins atol=1e-8
         end
+    end
+end
+
+@testset "Outer sweeps use the initial mean in nonlinear path derivatives" begin
+    d = ProblemData(nx=1,nu=1,nw=1,ny=1,N=8,T=1.,x0=[NaN],x0_guess=[.6],xf=[1.],P0=[.04;;])
+    p = SOFFCProblem(d,(x,u,t)->[u[1]],(x,u,t)->[.01;;],(x,t)->x,(x,t)->[.2;;],
+                     (x,u,t)->u[1]^2,(x,t)->0.;formulation=:covariance)
+    # At t=0 the active one-sigma margin is x₀² + 0.4x₀ - 0.5.
+    for linear_solver in (:mumps, :sweeps)
+        r = solve_chance(p; method=:full_kkt, linear_solver, chance_path=(x,t)->x[1]^2-.5-2t,
+                         path_probability=.8413447460685429, tol=1e-8)
+        @test r.status === :SOLVE_SUCCEEDED
+        @test r.solution.x[1,1] ≈ sqrt(.54)-.2 atol=1e-5
     end
 end
 

@@ -17,17 +17,19 @@ See [`solve`](@ref) for the Hessian choices and defaults.
 The options below describe the default full KKT system.
 
 `linear_solver = :auto` selects `:sweeps` with automatic moment scaling for
-Float64 CPU models with P, the standard sparse KKT layout and `nlp_scaling=false`.
+Float64 CPU models with P, the standard sparse KKT layout and
+`nlp_scaling=false`. The initial mean may be fixed, free or bounded.
 Explicit `:sweeps` on a deterministic model selects `:blocktridiag` on the
 standard CPU layout and a sparse direct solver otherwise.
 
 `sweep_dual_init = :auto` tries a moment adjoint for cold starts with
-`:sweeps` at noise order zero unless `constr_mult_init_max` is supplied.
+`:sweeps` at noise order zero unless `constr_mult_init_max` is supplied or
+native chance rows require joint multiplier initialization.
 Coupled first-order noise defaults to MadNLP's initialisation. Select `:madnlp` for
 MadNLP's own rule or `:adjoint` to try the adjoint even with an explicit
 least-squares limit. See `sweep_stats(engine).dual_init`.
 
-`structural_restoration = true` (the host default with `P`): when MadNLP's line search
+`structural_restoration = true` (host default with `P` and a fixed start): when MadNLP's line search
 fails, the point is first projected onto the flow rows (P, S re-solved; then x rolled
 out too) and kept if it passes MadNLP's own test for leaving restoration; MadNLP's
 elastic restoration runs otherwise (`initialization/restoration.jl`, `restoration_stats`).
@@ -96,9 +98,6 @@ function _setup_solver(prob, warm; method::Symbol=:full_kkt, gain_policy=nothing
     _check_removed_keywords(kwargs)
     if !isnothing(_state_constraints)
         isnothing(backend) || throw(ArgumentError("Nominal state constraints require a CPU solver"))
-        linear_solver in (:auto,:mumps,:ma97) || throw(ArgumentError(
-            "Nominal state constraints require a direct solver. Use :auto or :mumps."))
-        linear_solver === :auto && (linear_solver = :mumps)
         isnothing(warm) || throw(ArgumentError("Restart nominal state constraints with a trajectory guess"))
     end
     common = (; _state_constraints, guess, linear_solver, tol, print_level, nlp_scaling, autoscale,
@@ -263,7 +262,17 @@ end
 
 _unwrap_ls(s) = isdefined(MadNLP, :LinearSolverBarrier) && s isa MadNLP.LinearSolverBarrier ? s.wrapped : s
 
-function _solver_precision!(opts, ::Type{T}) where T
+function _solver_precision!(opts, ::Type{T}, d::ProblemData, stages) where T
+    # RelaxBound pins can produce bound multipliers of order μ / brf.
+    # Large multipliers can also mask stationarity errors on state and
+    # native chance rows, even without an explicit pin.
+    pinned(lo, hi) = any(i -> lo[i] == hi[i], eachindex(lo, hi))
+    brf = opts[:bound_relax_factor]
+    if opts[:fixed_variable_treatment] === MadNLP.RelaxBound && brf > 0 &&
+       (!isempty(stages.rows) || pinned(d.x0_lb, d.x0_ub) || pinned(d.xf_lb, d.xf_ub) ||
+        pinned(d.x_lb, d.x_ub) || pinned(d.u_lb, d.u_ub))
+        get!(opts, :s_max, inv(brf))
+    end
     if T !== Float64
         # MadNLP <= 0.11 does not auto-convert Float64 option values to T in MadNLPOptions{T}.
         for (k, v) in opts

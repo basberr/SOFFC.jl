@@ -38,6 +38,7 @@ include("symbolic/codegen.jl")
 include("symbolic/coefficients.jl")
 include("symbolic/weights.jl")
 include("symbolic/trace_key.jl")
+include("symbolic/moments.jl")
 include("symbolic/build.jl")
 include("symbolic/pointwise.jl")
 
@@ -68,6 +69,7 @@ include("linalg/blocktridiag_def.jl")
 include("linalg/blocktridiag.jl")
 include("linalg/blocktridiag_factor.jl")
 include("linalg/blocktridiag_solve.jl")
+include("linalg/chain.jl")
 include("linalg/kktorder.jl")
 
 # Structured full KKT solver.

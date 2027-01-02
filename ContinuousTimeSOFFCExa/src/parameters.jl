@@ -58,7 +58,9 @@ end
 
 Overwrite the initial condition, with nothing rebuilt: `x0` and `P0` are data
 read by the residual, not generated code.  The model's start values are not
-touched; see `resolve!`.
+touched. For a variable initial mean, `x0` is only a starting value for
+future model builds and must respect the initial box. It cannot change
+that box. See `resolve!`.
 """
 update_boundary!(e::Engine; x0=nothing, P0=nothing) = _update_boundary!(e,e.prob,x0,P0)
 
@@ -66,7 +68,9 @@ function _update_boundary!(e::Engine{T}, prob, x0, P0) where {T}
     x = if x0 !== nothing
         v = collect(float.(x0))
         length(v) == e.nx || error("x0 has length $(length(v)), expected $(e.nx)")
-        _check_initial_state_box(v, e.prob.data.x_lb, e.prob.data.x_ub)
+        d = e.prob.data
+        _free_initial(d) ? _check_initial_state_box(v, d.x0_lb, d.x0_ub) :
+                           _check_initial_state_box(v, d.x_lb, d.x_ub)
         _check_observation(prob, v, 0.0, _pnum(prob.data, params(e)))
         Vector{T}(v)
     end
@@ -121,7 +125,7 @@ end
 function _structure(d::ProblemData)
     names = isnothing(d.params) ? nothing : keys(d.params)
     (; d.problem_name, d.nx, d.nu, d.nw, d.ny, d.N, d.T, d.Tmin, d.Tmax, d.Qf,
-        names, d.x_lb, d.x_ub, d.xf_lb, d.xf_ub, d.u_lb, d.u_ub)
+        names, d.x0_lb, d.x0_ub, d.x_lb, d.x_ub, d.xf_lb, d.xf_ub, d.u_lb, d.u_ub)
 end
 _structure_snapshot(d) = map(x -> x isa AbstractArray ? copy(x) : x, _structure(d))
 

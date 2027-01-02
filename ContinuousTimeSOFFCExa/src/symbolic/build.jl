@@ -140,7 +140,7 @@ end
 _vars(name, n) = n == 0 ? Num[] : Symbolics.variables(name, 1:n)
 
 # Generate the symbolic node and objective expressions before compilation.
-function _trace_node_ast(prob, verbose)
+function _trace_node_ast(prob, verbose; factored=false)
     d = prob.data
     nx, nu, ny = d.nx, d.nu, d.ny
     np = _np(nx)
@@ -288,6 +288,9 @@ function _trace_node_ast(prob, verbose)
     trQfP_expr = nothing
     l_user = _u2(prob, prob.l, xv, uv, tphys, psym)
     cross = false
+    # Each tuple is one matrix product. A block sums its products before
+    # packing, in the same order as the P and S (or Σ) unknowns in w.
+    moments = Vector{Tuple}[]
     if hasP
         Qm, Rm, Nsym = _cost_weights(l_user, xv, uv; control=hasW, cross=_cross_terms(prob))
         cross = Nsym !== nothing && _has_cross(Nsym)
@@ -342,7 +345,7 @@ function _trace_node_ast(prob, verbose)
 
             if covariance
                 F = Afull + Bfull * L
-                flowΣ = F * Σ + Σ * transpose(F) + Pm * CWC * Pm
+                estimate = Tuple[(F, Σ), (Σ, transpose(F)), (Pm, CWC, Pm)]
                 # the deviation's cost: dx'Q dx + 2 dx'N du + du'R du with du = L dx^
                 QL = Qm + transpose(L) * Rm * L
                 cross && (QL = QL + Nsym * L + transpose(Nsym * L))
@@ -364,14 +367,16 @@ function _trace_node_ast(prob, verbose)
                     GGt = GGt + _sandwich(JGx[k], Pm) + _sandwich(JGx[k] + JGu[k] * L, Σ)
                 end
             end
-            flowP = Afull * Pm + Pm * transpose(Afull) - Pm * CWC * Pm + GGt
-        else
-            flowP = Afull * Pm + Pm * transpose(Afull) + GGt
         end
-        append!(flowPS, Num.(pack_vech(Pm .- dt .* flowP) ./ spv))
+        error_terms = Tuple[(Afull, Pm), (Pm, transpose(Afull))]
+        hasW && push!(error_terms, (-Pm, CWC, Pm))
+        push!(error_terms, (GGt,))
+        push!(moments, error_terms)
+        append!(flowPS, _moment_rows(Pm, error_terms, dt, spv))
     end
     if covariance
-        append!(flowPS, Num.(pack_vech(Σ .- dt .* flowΣ) ./ ssv))
+        push!(moments, estimate)
+        append!(flowPS, _moment_rows(Σ, estimate, dt, ssv))
     elseif hasW
         # Lift R^-1 only when R depends on (x, u); a constant R is inverted here.
         if _depends_on(Rm, Set(Symbolics.value.(vcat(xv, uv))))
@@ -380,19 +385,13 @@ function _trace_node_ast(prob, verbose)
             _check_posdef_or_warn(Rm, "R")
             Ruse = _inv_const(Rm)
         end
-        # Backward Riccati, S stored positive: -Sdot = A'S + S A - (S B + N) R^-1 (B'S + N') + Q,
-        # the gain L = -R^-1 (B'S + N').  (Without N, the expressions keep their original creation order:
-        # the generated code's CSE order, hence its rounding, follows it.)
-        if cross
-            Sm = unpack_P(Sp, nx)
-            SBN = Sm * Bfull + Nsym
-            flowS = -(transpose(Afull) * Sm + Sm * Afull - SBN * Ruse * transpose(SBN) + Qm)
-        else
-            BRB = Bfull * Ruse * transpose(Bfull)
-            Sm = unpack_P(Sp, nx)
-            flowS = -(transpose(Afull) * Sm + Sm * Afull - Sm * BRB * Sm + Qm)
-        end
-        append!(flowPS, Num.(pack_vech(Sm .+ dt .* flowS) ./ ssv))
+        # S runs backward. Its node residual uses the RHS of -Sdot.
+        Sm = unpack_P(Sp, nx)
+        Y = Sm * Bfull
+        cross && (Y += Nsym)
+        riccati = Tuple[(transpose(Afull), Sm), (Sm, Afull), (-Y, Ruse, transpose(Y)), (Qm,)]
+        push!(moments, riccati)
+        append!(flowPS, _moment_rows(Sm, riccati, dt, ssv))
     end
     # The horizon, carried per node and tied by tf_t - tf_{t-1} = 0.
     ntf > 0 && append!(flowPS, [tfv[1]])
@@ -442,13 +441,22 @@ function _trace_node_ast(prob, verbose)
     lam = Symbolics.variables(:lam, 1:nflow)
 
     t0 = time()
-    jI, jJ, jV = findnz(Symbolics.sparsejacobian(flow, w))
-    jrow, jcol, jexpr = _select(jI, jJ, jV, i -> !_symzero(jV[i]))
+    # Only the matrix rows are factored. Drift, clock and lifted definitions
+    # keep their ordinary symbolic derivatives and original row numbers.
+    rest = factored ? [1:nx; ou+1:nflow] : (1:nflow)
+    jI, jJ, jV = findnz(Symbolics.sparsejacobian(flow[rest], w))
+    jrow, jcol, jexpr = _select(rest[jI], jJ, jV, i -> !_symzero(jV[i]))
+    if factored
+        plan = _moment_jacobian!(jrow, jcol, moments, nx, dt, w)
+    end
     t_jac = time() - t0
     say("  sparsejacobian          $(round(t_jac, digits=2)) s   nnz = $(length(jrow))")
 
     t0 = time()
-    hrow, hcol, hexpr = _rowwise_hessian(flow, w, lam)
+    hrow, hcol, hexpr = _rowwise_hessian(flow[rest], w, lam[rest])
+    if factored
+        hplan = _moment_hessian!(hrow, hcol, plan, jrow, jcol, w)
+    end
     t_hess = time() - t0
     say("  sparsehessian           $(round(t_hess, digits=2)) s   nnz = $(length(hrow)) (lower)")
 
@@ -456,6 +464,14 @@ function _trace_node_ast(prob, verbose)
     res_expr = _emit_expr(:iip, flow, w, allpar)
     jac_expr = _emit_expr(:iip, jexpr, w, allpar)
     hes_expr = _emit_expr(:iip, hexpr, w, lam, allpar)
+    if factored
+        emit(v) = _emit_expr(:iip, v, w, allpar)
+        # Moment rows end at ou and their scales end at length(allpar).
+        jac_expr = (; regular=jac_expr, factors=emit(plan.factors), n=length(plan.factors),
+                    ops=plan.ops, start=length(jexpr)+1, scale_offset=length(allpar)-ou)
+        hes_expr = (; regular=hes_expr, gradients=emit(hplan.gradients),
+                    n=length(hplan.gradients), ops=hplan.ops)
+    end
 
     # The objective, over ONE block.  Stage b carries dt * (l + tr(Q P) +
     # tr(K C P S)) at node b+1; stage M adds phi + tr(Qpsi P_N).  `l_mean` and

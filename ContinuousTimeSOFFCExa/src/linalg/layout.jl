@@ -1,6 +1,15 @@
 # Locate moment variables and constraints in the KKT system, including terminal
 # and lifted blocks.
 
+# Stage of each extra nominal or chance constraint and of each MadNLP inequality slack.
+# Zero marks a row coupling both endpoints.
+struct StateStages
+    rows::Vector{Int}
+    slacks::Vector{Int}
+end
+StateStages() = StateStages(Int[], Int[])
+_has_interior(stages, M) = any(i -> 0 < i < M, stages.rows)
+
 """
     SweepLayout
 
@@ -26,6 +35,7 @@ struct SweepLayout
     coupled::Bool                 # noise_order = 1: the P rows also read Σ of their stage
     vW::Vector{UnitRange{Int}}    # noise_order = 1 with W lifted (H(x)): W variables of block b,
     rW::Vector{UnitRange{Int}}    # and its rows, which read P + Σ (empty otherwise)
+    events::StateStages
 end
 
 """
@@ -34,9 +44,13 @@ end
 The KKT index ranges of every P/S block, from the node layout.  Row order inside
 a stage is [x | P | S | t_f | defining rows] (`build_node_code`).
 """
-function sweep_layout(e::Engine)
+# MadNLP inserts one primal slack per inequality before all dual rows.
+# Additional state rows follow the flow and terminal moment rows.
+function sweep_layout(e::Engine, events=StateStages())
+    nslack = length(events.slacks)
+    ncon = e.ncon + length(events.rows)
     c = e.code
-    nx, np, M, nnode, nrow, nvar = e.nx, e.npx, e.M, e.nnode, e.nrow, e.nvar
+    nx, np, M, nnode, nrow, nvar = e.nx, e.npx, e.M, e.nnode, e.nrow, e.nvar + nslack
     oPr = nx                                  # first P row after the x rows
     oSr = nx + (e.hasP ? np : 0)
     vP = e.hasP ? [(b-1)*nnode+c.oP .+ (1:np) for b in 1:M] : UnitRange{Int}[]
@@ -53,6 +67,6 @@ function sweep_layout(e::Engine)
     vW = nw > 0 ? [(b-1)*nnode+c.ow .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     rW = nw > 0 ? [nvar + (b-1)*nrow + oWr .+ (1:nw) for b in 1:M] : UnitRange{Int}[]
     gains = c.ou+e.nu+1:c.oxd
-    SweepLayout(_covariance(e.prob), e.nvar + e.ncon, nvar, nx, np, M, nnode, nrow, gains,
-        vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW)
+    SweepLayout(_covariance(e.prob), nvar + ncon, nvar, nx, np, M, nnode, nrow, gains,
+        vP, rP, vS, rS, vT, rT, _noise1(e.prob), vW, rW, events)
 end

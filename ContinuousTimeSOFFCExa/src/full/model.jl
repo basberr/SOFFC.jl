@@ -79,7 +79,7 @@ Lyapunov domain throws `ArgumentError`.
 Lifted variables are never taken from a guess: `_init_lifts!` recomputes them from
 the `(x, u)` actually stored.
 """
-function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, guess...)
+function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, _stages=StateStages(), guess...)
     sv, lv, uv = _initial_values(e; guess..., midpoint=false)
     # The ExaCore lives on `model_backend`, which decides where MadNLP and the
     # factorisation run.
@@ -113,6 +113,14 @@ function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, gue
     obj_hess_structure!(obj_rows, obj_cols, e)
     if !isnothing(_chance)
         if _chance.native
+            # Native chance rows are all inequalities, ordered by event,
+            # then by stage. A joint target contributes one final row.
+            first_row = length(_stages.rows) + 1
+            for block in _chance.blocks
+                append!(_stages.rows, block.stages)
+            end
+            isnothing(_chance.region) || push!(_stages.rows, e.M)
+            append!(_stages.slacks, view(_stages.rows, first_row:length(_stages.rows)))
             core = _add_chance_constraints(core,vv,_chance,host_eval)
         elseif !isnothing(e.backend) && !isnothing(_chance.region)
             _full_penalty!(_chance,sv)
@@ -121,7 +129,7 @@ function build_model(e::Engine; _chance=nothing, _state_constraints=nothing, gue
             cb = _augmented_callbacks(cb,_chance,obj_rows,obj_cols)
         end
     end
-    isnothing(_state_constraints) || (core = _add_state_constraints(core,vv,e,_state_constraints))
+    isnothing(_state_constraints) || (core = _add_state_constraints(core,vv,e,_state_constraints,_stages))
     has_obj_hess = !isempty(obj_rows)
     obj_oracle = ExaModels.ScalarNonlinearOracle(;
         nvar=e.nvar,

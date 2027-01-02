@@ -5,6 +5,7 @@ module Midpoint
 
 using LinearAlgebra, SparseArrays
 import ..ContinuousTimeSOFFCExa as CT
+import ..ContinuousTimeSOFFCExa: ChainSolver
 import MadNLP as MN
 const Sy = CT.Symbolics
 const Exa = CT.ExaModels
@@ -18,7 +19,6 @@ include("adjoints.jl")
 include("openloop.jl")
 include("covariance.jl")
 include("policy.jl")
-include("chain.jl")
 include("newton.jl")
 include("secant.jl")
 include("linear_controls.jl")
